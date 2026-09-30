@@ -1,13 +1,11 @@
-package com.example.behsmibot;
+package com.hsmibot;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 
 @SpringBootTest
-class BeHsmiBotApplicationTests {
-
+class HsmibotApplicationTests {
     @Test
     void contextLoads() {
     }
-
 }

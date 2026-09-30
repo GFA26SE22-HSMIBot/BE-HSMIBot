@@ -1,0 +1,29 @@
+package com.hsmibot.alert.entity;
+
+import com.hsmibot.mission.entity.MissionEvent;
+import jakarta.persistence.*;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+import java.time.LocalDateTime;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@Entity
+@Table(name = "alert")
+public class Alert {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "alert_id") private Long alertId;
+    @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "mission_event_id") private MissionEvent missionEvent;
+    @Column(name = "alert_type") private String alertType;
+    @Column(name = "severity") private String severity;
+    @Column(name = "title") private String title;
+    @Column(name = "message", columnDefinition = "text") private String message;
+    @Column(name = "source") private String source;
+    @Column(name = "status") private String status;
+    @Column(name = "acknowledged_at") private LocalDateTime acknowledgedAt;
+    @Column(name = "resolved_at") private LocalDateTime resolvedAt;
+    @Column(name = "created_at") private LocalDateTime createdAt;
+}
