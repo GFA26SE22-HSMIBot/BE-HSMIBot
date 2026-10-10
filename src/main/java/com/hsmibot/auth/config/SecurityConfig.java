@@ -1,0 +1,132 @@
+package com.hsmibot.auth.config;
+
+import com.hsmibot.common.api.ApiError;
+import com.nimbusds.jose.jwk.source.ImmutableSecret;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.*;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.core.*;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.*;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.web.cors.*;
+import org.springframework.web.filter.CorsFilter;
+import org.springframework.http.server.ServerHttpResponse;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import tools.jackson.databind.json.JsonMapper;
+import javax.crypto.spec.SecretKeySpec;
+import java.time.*;
+import java.util.*;
+
+@Configuration
+@EnableConfigurationProperties(AuthProperties.class)
+public class SecurityConfig {
+    @Bean Clock clock() { return Clock.systemUTC(); }
+    @Bean PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(12); }
+
+    private SecretKeySpec key(AuthProperties properties) {
+        byte[] key = Base64.getDecoder().decode(properties.jwtSecret());
+        if (key.length < 32) throw new IllegalArgumentException("JWT_SECRET must contain at least 32 random bytes (base64).");
+        if (properties.accessTtl() == null || properties.accessTtl().isNegative() || properties.accessTtl().isZero()
+            || properties.refreshTtl() == null || properties.refreshTtl().compareTo(properties.accessTtl()) <= 0)
+            throw new IllegalArgumentException("Invalid token lifetimes.");
+        if (!Set.of("Lax", "Strict", "None").contains(properties.cookieSameSite())
+            || ("None".equals(properties.cookieSameSite()) && !properties.cookieSecure()))
+            throw new IllegalArgumentException("Invalid SameSite/secure cookie configuration.");
+        return new SecretKeySpec(key, "HmacSHA256");
+    }
+    @Bean JwtEncoder jwtEncoder(AuthProperties properties) {
+        return new NimbusJwtEncoder(new ImmutableSecret<>(key(properties)));
+    }
+    @Bean JwtDecoder jwtDecoder(AuthProperties properties) {
+        var decoder = NimbusJwtDecoder.withSecretKey(key(properties)).macAlgorithm(MacAlgorithm.HS256).build();
+        OAuth2TokenValidator<Jwt> claims = token -> {
+            boolean valid;
+            try {
+                valid = Long.parseLong(token.getSubject()) > 0 && token.getExpiresAt() != null
+                    && token.getIssuedAt() != null && "access".equals(token.getClaimAsString("token_use"));
+            } catch (RuntimeException e) { valid = false; }
+            return valid ? OAuth2TokenValidatorResult.success()
+                : OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token"));
+        };
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+            new JwtTimestampValidator(Duration.ZERO), new JwtIssuerValidator(properties.issuer()), claims));
+        return decoder;
+    }
+    @Bean CorsConfigurationSource cors(AuthProperties properties) {
+        var cors = new CorsConfiguration();
+        cors.setAllowedOrigins(properties.allowedOrigins());
+        cors.setAllowedMethods(List.of("GET", "POST", "PUT", "OPTIONS"));
+        cors.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Client-Type"));
+        cors.setAllowCredentials(true);
+        cors.setMaxAge(3600L);
+        var source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/api/**", cors);
+        return source;
+    }
+    @Bean SecurityFilterChain security(HttpSecurity http, AuthProperties properties, JsonMapper json) throws Exception {
+        var converter = new JwtAuthenticationConverter();
+        // Account has no role; never turn JWT claims into house authorities.
+        converter.setJwtGrantedAuthoritiesConverter(jwt -> List.of());
+        http.cors(cors -> {}).csrf(csrf -> csrf.disable())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .requestCache(cache -> cache.disable())
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers(HttpMethod.GET, "/swagger-ui.html", "/swagger-ui/**",
+                    "/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
+                    "/api/auth/refresh", "/api/auth/logout").permitAll()
+                .requestMatchers("/api/accounts/me", "/api/accounts/me/password", "/api/auth/logout-all").authenticated()
+                .anyRequest().denyAll())
+            .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter))
+                .authenticationEntryPoint((request, response, e) -> {
+                    response.setStatus(401);
+                    response.setHeader("WWW-Authenticate", "Bearer");
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write(json.writeValueAsString(new ApiError("UNAUTHORIZED", "Vui lòng đăng nhập lại.")));
+                }))
+            .exceptionHandling(errors -> errors
+                .authenticationEntryPoint((request, response, e) -> {
+                    response.setStatus(401);
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write(json.writeValueAsString(new ApiError("UNAUTHORIZED", "Vui lòng đăng nhập lại.")));
+                })
+                .accessDeniedHandler((request, response, e) -> {
+                    response.setStatus(403);
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write(json.writeValueAsString(new ApiError("FORBIDDEN", "Bạn không có quyền truy cập.")));
+                }))
+            .addFilterBefore(new BrowserAuthFilter(properties, json), BearerTokenAuthenticationFilter.class)
+            .headers(headers -> headers.cacheControl(cache -> {}));
+        return http.build();
+    }
+
+    @Bean CorsFilter corsFilter(@org.springframework.beans.factory.annotation.Qualifier("cors") CorsConfigurationSource source, JsonMapper json) {
+        var filter = new CorsFilter(source);
+        filter.setCorsProcessor(new DefaultCorsProcessor() {
+            @Override
+            protected void rejectRequest(ServerHttpResponse response) throws IOException {
+                response.setStatusCode(org.springframework.http.HttpStatus.FORBIDDEN);
+                response.getHeaders().setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+                response.getBody().write(json.writeValueAsString(
+                    new ApiError("ORIGIN_REJECTED", "Nguồn yêu cầu không được phép.")).getBytes(StandardCharsets.UTF_8));
+                response.flush();
+            }
+        });
+        return filter;
+    }
+
+    // Use the same CorsFilter inside Spring Security only, not as a second servlet filter.
+    @Bean org.springframework.boot.web.servlet.FilterRegistrationBean<CorsFilter> corsRegistration(CorsFilter filter) {
+        var registration = new org.springframework.boot.web.servlet.FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+}

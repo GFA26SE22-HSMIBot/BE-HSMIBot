@@ -1,0 +1,80 @@
+package com.hsmibot.auth;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.json.JsonMapper;
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class OpenApiIntegrationTest {
+    @Autowired MockMvc mvc;
+    @Autowired JsonMapper json;
+
+    @Test void docsArePublicAndDescribeBearerAndWebRefreshWhileAccountRemainsProtected() throws Exception {
+        mvc.perform(get("/swagger-ui.html")).andExpect(status().is3xxRedirection());
+        mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
+        mvc.perform(get("/v3/api-docs/swagger-config")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.withCredentials").value(true));
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.scheme").value("bearer"))
+            .andExpect(jsonPath("$.paths['/api/auth/login'].post.security").isEmpty())
+            .andExpect(jsonPath("$.paths['/api/auth/login'].post.parameters[0].name").value("X-Client-Type"))
+            .andExpect(jsonPath("$.paths['/api/auth/refresh'].post.requestBody.content['application/json'].examples.web.value").isEmpty())
+            .andExpect(jsonPath("$.paths['/api/auth/register'].post.responses['201']").exists())
+            .andExpect(jsonPath("$.paths['/api/accounts/me'].get").exists());
+        mvc.perform(get("/api/accounts/me")).andExpect(status().isUnauthorized());
+    }
+
+    @Test void eachOperationHasTypedSchemasExamplesAndExplicitSecurity() throws Exception {
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
+        var api = json.readTree(result.getResponse().getContentAsString());
+        assertThat(api.path("info").path("title").asText()).isEqualTo("HSMIBot Backend API");
+        for (var entry : api.path("paths").properties()) {
+            for (var method : entry.getValue().properties()) {
+                var operation = method.getValue();
+                assertThat(operation.path("operationId").asText()).isNotBlank();
+                assertThat(operation.path("summary").asText()).isNotBlank();
+                assertThat(operation.path("description").asText()).isNotBlank();
+                assertThat(operation.path("tags").isEmpty()).isFalse();
+                boolean publicEndpoint = java.util.Set.of("/api/auth/register", "/api/auth/login",
+                    "/api/auth/refresh", "/api/auth/logout").contains(entry.getKey());
+                if (publicEndpoint) assertThat(operation.path("security").isEmpty()).isTrue();
+                else assertThat(operation.path("security").get(0).has("bearerAuth")).isTrue();
+                for (var response : operation.path("responses").properties()) {
+                    var media = response.getValue().path("content").path("application/json");
+                    assertThat(media.has("schema")).as(entry.getKey() + " " + response.getKey() + " schema").isTrue();
+                    assertThat(media.has("examples") || media.has("example"))
+                        .as(entry.getKey() + " " + response.getKey() + " examples").isTrue();
+                    var values = new java.util.ArrayList<tools.jackson.databind.JsonNode>();
+                    if (media.has("example")) values.add(media.path("example"));
+                    for (var example : media.path("examples").properties()) values.add(example.getValue().path("value"));
+                    for (var value : values) {
+                        if (response.getKey().startsWith("2")) assertThat(value.has("data")).isTrue();
+                        else {
+                            assertThat(value.has("code")).isTrue();
+                            assertThat(value.has("message")).isTrue();
+                            assertThat(value.has("fieldErrors")).isTrue();
+                        }
+                    }
+                }
+                for (var parameter : operation.path("parameters")) {
+                    assertThat(parameter.path("name").asText()).isNotEqualTo("jwt");
+                }
+            }
+        }
+        var schemas = api.path("components").path("schemas");
+        assertThat(schemas.path("RegisterRequest").path("required").toString()).contains("email", "password", "fullName");
+        assertThat(schemas.path("RegisterRequest").path("properties").path("password").path("writeOnly").asBoolean()).isTrue();
+        assertThat(schemas.path("AccountProfile").path("properties").has("role")).isFalse();
+        assertThat(schemas.path("ApiError").path("properties").has("fieldErrors")).isTrue();
+        mvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
+    }
+}

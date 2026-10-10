@@ -23,16 +23,13 @@ public class Account extends AuditableEntity {
     @Column(name = "account_id")
     private Long accountId;
 
-    @Column(name = "username")
-    private String username;
-
-    @Column(name = "email")
+    @Column(name = "email", nullable = false, unique = true)
     private String email;
 
-    @Column(name = "password_hash")
+    @Column(name = "password_hash", nullable = false)
     private String passwordHash;
 
-    @Column(name = "full_name")
+    @Column(name = "full_name", nullable = false)
     private String fullName;
 
     @Column(name = "phone")
@@ -41,6 +38,6 @@ public class Account extends AuditableEntity {
     @Column(name = "avatar_url")
     private String avatarUrl;
 
-    @Column(name = "status")
+    @Column(name = "status", nullable = false)
     private String status;
 }
