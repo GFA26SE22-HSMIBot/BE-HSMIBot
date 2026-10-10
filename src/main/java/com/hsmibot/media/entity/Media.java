@@ -1,6 +1,7 @@
 package com.hsmibot.media.entity;
 
 import com.hsmibot.mission.entity.MissionEvent;
+import com.hsmibot.alert.entity.Alert;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -17,6 +18,7 @@ public class Media {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "media_id") private Long mediaId;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "mission_event_id") private MissionEvent missionEvent;
+    @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "alert_id") private Alert alert;
     @Column(name = "media_type") private String mediaType;
     @Column(name = "file_name") private String fileName;
     @Column(name = "file_path") private String filePath;

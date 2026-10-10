@@ -5,6 +5,7 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import com.hsmibot.common.entity.AuditableEntity;
 
 import java.time.LocalDateTime;
 
@@ -13,7 +14,7 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @Entity
 @Table(name = "alert")
-public class Alert {
+public class Alert extends AuditableEntity {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "alert_id") private Long alertId;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "mission_event_id") private MissionEvent missionEvent;
@@ -25,5 +26,4 @@ public class Alert {
     @Column(name = "status") private String status;
     @Column(name = "acknowledged_at") private LocalDateTime acknowledgedAt;
     @Column(name = "resolved_at") private LocalDateTime resolvedAt;
-    @Column(name = "created_at") private LocalDateTime createdAt;
 }
