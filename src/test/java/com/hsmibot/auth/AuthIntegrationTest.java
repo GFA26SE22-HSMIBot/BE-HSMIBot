@@ -26,6 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class AuthIntegrationTest {
+    @org.springframework.test.context.bean.override.mockito.MockitoBean com.hsmibot.auth.service.EmailService mail;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
     @Autowired AccountRepository accounts;
@@ -40,12 +41,16 @@ class AuthIntegrationTest {
 
     private ResultActions nativePost(String path, Object body) throws Exception {
         return mvc.perform(post(path).header("X-Client-Type", "mobile")
+            .with(request -> { request.setRemoteAddr("198.51.100." + Math.floorMod(email.hashCode(), 250)); return request; })
             .contentType("application/json").content(json.writeValueAsString(body)));
     }
     private void register() throws Exception {
         nativePost("/api/auth/register", Map.of("email", email, "password", PASSWORD, "fullName", "Nguyễn An"))
             .andExpect(status().isCreated()).andExpect(jsonPath("$.data.passwordHash").doesNotExist())
             .andExpect(jsonPath("$.data.role").doesNotExist());
+        // Existing session tests use verified fixtures; OTP flow has its own integration suite.
+        var account = accounts.findByEmail(email).orElseThrow();
+        account.setEmailVerifiedAt(Instant.now()); account.setStatus(com.hsmibot.account.entity.AccountStatus.ACTIVE); accounts.saveAndFlush(account);
     }
     private Map<String, Object> login() throws Exception {
         var result = nativePost("/api/auth/login", Map.of("email", email, "password", PASSWORD))
@@ -184,10 +189,10 @@ class AuthIntegrationTest {
         refresh((String) session.get("refreshToken")).andExpect(status().isUnauthorized())
             .andExpect(jsonPath("$.code").value("INVALID_REFRESH_TOKEN"));
         var account = accounts.findByEmail(email).orElseThrow();
-        account.setStatus("SUSPENDED"); accounts.saveAndFlush(account);
+        account.setStatus(com.hsmibot.account.entity.AccountStatus.INACTIVE); accounts.saveAndFlush(account);
         nativePost("/api/auth/login", Map.of("email", email, "password", PASSWORD)).andExpect(status().isForbidden());
         mvc.perform(get("/api/accounts/me").header("Authorization", "Bearer " + session.get("accessToken")))
-            .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ACCOUNT_SUSPENDED"));
+            .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("ACCOUNT_INACTIVE"));
     }
 
     @Test void expiredAndWrongIssuerJwtAreRejectedAndClaimsNeverGrantHouseRole() throws Exception {

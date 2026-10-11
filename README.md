@@ -16,6 +16,19 @@ AUTH_ALLOWED_ORIGINS is a comma-separated list of exact web origins; no wildcard
 AUTH_COOKIE_SECURE defaults to true. Set false only for local HTTP development.
 SameSite defaults to Lax; cross-site HTTPS deployments can set None with Secure=true.
 
+Google/email verification configuration is listed in `.env.example`. Set
+GOOGLE_ALLOWED_CLIENT_IDS to the exact ID-token audiences used by the Web/Android/iOS clients.
+Set EMAIL_OTP_SECRET to a separate base64 random key of at least 32 bytes (not JWT_SECRET).
+Set MAIL_USERNAME, MAIL_PASSWORD (Google App Password) and MAIL_FROM for Gmail SMTP.
+OTP defaults to 10 minutes and a 60-second resend cooldown. Missing Google/OTP configuration
+does not prevent startup, but the corresponding endpoint returns 503; there is no insecure fallback.
+Never publish OTPs, ID tokens, SMTP credentials or signing keys in logs or Git.
+
+**Before starting this version against an existing database:** back up and review V3.
+Startup automatically applies pending Flyway migrations. V3 marks every legacy Account as
+unverified and revokes existing refresh sessions. This is intentional: users must verify and
+log in again. The code change itself does not apply V3 to your running database.
+
 For a **new empty database**, migrations run automatically:
 
 ```bash
@@ -42,7 +55,7 @@ history table. The script stops if real migration history exists.
 ./mvnw spring-boot:run
 ```
 
-Baseline writes only Flyway metadata; startup then applies V2 and Hibernate validates all entities.
+Baseline writes only Flyway metadata; startup then applies pending V2/V3/V4 and Hibernate validates all entities.
 The Flyway Maven commands require all three DB_* environment variables (the plugin does not
 load Spring's .env import). Use baseline only on a reviewed
 legacy schema matching V1, never to bypass migration errors.
@@ -70,8 +83,9 @@ Start the backend, then open http://localhost:8080/swagger-ui.html.
 OpenAPI JSON: http://localhost:8080/v3/api-docs.
 Springdoc 3.1.1 is used for Spring Boot 4 ([official documentation](https://springdoc.org/)).
 
-1. Register an account with the example body (replace the email when needed).
-2. Login with that account. Keep X-Client-Type as web.
+1. Register with a real inbox you control. Keep X-Client-Type as web.
+2. Read the OTP from email and call `/api/auth/email/verify`; then Login.
+   Existing unverified accounts use `/api/auth/email/otp/request` first.
 3. Copy data.accessToken, click **Authorize**, paste just the token, and confirm.
 4. Try the Accounts endpoints or logout-all.
 5. Refresh/Logout use the browser's HttpOnly cookie; keep their body as `{}`.
@@ -91,6 +105,10 @@ No API returns password hashes, token hashes, role or permission.
 | Method | Path | Authentication | Result |
 | --- | --- | --- | --- |
 | POST | /api/auth/register | Public + client rules below | 201: Account profile; no tokens |
+| POST | /api/auth/email/otp/request | Public + client rules below | 202: generic request acknowledgement |
+| POST | /api/auth/email/verify | Public + client rules below | 200: verified; no tokens, return to login |
+| POST | /api/auth/google | Google ID token + client rules below | 200: verified Google Account/session, no HSMIBot OTP; 409: link required |
+| POST | /api/accounts/me/identities/google | Bearer + current password + Google ID token + client rules | 200: Google identity linked |
 | POST | /api/auth/login | Public + client rules below | 200: access JWT and refresh session |
 | POST | /api/auth/refresh | Refresh token + client rules below | 200: rotated refresh and new access JWT |
 | POST | /api/auth/logout | Refresh token + client rules below | 200: revoke current session family |
@@ -105,8 +123,9 @@ Register body:
 {"email":"user@example.com","password":"password123","fullName":"Nguyễn An","phone":"0901234567"}
 ```
 
-Email is trimmed/lowercased and unique. Username/email verification/House creation are not
-part of registration. Password requires at least eight Unicode code points, at most 72 UTF-8
+Email is trimmed/lowercased and unique. Registration creates an unverified Account and sends OTP;
+it never creates a House or issues login tokens. Username is not supported.
+Password requires at least eight Unicode code points, at most 72 UTF-8
 bytes, and is hashed using BCrypt cost 12. Password whitespace is not trimmed.
 fullName is required (max 255 characters); phone is optional (max 30).
 
@@ -126,6 +145,9 @@ Login response data:
     "phone": "0901234567",
     "avatarUrl": null,
     "status": "ACTIVE",
+    "emailVerified": true,
+    "emailVerifiedAt": "2026-10-10T04:00:00Z",
+    "hasPassword": true,
     "createdAt": "<UTC timestamp>",
     "updatedAt": "<UTC timestamp>"
   }
@@ -142,16 +164,20 @@ Change password body:
 `{"currentPassword":"password123","newPassword":"newpassword123"}`.
 Requires the current password; revokes every refresh session and clears the web refresh cookie.
 Forgot password, email changes and avatar upload are deferred.
+Google-only accounts have no password. Password login returns INVALID_CREDENTIALS;
+change-password returns PASSWORD_NOT_SET. Setting a first password is deferred.
 
 Common failures: 400 validation/malformed request/current password incorrect;
 401 invalid credentials/JWT/refresh token/reused refresh token;
-403 suspended account or rejected client origin; 409 duplicate email/data conflict.
+403 unverified/suspended account or rejected client origin; 409 duplicate email/data conflict;
+429 rate limit; 503 email/Google service unavailable.
 X-Client-Type is optional (defaults to web) and accepts only web/mobile.
 An invalid value returns 400 with INVALID_CLIENT_TYPE. It does not grant permissions.
 
 ## Web and native mobile
 
-**Web:** omit X-Client-Type or set it to web. Browser POST requests to register/login/refresh/logout
+**Web:** omit X-Client-Type or set it to web. Browser POST requests to register/login/refresh/logout,
+Google login, email OTP/verification and Google linking
 must have an Origin in AUTH_ALLOWED_ORIGINS. Refresh tokens are issued only in the
 hsmibot_refresh HttpOnly cookie (path /api/auth, SameSite=Lax by default, Secure by default).
 Use `credentials: 'include'` for login/refresh/logout. Refresh/logout accept an empty body or `{}`;
@@ -178,8 +204,71 @@ The frontend must coordinate refresh between tabs/requests; two concurrent refre
 cause one success and one reuse rejection, after which the whole family is revoked.
 
 Logout/logout-all/password changes do not blacklist existing access JWTs:
-they remain usable until expiry, at most 15 minutes. ACTIVE/SUSPENDED status is checked
+they remain usable until expiry, at most 15 minutes. Account lifecycle status is checked
 against the account for profile/session operations.
+Email verification is also checked centrally for authenticated APIs, so a legacy JWT cannot
+bypass the verification requirement. Refresh checks it too. Public logout still accepts a known
+refresh token for cleanup. Account remains role-free.
+
+## Email OTP and Google authentication
+
+OTP request: `{"email":"user@example.com"}`. Verification:
+`{"email":"user@example.com","otp":"012345"}`. OTP is a string, not an integer.
+Local-password registration creates PENDING_VERIFICATION and requires OTP. Successful verification
+sets ACTIVE and emailVerifiedAt but never sets a refresh cookie or returns JWT: the user returns to login.
+New Google accounts become ACTIVE immediately after backend validation of the signed email_verified=true
+claim; they receive a session without HSMIBot OTP or SMTP dependency.
+
+The only lifecycle states are ACTIVE, INACTIVE and PENDING_VERIFICATION. Only ACTIVE accounts with
+emailVerifiedAt can log in, refresh or access protected APIs. Only PENDING_VERIFICATION accounts
+receive/verify OTP. INACTIVE accounts are disabled and cannot be activated by OTP or Google login.
+Deactivation preserves emailVerifiedAt; authorized reactivation chooses ACTIVE if verified,
+otherwise PENDING_VERIFICATION. There is no account-administration API in this phase.
+V4 checks legacy data before conversion: verified ACTIVE stays ACTIVE, unverified ACTIVE becomes
+PENDING_VERIFICATION, and SUSPENDED becomes INACTIVE. Unexpected/inconsistent values abort migration.
+Back up and review the target database before applying V4. PostgreSQL constraints enforce the three
+states and their verification consistency; the Java entity maps a string-valued enum.
+
+Only a keyed HMAC of the OTP is stored. Codes expire, are consumed once, and resend replaces
+the old code. Five incorrect attempts lock a code. Limits stored in PostgreSQL survive restarts:
+5 send requests/email/hour, 30/IP/hour; 10 verification requests/email/hour, 50/IP/hour.
+Cooldown requests return the same generic 202 without sending. All requests consume hourly
+budgets, including nonexistent emails, so resend cannot reset the guessing budget.
+Registration itself is also limited to 30 requests/IP/hour before creating an Account.
+Unknown/ACTIVE/INACTIVE emails receive the same generic acknowledgement without sending OTP.
+SMTP runs after the database transaction commits. If registration returns 503 or 429 after
+creating an Account, request another OTP later instead of registering again.
+Reverse proxies must be configured deliberately: limits use the servlet remote address;
+untrusted X-Forwarded-For is not read directly. Without trusted proxy configuration users
+behind the same proxy share its IP budget.
+
+Web uses Google Identity Services popup/callback JavaScript; mobile uses its Google SDK.
+Send the resulting Google **ID token** as `{"idToken":"<google-id-token>"}` to
+`/api/auth/google`. Google validates identity; HSMIBot owns its Account and session lifecycle.
+Backend verifies Google RS256 signatures using cached/rotating Google public keys, issuer,
+allowed audience, expiry/issued-at and email_verified. Provider identity is keyed by Google sub,
+never email. No Google access/refresh tokens or client secret are needed for this ID-token flow.
+Frontend/mobile SDK configuration is still required; no backend redirect callback is implemented.
+For a popup JS callback, submit JSON using fetch with credentials and the trusted Origin.
+This API does not accept a direct Google form POST/redirect; do not bypass its Origin checks.
+Google login is limited to 60 requests/IP/hour.
+
+New Google identities create an ACTIVE Account without a password, record emailVerifiedAt,
+and immediately return 200 with the existing Web/Mobile token format. No OTP is sent.
+Previously linked accounts must still be ACTIVE and verified; Google login never automatically
+reactivates INACTIVE or upgrades PENDING_VERIFICATION accounts from the old implementation.
+Google login does not overwrite the Account email/profile on subsequent logins.
+
+An existing matching email without a Google identity returns 409 GOOGLE_LINK_REQUIRED.
+Verify the old Account, log in with its existing credentials, then call
+`/api/accounts/me/identities/google` with Bearer JWT and
+`{"idToken":"<google-id-token>","currentPassword":"password123"}`.
+The emails must match, the current password must be correct, and the Google sub must not
+belong to another Account. One Google identity per Account; repeating the same link is idempotent.
+Reauthentication is limited to 5 attempts/Account/15 minutes and 30/IP/hour.
+Forgotten passwords are not bypassed by matching a Google email; password recovery is deferred.
+Swagger can submit a Google ID token obtained from a configured client, but Authorize only
+accepts an HSMIBot JWT and does not open Google login itself.
 
 ## Verification
 
@@ -201,9 +290,19 @@ The opt-in PostgreSQL tests create unique auth_test_* schemas and drop only thos
 after the run. They never migrate public or write real account data.
 Tests cover normalization, duplicates, BCrypt, Unicode limits, JWT tampering/expiry/issuer,
 profile scope, password changes, refresh expiry/rotation/reuse, device-scoped logout,
-logout-all, suspension, concurrent refresh and web/mobile CSRF boundaries.
+logout-all, inactive accounts, concurrent refresh and web/mobile CSRF boundaries.
 Legacy migration tests also verify baseline with preserved data and transactional rejection of duplicate emails.
+OTP/Google tests cover pending legacy JWTs, hashed OTPs, committed attempt budgets, expiry,
+resend, SMTP failure, single-use concurrency, safe linking and Web/Mobile cookies.
+Google verifier unit tests use locally signed tokens and mocked JWK HTTP responses to exercise
+signature/audience/issuer/expiry checks without calling Google. Email tests never send real mail.
+PostgresIdentityIntegrationTest repeats the identity suite in its own isolated schema;
+Migration tests verify legacy verification, refresh revocation, V4 lifecycle conversion and
+transactional rejection of inconsistent data without deleting accounts.
 
 Implementation references:
 [Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html),
 [Spring Security CSRF](https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html).
+[Google ID-token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token),
+[Spring Boot Mail](https://docs.spring.io/spring-boot/4.0/reference/io/email.html),
+[Google App Passwords](https://support.google.com/accounts/answer/185833).

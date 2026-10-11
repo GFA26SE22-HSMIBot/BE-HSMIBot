@@ -2,6 +2,7 @@ package com.hsmibot.auth.service;
 
 import com.hsmibot.account.dto.AccountDto;
 import com.hsmibot.account.entity.Account;
+import com.hsmibot.account.entity.AccountStatus;
 import com.hsmibot.account.repository.AccountRepository;
 import com.hsmibot.auth.config.AuthProperties;
 import com.hsmibot.auth.dto.AuthRequests;
@@ -53,7 +54,7 @@ public class AuthService {
         account.setPasswordHash(passwords.encode(request.password()));
         account.setFullName(request.fullName());
         account.setPhone(request.phone());
-        account.setStatus("ACTIVE");
+        account.setStatus(AccountStatus.PENDING_VERIFICATION);
         var now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
         account.setCreatedAt(now); account.setUpdatedAt(now);
         return AccountDto.Profile.from(accounts.saveAndFlush(account));
@@ -66,7 +67,14 @@ public class AuthService {
         if (account == null || !matches) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Email hoặc mật khẩu không đúng.");
         }
-        requireActive(account);
+        requireEligible(account);
+        return issue(account, UUID.randomUUID(), client, clock.instant().plus(properties.refreshTtl()));
+    }
+
+    @Transactional
+    public Tokens googleSession(Long id, String client) {
+        var account = lockedAccount(id);
+        requireEligible(account);
         return issue(account, UUID.randomUUID(), client, clock.instant().plus(properties.refreshTtl()));
     }
 
@@ -82,7 +90,7 @@ public class AuthService {
         if (!token.getExpiresAt().isAfter(now)) {
             throw invalidRefresh();
         }
-        requireActive(token.getAccount());
+        requireEligible(token.getAccount());
         token.setRevokedAt(now);
         refreshTokens.save(token);
         // A session has an absolute seven-day lifetime, not a sliding lifetime.
@@ -124,6 +132,8 @@ public class AuthService {
     public void changePassword(Long id, AuthRequests.ChangePassword request) {
         var account = lockedAccount(id);
         requireActive(account);
+        if (account.getPasswordHash() == null)
+            throw new ApiException(HttpStatus.BAD_REQUEST, "PASSWORD_NOT_SET", "Tài khoản chưa có mật khẩu; chưa hỗ trợ đặt mật khẩu lần đầu.");
         if (!passwordMatches(request.currentPassword(), account.getPasswordHash())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "CURRENT_PASSWORD_INCORRECT", "Mật khẩu hiện tại không đúng.");
         }
@@ -172,9 +182,13 @@ public class AuthService {
             && encoded != null && passwords.matches(raw, encoded);
     }
     private void requireActive(Account account) {
-        if (!"ACTIVE".equals(account.getStatus())) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_SUSPENDED", "Tài khoản đã bị tạm ngưng.");
-        }
+        requireEligible(account);
+    }
+    public static void requireEligible(Account account) {
+        if (account.getStatus() == AccountStatus.INACTIVE)
+            throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE", "Tài khoản đã bị vô hiệu hóa.");
+        if (account.getStatus() != AccountStatus.ACTIVE || account.getEmailVerifiedAt() == null)
+            throw new ApiException(HttpStatus.FORBIDDEN, "EMAIL_NOT_VERIFIED", "Vui lòng xác minh email trước khi đăng nhập.");
     }
     private static ApiException invalidRefresh() {
         return new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "Refresh token không hợp lệ hoặc đã hết hạn.");

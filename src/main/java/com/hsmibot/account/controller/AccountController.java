@@ -30,22 +30,22 @@ public class AccountController {
     public AccountController(AuthService service, AuthController auth) { this.service = service; this.auth = auth; }
 
     @Operation(operationId = "getCurrentAccount", summary = "Lấy thông tin tài khoản hiện tại",
-        description = "Yêu cầu JWT của Account ACTIVE. Account xác định từ sub của JWT, không nhận accountId từ client. Không cần membership/role trong House. Không trả password hash hoặc role.")
+        description = "Yêu cầu JWT của Account ACTIVE đã xác minh email. Account xác định từ sub của JWT, không nhận accountId từ client. Không cần membership/role trong House. Không trả password hash hoặc role.")
     @ApiResponses({
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Thông tin account", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json", examples = @ExampleObject(value = ApiExamples.PROFILE))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "JWT thiếu/hết hạn/không hợp lệ hoặc account không tồn tại",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.UNAUTHORIZED))),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account bị tạm ngưng hoặc Origin bị từ chối",
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account chưa xác minh/bị vô hiệu hóa hoặc Origin bị từ chối",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
-                @ExampleObject(name = "suspended", value = ApiExamples.SUSPENDED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)}))
+                @ExampleObject(name = "inactive", value = ApiExamples.INACTIVE), @ExampleObject(name = "emailNotVerified", value = ApiExamples.NOT_VERIFIED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)}))
     })
     @GetMapping
     public ApiResponse<AccountDto.Profile> me(@Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
         return ApiResponse.of(service.me(Long.valueOf(jwt.getSubject())));
     }
     @Operation(operationId = "updateCurrentAccount", summary = "Cập nhật profile",
-        description = "Yêu cầu JWT của Account ACTIVE. PUT thay thế fullName, phone, avatarUrl. phone/avatarUrl bỏ qua hoặc null sẽ bị xóa. Không cho sửa email/status/password/role; chưa upload ảnh.",
+        description = "Yêu cầu JWT của Account ACTIVE đã xác minh email. PUT thay thế fullName, phone, avatarUrl. phone/avatarUrl bỏ qua hoặc null sẽ bị xóa. Không cho sửa email/status/password/role; chưa upload ảnh.",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json",
             examples = @ExampleObject(name = "web", value = "{\"fullName\":\"Nguyễn An\",\"phone\":\"0901234567\",\"avatarUrl\":\"https://example.com/avatar.png\"}"))))
     @ApiResponses({
@@ -56,9 +56,9 @@ public class AccountController {
                 @ExampleObject(name = "validation", value = ApiExamples.PROFILE_VALIDATION), @ExampleObject(name = "malformedJson", value = ApiExamples.INVALID_REQUEST)})),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "JWT thiếu/hết hạn/không hợp lệ hoặc account không tồn tại",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.UNAUTHORIZED))),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account bị tạm ngưng hoặc Origin bị từ chối",
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account chưa xác minh/bị vô hiệu hóa hoặc Origin bị từ chối",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
-                @ExampleObject(name = "suspended", value = ApiExamples.SUSPENDED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)})),
+                @ExampleObject(name = "inactive", value = ApiExamples.INACTIVE), @ExampleObject(name = "emailNotVerified", value = ApiExamples.NOT_VERIFIED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)})),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "Xung đột ràng buộc dữ liệu",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.CONFLICT)))
     })
@@ -68,7 +68,7 @@ public class AccountController {
         return ApiResponse.of(service.update(Long.valueOf(jwt.getSubject()), request));
     }
     @Operation(operationId = "changeCurrentPassword", summary = "Đổi mật khẩu",
-        description = "Yêu cầu JWT của Account ACTIVE và mật khẩu hiện tại đúng. Mật khẩu mới tối thiểu 8 ký tự Unicode, tối đa 72 byte UTF-8. Hash BCrypt, thu hồi toàn bộ refresh session, xóa cookie và yêu cầu login lại. Access JWT cũ còn hiệu lực tối đa 15 phút.",
+        description = "Yêu cầu JWT của Account ACTIVE đã xác minh và có mật khẩu hiện tại đúng. Account chỉ dùng Google trả PASSWORD_NOT_SET; chưa hỗ trợ đặt mật khẩu lần đầu. Mật khẩu mới tối thiểu 8 ký tự Unicode, tối đa 72 byte UTF-8. Hash BCrypt, thu hồi toàn bộ refresh session, xóa cookie và yêu cầu login lại. Access JWT cũ còn hiệu lực tối đa 15 phút.",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json",
             examples = @ExampleObject(name = "web", value = "{\"currentPassword\":\"password123\",\"newPassword\":\"newpassword123\"}"))))
     @ApiResponses({
@@ -76,13 +76,13 @@ public class AccountController {
             content = @Content(mediaType = "application/json", examples = @ExampleObject(value = "{\"data\":{\"message\":\"Đã đổi mật khẩu. Vui lòng đăng nhập lại.\"}}"))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Dữ liệu không hợp lệ hoặc mật khẩu hiện tại sai",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
-                @ExampleObject(name = "validation", value = ApiExamples.PASSWORD_VALIDATION), @ExampleObject(name = "currentPassword", value = ApiExamples.CURRENT_PASSWORD),
+                @ExampleObject(name = "validation", value = ApiExamples.PASSWORD_VALIDATION), @ExampleObject(name = "currentPassword", value = ApiExamples.CURRENT_PASSWORD), @ExampleObject(name = "noPassword", value = ApiExamples.NO_PASSWORD),
                 @ExampleObject(name = "malformedJson", value = ApiExamples.INVALID_REQUEST)})),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "JWT thiếu/hết hạn/không hợp lệ hoặc account không tồn tại",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.UNAUTHORIZED))),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account bị tạm ngưng hoặc Origin bị từ chối",
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account bị vô hiệu hóa hoặc Origin bị từ chối",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
-                @ExampleObject(name = "suspended", value = ApiExamples.SUSPENDED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)}))
+                @ExampleObject(name = "inactive", value = ApiExamples.INACTIVE), @ExampleObject(name = "emailNotVerified", value = ApiExamples.NOT_VERIFIED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)}))
     })
     @PutMapping("/password")
     public ApiResponse<Map<String, String>> password(@Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt,

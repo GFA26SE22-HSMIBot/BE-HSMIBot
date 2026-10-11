@@ -94,4 +94,80 @@ class LegacySchemaMigrationTest {
             }
         } finally { drop(schema); }
     }
+
+    @Test void v3RequiresLegacyVerificationRevokesSessionsAndSupportsGoogleOnlyAccounts() throws Exception {
+        String schema = "auth_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (var c = connection()) {
+            legacy(c, schema); insert(c, "legacy@example.com");
+            var v2 = Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"), user(), password())
+                .schemas(schema).defaultSchema(schema).baselineVersion("1").target("2").load();
+            v2.baseline(); v2.migrate();
+            try (var statement = c.createStatement()) {
+                statement.execute("INSERT INTO refresh_token(account_id, token_hash, family_id, client_type, created_at, expires_at) "
+                    + "SELECT account_id, '" + "a".repeat(64) + "', '" + UUID.randomUUID() + "', 'MOBILE', now(), now() + interval '7 days' FROM account");
+            }
+            Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"), user(), password())
+                .schemas(schema).defaultSchema(schema).target("3").load().migrate();
+            try (var statement = c.createStatement()) {
+                try (var rows = statement.executeQuery("SELECT email_verified_at, username, password_hash FROM account")) {
+                    assertThat(rows.next()).isTrue(); assertThat(rows.getObject(1)).isNull();
+                    assertThat(rows.getString(2)).isEqualTo("retained-legacy-name"); assertThat(rows.getString(3)).isNotNull();
+                }
+                try (var rows = statement.executeQuery("SELECT revoked_at FROM refresh_token")) {
+                    assertThat(rows.next()).isTrue(); assertThat(rows.getObject(1)).isNotNull();
+                }
+                statement.execute("INSERT INTO account(email, full_name, status) VALUES ('google@example.com', 'Google User', 'ACTIVE')");
+            }
+        } finally { drop(schema); }
+    }
+
+    @Test void v4ConvertsLegacyStatesPreservesVerificationAndRestrictsValues() throws Exception {
+        String schema = "auth_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (var c = connection()) {
+            legacy(c, schema);
+            var v3 = Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"), user(), password())
+                .schemas(schema).defaultSchema(schema).baselineVersion("1").target("3").load();
+            v3.baseline(); v3.migrate();
+            try (var statement = c.createStatement()) {
+                statement.execute("INSERT INTO account(email, full_name, status, email_verified_at) VALUES "
+                    + "('verified@example.com', 'Verified', 'ACTIVE', '2026-10-10T00:00:00Z'),"
+                    + "('pending@example.com', 'Pending', 'ACTIVE', NULL),"
+                    + "('disabled@example.com', 'Disabled', 'SUSPENDED', '2026-10-10T00:00:00Z')");
+            }
+            flyway(schema).migrate();
+            try (var statement = c.createStatement(); var rows = statement.executeQuery("SELECT email, status, email_verified_at FROM account ORDER BY email")) {
+                assertThat(rows.next()).isTrue(); assertThat(rows.getString(2)).isEqualTo("INACTIVE");
+                assertThat(rows.getObject(3)).isNotNull();
+                assertThat(rows.next()).isTrue(); assertThat(rows.getString(2)).isEqualTo("PENDING_VERIFICATION");
+                assertThat(rows.getObject(3)).isNull();
+                assertThat(rows.next()).isTrue(); assertThat(rows.getString(2)).isEqualTo("ACTIVE");
+                assertThat(rows.getObject(3)).isNotNull();
+                assertThat(rows.next()).isFalse();
+            }
+            try (var statement = c.createStatement()) {
+                assertThatThrownBy(() -> statement.execute("UPDATE account SET status = 'SUSPENDED'"))
+                    .isInstanceOf(SQLException.class);
+                assertThatThrownBy(() -> statement.execute("UPDATE account SET status = 'ACTIVE' WHERE email = 'pending@example.com'"))
+                    .isInstanceOf(SQLException.class);
+            }
+        } finally { drop(schema); }
+    }
+
+    @Test void v4UnexpectedStatusAbortsWithoutChangingLegacyAccounts() throws Exception {
+        String schema = "auth_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (var c = connection()) {
+            legacy(c, schema); insert(c, "legacy@example.com");
+            var v3 = Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"), user(), password())
+                .schemas(schema).defaultSchema(schema).baselineVersion("1").target("3").load();
+            v3.baseline(); v3.migrate();
+            try (var statement = c.createStatement()) {
+                statement.execute("ALTER TABLE account DROP CONSTRAINT ck_account_status");
+                statement.execute("UPDATE account SET status = 'UNKNOWN'");
+            }
+            assertThatThrownBy(() -> flyway(schema).migrate()).hasMessageContaining("requires review");
+            try (var statement = c.createStatement(); var rows = statement.executeQuery("SELECT status FROM account")) {
+                assertThat(rows.next()).isTrue(); assertThat(rows.getString(1)).isEqualTo("UNKNOWN");
+            }
+        } finally { drop(schema); }
+    }
 }
