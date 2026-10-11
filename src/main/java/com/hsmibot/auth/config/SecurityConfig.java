@@ -26,7 +26,7 @@ import java.time.*;
 import java.util.*;
 
 @Configuration
-@EnableConfigurationProperties(AuthProperties.class)
+@EnableConfigurationProperties({AuthProperties.class, IdentityProperties.class})
 public class SecurityConfig {
     @Bean Clock clock() { return Clock.systemUTC(); }
     @Bean PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(12); }
@@ -71,7 +71,8 @@ public class SecurityConfig {
         source.registerCorsConfiguration("/api/**", cors);
         return source;
     }
-    @Bean SecurityFilterChain security(HttpSecurity http, AuthProperties properties, JsonMapper json) throws Exception {
+    @Bean SecurityFilterChain security(HttpSecurity http, AuthProperties properties, JsonMapper json,
+        com.hsmibot.account.repository.AccountRepository accounts) throws Exception {
         var converter = new JwtAuthenticationConverter();
         // Account has no role; never turn JWT claims into house authorities.
         converter.setJwtGrantedAuthoritiesConverter(jwt -> List.of());
@@ -82,8 +83,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/swagger-ui.html", "/swagger-ui/**",
                     "/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
-                    "/api/auth/refresh", "/api/auth/logout").permitAll()
-                .requestMatchers("/api/accounts/me", "/api/accounts/me/password", "/api/auth/logout-all").authenticated()
+                    "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").permitAll()
+                .requestMatchers("/api/accounts/me", "/api/accounts/me/password", "/api/auth/logout-all", "/api/accounts/me/identities/google").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter))
                 .authenticationEntryPoint((request, response, e) -> {
@@ -104,6 +105,7 @@ public class SecurityConfig {
                     response.getWriter().write(json.writeValueAsString(new ApiError("FORBIDDEN", "Bạn không có quyền truy cập.")));
                 }))
             .addFilterBefore(new BrowserAuthFilter(properties, json), BearerTokenAuthenticationFilter.class)
+            .addFilterAfter(new AccountEligibilityFilter(accounts, json), BearerTokenAuthenticationFilter.class)
             .headers(headers -> headers.cacheControl(cache -> {}));
         return http.build();
     }

@@ -25,3 +25,11 @@ Use controller annotations rather than centralized path switches that overwrite 
 - Expand documentation scanning for new modules; do not document endpoints that are not implemented.
 - Keep springdoc pinned to a version compatible with the project's Spring Boot major version.
 - Verify generated JSON/YAML, schemas/examples/security and UI access after contract changes.
+- Local-password accounts start PENDING_VERIFICATION and require email OTP before login, including legacy accounts.
+  New Google accounts become ACTIVE with emailVerifiedAt after backend verification of Google's signed email_verified claim; no HSMIBot OTP.
+  Account status uses ACTIVE/INACTIVE/PENDING_VERIFICATION only; INACTIVE never gains access through OTP or Google.
+  Document OTP as a six-digit string, never return/log it, and keep verification separate from status.
+  Verification does not issue a session. OTP request uses a generic acknowledgement and persistent limits.
+- Google ID tokens are distinct from HSMIBot JWTs. Document successful (200) and
+  link-required (409) responses. Never auto-link matching email; linking requires JWT + current password.
+  Account may have no password; first-password setup and recovery are not implemented.

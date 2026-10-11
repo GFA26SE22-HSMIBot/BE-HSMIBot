@@ -45,7 +45,7 @@ class OpenApiIntegrationTest {
                 assertThat(operation.path("description").asText()).isNotBlank();
                 assertThat(operation.path("tags").isEmpty()).isFalse();
                 boolean publicEndpoint = java.util.Set.of("/api/auth/register", "/api/auth/login",
-                    "/api/auth/refresh", "/api/auth/logout").contains(entry.getKey());
+                    "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").contains(entry.getKey());
                 if (publicEndpoint) assertThat(operation.path("security").isEmpty()).isTrue();
                 else assertThat(operation.path("security").get(0).has("bearerAuth")).isTrue();
                 for (var response : operation.path("responses").properties()) {
@@ -74,6 +74,13 @@ class OpenApiIntegrationTest {
         assertThat(schemas.path("RegisterRequest").path("required").toString()).contains("email", "password", "fullName");
         assertThat(schemas.path("RegisterRequest").path("properties").path("password").path("writeOnly").asBoolean()).isTrue();
         assertThat(schemas.path("AccountProfile").path("properties").has("role")).isFalse();
+        assertThat(schemas.path("AccountProfile").path("properties").has("emailVerified")).isTrue();
+        assertThat(schemas.path("VerifyEmailRequest").path("properties").path("otp").path("type").asText()).isEqualTo("string");
+        assertThat(schemas.path("VerifyEmailRequest").path("properties").path("otp").path("writeOnly").asBoolean()).isTrue();
+        assertThat(api.path("paths").path("/api/auth/google").path("post").path("responses").has("202")).isFalse();
+        assertThat(schemas.path("AccountProfile").path("properties").path("status").path("enum").toString())
+            .contains("ACTIVE", "INACTIVE", "PENDING_VERIFICATION").doesNotContain("SUSPENDED");
+        assertThat(api.path("paths").path("/api/auth/google").path("post").path("responses").has("409")).isTrue();
         assertThat(schemas.path("ApiError").path("properties").has("fieldErrors")).isTrue();
         mvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
     }

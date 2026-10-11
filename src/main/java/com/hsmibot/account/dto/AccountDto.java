@@ -1,6 +1,7 @@
 package com.hsmibot.account.dto;
 
 import com.hsmibot.account.entity.Account;
+import com.hsmibot.account.entity.AccountStatus;
 import jakarta.validation.constraints.*;
 import java.time.LocalDateTime;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -14,12 +15,16 @@ public final class AccountDto {
         @Schema(description = "Họ tên.", example = "Nguyễn An", requiredMode = Schema.RequiredMode.REQUIRED) String fullName,
         @Schema(description = "Số điện thoại tùy chọn.", example = "0901234567", nullable = true) String phone,
         @Schema(description = "URL ảnh đại diện tùy chọn.", example = "https://example.com/avatar.png", nullable = true) String avatarUrl,
-        @Schema(description = "Trạng thái Account, không phải role.", allowableValues = {"ACTIVE", "SUSPENDED"}, example = "ACTIVE", requiredMode = Schema.RequiredMode.REQUIRED) String status,
+        @Schema(description = "Vòng đời Account: hoạt động, vô hiệu hóa hoặc chờ xác minh; không phải role.", allowableValues = {"ACTIVE", "INACTIVE", "PENDING_VERIFICATION"}, example = "ACTIVE", requiredMode = Schema.RequiredMode.REQUIRED) AccountStatus status,
+        @Schema(description = "Email đã xác minh; bắt buộc trước khi đăng nhập.", example = "true", requiredMode = Schema.RequiredMode.REQUIRED) boolean emailVerified,
+        @Schema(description = "Thời điểm xác minh email theo UTC.", format = "date-time", nullable = true) java.time.Instant emailVerifiedAt,
+        @Schema(description = "Account có mật khẩu; Account chỉ dùng Google có giá trị false.", example = "true", requiredMode = Schema.RequiredMode.REQUIRED) boolean hasPassword,
         @Schema(description = "Thời điểm tạo theo UTC, không chứa offset trong JSON.", example = "2026-10-10T04:00:00") LocalDateTime createdAt,
         @Schema(description = "Thời điểm cập nhật theo UTC.", example = "2026-10-10T04:00:00") LocalDateTime updatedAt) {
         public static Profile from(Account a) {
             return new Profile(a.getAccountId(), a.getEmail(), a.getFullName(), a.getPhone(),
-                a.getAvatarUrl(), a.getStatus(), a.getCreatedAt(), a.getUpdatedAt());
+                a.getAvatarUrl(), a.getStatus(), a.getEmailVerifiedAt() != null, a.getEmailVerifiedAt(),
+                a.getPasswordHash() != null, a.getCreatedAt(), a.getUpdatedAt());
         }
     }
     @Schema(name = "UpdateProfileRequest", description = "PUT thay thế các field editable; bỏ qua/null phone hoặc avatarUrl sẽ xóa giá trị.")

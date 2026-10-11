@@ -36,6 +36,9 @@ class PostgresAuthIntegrationTest extends AuthIntegrationTest {
         properties.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         properties.add("app.auth.jwt-secret", () -> "dGVzdC1vbmx5LWtleS0zMi1ieXRlcy1ub3QtZm9yLXByb2R1Y3Rpb24=");
         properties.add("app.auth.cookie-secure", () -> false);
+        properties.add("app.identity.otp-secret", () -> "dGVzdC1vbmx5LW90cC1rZXktMzItYnl0ZXMtbm90LXByb2R1Y3Rpb24=");
+        properties.add("app.identity.google-client-ids", () -> "test-web-client-id");
+        properties.add("app.identity.mail-from", () -> "test@example.com");
         properties.add("logging.level.root", () -> "WARN");
         properties.add("debug", () -> false);
     }

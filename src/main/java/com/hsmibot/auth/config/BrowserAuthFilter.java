@@ -13,8 +13,9 @@ import java.util.Set;
  * Native clients use a custom header and cannot include browser Origin/cookies.
  */
 public class BrowserAuthFilter extends OncePerRequestFilter {
-    private static final Set<String> PATHS = Set.of("/api/auth/register", "/api/auth/login",
-        "/api/auth/refresh", "/api/auth/logout");
+    public static final Set<String> PUBLIC_PATHS = Set.of("/api/auth/register", "/api/auth/login",
+        "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify");
+    private static final Set<String> PROTECTED_TRANSPORT_PATHS = Set.of("/api/accounts/me/identities/google");
     private final AuthProperties properties;
     private final JsonMapper json;
     public BrowserAuthFilter(AuthProperties properties, JsonMapper json) {
@@ -24,7 +25,7 @@ public class BrowserAuthFilter extends OncePerRequestFilter {
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getServletPath();
         if (path.isEmpty()) path = request.getRequestURI().substring(request.getContextPath().length());
-        return !"POST".equals(request.getMethod()) || !PATHS.contains(path);
+        return !"POST".equals(request.getMethod()) || !(PUBLIC_PATHS.contains(path) || PROTECTED_TRANSPORT_PATHS.contains(path));
     }
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
