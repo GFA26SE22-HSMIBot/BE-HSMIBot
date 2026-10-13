@@ -2,7 +2,9 @@ package com.hsmibot.media.api;
 
 import com.hsmibot.media.entity.Media;
 import java.time.LocalDateTime;
+import io.swagger.v3.oas.annotations.media.Schema;
 
+@Schema(description = "Metadata media và reference lưu trữ; record không chứng minh file tồn tại.")
 public record MediaResponse(Long id, String mediaType, String fileName, String mimeType, Long fileSize,
                             String filePath, String thumbnailPath, Integer duration, Long alertId,
                             Long missionEventId, LocalDateTime capturedAt, LocalDateTime createdAt) {
