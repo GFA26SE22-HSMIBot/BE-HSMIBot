@@ -1,0 +1,80 @@
+package com.hsmibot.mapping.dto;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.math.BigDecimal;
+import java.util.List;
+
+public final class MappingDtos {
+ private MappingDtos() {}
+ @Schema(name="MapNameRequest")
+ public record MapWrite(@Schema(description="Tên hiển thị Map",example="Lớp học") @NotBlank(message="Tên không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String mapName) {
+   public MapWrite {mapName=mapName==null?null:mapName.strip();}
+ }
+ @Schema(name="MapPoint")
+ public record Point(@Schema(description="Mét trong frame Map") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal x,
+   @Schema(description="Mét trong frame Map") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal y) {}
+ @Schema(name="MapView")
+ public record MapView(@Schema(description="ID database") Long mapId,@Schema(description="ID nhà") Long houseId,
+   @Schema(description="Tên hiển thị") String mapName,@Schema(description="map_id trong YAML robot") String robotMapKey,
+   @Schema(description="Frame cố định map trong phiên bản đầu") String frameId,
+   @Schema(description="Map được lưu hợp lệ",allowableValues="READY") String status,
+   @Schema(description="Mét/pixel") BigDecimal resolution,@Schema(description="Gốc X mét") BigDecimal originX,
+   @Schema(description="Gốc Y mét") BigDecimal originY,@Schema(description="Góc gốc radian") BigDecimal originYaw,
+   @Schema(description="Chiều rộng pixel") Integer width,@Schema(description="Chiều cao pixel") Integer height,
+   @Schema(description="Đường dẫn API cần Bearer, không phải URL public") String imageUrl) {}
+ @Schema(name="ZoneCreateRequest")
+ public record ZoneCreate(@Schema(description="Key robot duy nhất trong Map, phân biệt hoa thường",example="ZONE_CLASSROOM") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String zoneKey,
+   @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
+   @Schema(description="Phải bằng frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
+   @Schema(description="Chỉ yêu cầu convex; không bật hành vi robot") @NotNull(message="Không được để trống.") Boolean wallFollowingEnabled,
+   @Schema(description="Polygon đơn, không lỗ, 3–256 đỉnh; không chung diện tích với Zone khác") @NotNull(message="Không được để trống.") @Size(min=3,max=256,message="Polygon cần 3–256 đỉnh.") List<@Valid @NotNull(message="Không được để trống.") Point> polygon) {
+   public ZoneCreate {zoneKey=trim(zoneKey);name=trim(name);frameId=trim(frameId);}
+ }
+ @Schema(name="ZoneUpdateRequest")
+ public record ZoneWrite(@Schema(description="Tên hiển thị; key giữ nguyên") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
+   @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
+   @Schema(description="Bắt buộc convex khi true") @NotNull(message="Không được để trống.") Boolean wallFollowingEnabled,
+   @Schema(description="Polygon không chung diện tích") @NotNull(message="Không được để trống.") @Size(min=3,max=256,message="Polygon cần 3–256 đỉnh.") List<@Valid @NotNull(message="Không được để trống.") Point> polygon) {
+   public ZoneWrite {name=trim(name);frameId=trim(frameId);}
+ }
+ @Schema(name="ZoneView")
+ public record ZoneView(@Schema(description="ID database") Long zoneId,@Schema(description="Key robot") String zoneKey,
+   @Schema(description="Tên hiển thị") String name,@Schema(description="Frame") String frameId,
+   @Schema(description="Yêu cầu convex") boolean wallFollowingEnabled,@Schema(description="Các đỉnh") List<Point> polygon) {}
+ @Schema(name="EndpointCreateRequest")
+ public record EndpointCreate(@Schema(description="Key robot duy nhất trong Map",example="EP_CLASSROOM_START") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String endpointKey,
+   @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
+   @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
+   @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal x,
+   @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal y,
+   @Schema(description="Radian, không suy luận loại điểm từ key") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal yaw) {
+   public EndpointCreate {endpointKey=trim(endpointKey);name=trim(name);frameId=trim(frameId);}
+ }
+ @Schema(name="EndpointUpdateRequest")
+ public record EndpointWrite(@Schema(description="Tên hiển thị; key không đổi") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
+   @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
+   @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal x,
+   @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal y,
+   @Schema(description="Radian") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal yaw) {
+   public EndpointWrite {name=trim(name);frameId=trim(frameId);}
+ }
+ @Schema(name="EndpointView")
+ public record EndpointView(@Schema(description="ID database") Long endpointId,@Schema(description="Key robot") String endpointKey,
+   @Schema(description="Tên hiển thị") String name,@Schema(description="Frame") String frameId,
+   @Schema(description="Mét") BigDecimal x,@Schema(description="Mét") BigDecimal y,@Schema(description="Radian") BigDecimal yaw) {}
+ @Schema(name="EndpointGroupRequest")
+ public record GroupWrite(@Schema(description="Tên nhóm") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
+   @Schema(description="Mô tả tùy chọn; null xóa khi PUT") @Size(max=2000,message="Không vượt quá 2000 phần tử/ký tự.") String description) {
+   public GroupWrite {name=trim(name);}
+ }
+ @Schema(name="GroupMembersRequest")
+ public record GroupMembers(@Schema(description="ID Endpoint cùng Map theo thứ tự; không trùng, cho phép rỗng") @NotNull(message="Không được để trống.") @Size(max=1000,message="Không vượt quá 1000 phần tử/ký tự.")
+   List<@NotNull(message="Không được để trống.") @Positive(message="ID phải là số dương.") Long> endpointIds) {}
+ @Schema(name="EndpointGroupView")
+ public record GroupView(@Schema(description="ID nhóm") Long groupId,@Schema(description="Tên") String name,
+   @Schema(description="Mô tả") String description,@Schema(description="ID điểm theo thứ tự") List<Long> endpointIds) {}
+ @Schema(name="MappingDeleteResult")
+ public record Deleted(@Schema(description="ID đã xóa") Long id) {}
+ private static String trim(String s){return s==null?null:s.strip();}
+}
