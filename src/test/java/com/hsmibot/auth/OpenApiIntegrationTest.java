@@ -49,6 +49,13 @@ class OpenApiIntegrationTest {
                 if (publicEndpoint) assertThat(operation.path("security").isEmpty()).isTrue();
                 else assertThat(operation.path("security").get(0).has("bearerAuth")).isTrue();
                 for (var response : operation.path("responses").properties()) {
+                    if (entry.getKey().startsWith("/api/houses/") && method.getKey().equals("get")
+                        && entry.getKey().endsWith("/images/{imageId}") && response.getKey().equals("200")) {
+                        var content = response.getValue().path("content");
+                        assertThat(content.path("image/jpeg").path("schema").path("format").asText()).isEqualTo("binary");
+                        assertThat(content.path("image/png").path("schema").path("format").asText()).isEqualTo("binary");
+                        continue;
+                    }
                     var media = response.getValue().path("content").path("application/json");
                     assertThat(media.has("schema")).as(entry.getKey() + " " + response.getKey() + " schema").isTrue();
                     assertThat(media.has("examples") || media.has("example"))

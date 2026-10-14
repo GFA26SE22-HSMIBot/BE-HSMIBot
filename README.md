@@ -300,7 +300,123 @@ PostgresIdentityIntegrationTest repeats the identity suite in its own isolated s
 Migration tests verify legacy verification, refresh revocation, V4 lifecycle conversion and
 transactional rejection of inconsistent data without deleting accounts.
 
+## House, HouseMember and private FaceProfile APIs
+
+Implemented backend-only phase: no frontend integration, AI recognition, robot commands,
+house deletion or ownership transfer. All routes require an ACTIVE, verified Account and Bearer JWT.
+House permissions always resolve Account ID from JWT -> ACTIVE HouseMember in the requested house.
+Account has no role. OWNER manages house/config/invitations and all face profiles; MEMBER reads
+the house/config/active roster, edits their own display name and manages only their own face profile.
+
+### House and membership
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST / GET | /api/houses | Create house atomically with OWNER/AwayMode; list my active memberships |
+| GET / PUT | /api/houses/{houseId} | Read house/my membership; OWNER replaces editable house fields |
+| GET / POST | /api/houses/{houseId}/members | List members; OWNER creates an account-less MEMBER |
+| GET / PUT / DELETE | /api/houses/{houseId}/members/{memberId} | Read/rename/soft-remove |
+| POST | /api/houses/{houseId}/members/me/leave | MEMBER leaves; OWNER is protected |
+
+Create House: `{"houseName":"Nhà gia đình","address":null,"description":null}`.
+Create/rename member: `{"displayName":"Bé An"}`. Client never assigns accountId/role/status.
+Account-less members are people in the household, not login identities.
+States: ACTIVE, LEFT, REMOVED. One Account has at most one membership per house across its history;
+rejoining restores that membership instead of creating a duplicate.
+Removal/leaving disables FaceProfile, requires OWNER approval to activate it later, and revokes
+pending invitations targeting that profile. No historical rows or face files are erased by leaving.
+
+### Invitations and SMTP
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST / GET | /api/houses/{houseId}/invitations | OWNER creates/lists invitations |
+| GET | /api/houses/invitations/me | Recipient lists invitations matching their verified Account email |
+| POST | /api/houses/invitations/{invitationId}/accept | Recipient accepts once |
+| POST | /api/houses/invitations/{invitationId}/reject | Recipient rejects once |
+| POST | /api/houses/{houseId}/invitations/{invitationId}/revoke | OWNER revokes |
+| POST | /api/houses/{houseId}/invitations/{invitationId}/resend-email | OWNER retries SMTP |
+
+Body: `{"email":"member@example.com","targetMemberId":null}`.
+If targetMemberId identifies an ACTIVE, account-less MEMBER in the house, acceptance links the
+Account to that exact member and preserves the FaceProfile/images. Otherwise acceptance creates
+or restores the recipient's normal membership. Name or face similarity never links identities.
+The recipient does not need house membership before acceptance, but email must match the DB Account.
+
+Invitations expire after seven days; reject/revoke/accept are terminal. No invitation token or
+frontend callback URL is needed: email tells the recipient to log in and open the in-app list.
+Creating an invitation commits before synchronous SMTP. SMTP failure still returns 201 with
+emailDeliveryStatus=FAILED; the invitation remains usable in-app. SENT means SMTP accepted the
+message, not proof of inbox delivery. Explicit resend returns 503 on SMTP failure.
+Cooldown: 60 seconds/invitation; 5 send attempts/invitation/hour and 30/OWNER/hour.
+Resend never extends expiry. Fix Gmail credentials/restart before testing real email;
+tests mock mail and do not send messages.
+
+### Configuration only
+
+GET/PUT `/api/houses/{houseId}/away-mode`: one configuration per house, initially disabled.
+PUT includes enabled, startTime, endTime, timezone, movementDetectionEnabled,
+intrusionDetectionEnabled, fireDetectionEnabled, notificationEnabled.
+Times are both null or both present/different; overnight windows are allowed.
+Timezone defaults to Asia/Ho_Chi_Minh. This does not schedule or command a robot.
+
+GET `/api/houses/{houseId}/sensor-metrics` and `/sensor-thresholds`.
+PUT `/api/houses/{houseId}/sensor-thresholds/{metricType}` accepts
+warningThreshold, criticalThreshold, unit, enabled. OWNER only.
+The catalog `app.house.sensors.metrics` is deliberately empty. A metric must have confirmed
+unit, sensorType, minimum and maximum before writes are enabled. No default thresholds or assumed
+smoke ppm are supplied. Unsupported/unconfirmed metrics return SENSOR_METRIC_NOT_CONFIGURED (409).
+Current catalog supports increasing-danger thresholds (critical > warning); decreasing-danger
+metrics require a future contract update. Configuration alone does not provide fire detection.
+
+### FaceProfile and private files
+
+Base path: `/api/houses/{houseId}/members/{memberId}/face-profile`.
+
+| Method | Suffix | Purpose |
+| --- | --- | --- |
+| POST / GET | (base) | Create PENDING profile / read profile and image metadata |
+| PUT | /status | Body `{"status":"ACTIVE"}` or INACTIVE |
+| POST | /images | Multipart field file |
+| GET | /images/{imageId} | Authorized binary JPEG/PNG, Cache-Control: no-store |
+| DELETE | /images/{imageId} | 202: block access immediately and queue physical deletion |
+
+One profile per member. Activation needs ACTIVE membership and an AVAILABLE image.
+After leaving/removal, only OWNER can approve reactivation; rejoining never automatically does so.
+No hard-delete-profile endpoint, embedding input/output, public URLs or direct static file access.
+
+JPEG/PNG content is decoded and re-encoded, ignoring supplied filename/MIME and stripping metadata.
+Maximum 5,242,880 bytes before and after normalization, 25 million pixels, five AVAILABLE images.
+This validates image content, not whether a human face is present.
+Files use server-generated keys under FACE_STORAGE_ROOT (default ./var/private-faces), not public.
+Keep that directory private, backed up, persistent across deployment and outside static serving.
+It is ignored by Git. FACE_CLEANUP_ENABLED defaults true; worker runs every 60 seconds.
+The initial local-filesystem implementation assumes a single backend instance sharing its dedicated
+storage; multi-instance deployments need a coordinated/shared storage and cleanup design.
+
+DB rollback tries to delete newly written files; failed cleanup is persisted as a job.
+Physical deletion failure retries while the image remains inaccessible. Removing the final AVAILABLE
+image makes the profile INACTIVE. A daily-age grace scan removes generated files with no metadata
+and old staging files after 24 hours, covering a crash between file write and transaction commit.
+Do not delete private files manually or expose storage_key through API.
+Backend invalidation does not remove embeddings previously copied to a robot; synchronization is deferred.
+
+### Migrations and test safety
+
+V5 adds membership rules and invitations; deferred PostgreSQL triggers enforce exactly one active
+OWNER matching house.owner_account_id at commit. V6 enforces one AwayMode/house and threshold keys.
+V7 adds private images/cleanup jobs. Preflight stops on invalid/duplicate legacy data, not silent deletion.
+Existing legacy image_url/embedding fields are retained; legacy FaceProfiles become INACTIVE and
+require OWNER approval. Old URLs are not downloaded or treated as validated private uploads.
+Back up and review production data before startup applies pending V5–V7; Hibernate remains validate.
+
+HouseIntegrationTest covers permissions, linking/rejoin, SMTP failure, upload validation,
+concurrent accepts/uploads, rollback and file cleanup. PostgresHouseIntegrationTest repeats the suite
+in an isolated house_test_* schema and tests OWNER constraints/unsafe legacy migration rejection.
+Tests use generated fixture images and temp storage; they do not migrate public or send real email.
+
 Implementation references:
+
 [Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html),
 [Spring Security CSRF](https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html).
 [Google ID-token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token),

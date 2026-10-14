@@ -33,3 +33,312 @@ Use controller annotations rather than centralized path switches that overwrite 
 - Google ID tokens are distinct from HSMIBot JWTs. Document successful (200) and
   link-required (409) responses. Never auto-link matching email; linking requires JWT + current password.
   Account may have no password; first-password setup and recovery are not implemented.
+
+## Luồng và tiến độ dự án hiện tại
+
+Cập nhật: **2026-10-12** (Asia/Ho_Chi_Minh). Đây là snapshot từ mã nguồn và các lần kiểm tra
+đã thực hiện, không phải cam kết mọi dịch vụ/phần cứng đang hoạt động. Khi thay đổi nghiệp vụ,
+cập nhật snapshot này cùng implementation, Swagger và test. Không ghi credentials, OTP,
+token hoặc thông tin cá nhân thật vào tài liệu.
+
+### 1. Phạm vi và mức độ hoàn thành
+
+| Thành phần | Hiện trạng | Chưa hoàn thành |
+| --- | --- | --- |
+| Backend `BE-HSMIBot` | Account/Auth, House/HouseMember, lời mời SMTP, cấu hình nhà, FaceProfile/ảnh riêng tư, Swagger và test | Robot/Mission, đồng bộ AI/ROS và FE |
+| Frontend `../FE-HSMIBot/web` | React/TypeScript, giao diện và mô phỏng bằng state/localStorage | Tích hợp API backend, Google SDK và robot thật |
+| Robot `../HSMIBot` | ROS, driver, motor, SLAM, navigation, camera, node giọng nói/AI | Tích hợp Account/House/Mission của backend; xác nhận vận hành trên phần cứng |
+| Mobile | Backend có token transport dành cho native mobile | Chưa thấy source mobile trong repo FE tại thời điểm rà soát |
+
+Chưa có luồng end-to-end Web -> Backend -> Robot -> Backend -> Web. Không dùng mức hoàn thiện
+giao diện, bảng/entity hoặc tên node ROS để khẳng định nghiệp vụ đã chạy thật. Không có cơ sở
+để gán phần trăm hoàn thành toàn dự án.
+
+### 2. Vòng đời Account — đã triển khai backend
+
+- Dùng enum `account/entity/AccountStatus.java`: `ACTIVE`, `INACTIVE`, `PENDING_VERIFICATION`.
+- Đăng ký email/mật khẩu: `PENDING_VERIFICATION`, `emailVerifiedAt=null`.
+- OTP thành công: chuyển `ACTIVE`, lưu thời điểm xác minh, không cấp phiên; quay về Login.
+- Google mới: backend xác minh Google ID token và signed claim `email_verified=true`, tạo
+  `ACTIVE`, lưu `emailVerifiedAt`, cấp phiên ngay; không cần OTP HSMIBot.
+- `INACTIVE`: chặn login, refresh và API cần xác thực. OTP/Google không tự kích hoạt lại.
+- `Account.deactivate()` giữ nguyên `emailVerifiedAt`. `reactivate()` chỉ từ `INACTIVE`:
+  đã xác minh -> `ACTIVE`; chưa xác minh -> `PENDING_VERIFICATION`.
+- Helper vòng đời không phải API quản trị. Chưa có endpoint vô hiệu hóa/kích hoạt lại;
+  việc sử dụng helper sau này phải nằm trong luồng có kiểm tra quyền.
+- `Account` và JWT không chứa role nhà. `House.owner_account_id` xác định chủ sở hữu;
+  quyền theo nhà phải tìm `HouseMember` bằng `accountId + houseId` rồi kiểm tra role.
+- Authorization theo House đã có: JWT -> Account đủ điều kiện -> membership ACTIVE -> OWNER/MEMBER.
+  HouseMember còn đại diện người không có Account; account_id nullable, không cấp quyền đăng nhập.
+
+### 3. Danh sách API đã triển khai
+
+| Method | Endpoint | Luồng / điều kiện |
+| --- | --- | --- |
+| POST | `/api/auth/register` | Public; tạo Account chờ xác minh và yêu cầu gửi OTP |
+| POST | `/api/auth/login` | Public; email + mật khẩu, Account ACTIVE đã xác minh |
+| POST | `/api/auth/google` | Public; Google ID token được backend kiểm chứng |
+| POST | `/api/auth/email/otp/request` | Public; yêu cầu gửi/gửi lại OTP, response chung 202 |
+| POST | `/api/auth/email/verify` | Public; xác minh OTP, không cấp JWT/cookie |
+| POST | `/api/auth/refresh` | Refresh token, không cần Bearer; Account đủ điều kiện |
+| POST | `/api/auth/logout` | Refresh token; thu hồi phiên hiện tại |
+| POST | `/api/auth/logout-all` | Bearer; thu hồi mọi refresh session |
+| GET | `/api/accounts/me` | Bearer; lấy profile của Account trong JWT |
+| PUT | `/api/accounts/me` | Bearer; sửa fullName, phone, avatarUrl |
+| PUT | `/api/accounts/me/password` | Bearer + mật khẩu hiện tại; đổi mật khẩu |
+| POST | `/api/accounts/me/identities/google` | Bearer + mật khẩu hiện tại + Google ID token; liên kết |
+
+Public không có nghĩa bỏ qua validation, Origin/client rules hoặc rate limit. Swagger tại
+`/swagger-ui.html`; JSON/YAML OpenAPI tại `/v3/api-docs` và `/v3/api-docs.yaml`.
+
+### 4. Các luồng Auth chi tiết
+
+#### 4.1. Register và Login bằng mật khẩu
+
+1. DTO chuẩn hóa email trim/lowercase; validation email/password/fullName, phone tùy chọn.
+2. Register kiểm tra email duy nhất, BCrypt cost 12, tạo Account PENDING_VERIFICATION.
+   Mật khẩu tối thiểu 8 Unicode code points, tối đa 72 byte UTF-8; không trim mật khẩu.
+3. Account transaction commit trước khi gọi luồng OTP; không tạo House hoặc token.
+4. OTP thành công kích hoạt Account. Login kiểm tra BCrypt, trạng thái và xác minh email,
+   rồi cấp JWT và refresh session.
+5. Mỗi lần login tạo family riêng; hỗ trợ nhiều thiết bị. Không có username.
+
+File chính: `auth/controller/AuthController.java`, `auth/service/AuthService.java`,
+`auth/dto/AuthRequests.java`, `auth/validation/ValidPassword.java`, `PasswordValidator.java`.
+
+#### 4.2. Gửi/gửi lại OTP và SMTP
+
+1. Kiểm tra OTP secret/config, giới hạn 30 request/IP/giờ và 5 request/email/giờ.
+2. Khóa Account. Chỉ PENDING_VERIFICATION chưa có emailVerifiedAt được gửi.
+   Email không tồn tại, ACTIVE, INACTIVE hoặc trong cooldown nhận cùng response 202 nhưng
+   không gửi mail. Request bị bỏ qua vẫn tiêu thụ giới hạn theo giờ.
+3. Sinh OTP 6 chữ số bằng SecureRandom, lưu HMAC-SHA256 gắn email; không lưu plaintext.
+   Mặc định TTL 10 phút, cooldown 60 giây; gửi lại thay mã cũ và reset bộ đếm sai của mã.
+4. Commit OTP trước khi `EmailService` gửi mail qua `JavaMailSender`.
+   Gửi đồng bộ trong HTTP request, chưa có queue, outbox, async hay retry tự động.
+5. SMTP Gmail dùng port 587, STARTTLS, authentication, timeout kết nối/đọc/ghi 5 giây.
+6. Gửi thất bại trả 503 EMAIL_SERVICE_UNAVAILABLE. Account, OTP, thời điểm gửi và ngân sách
+   request đã ghi vẫn được giữ; sửa cấu hình, chờ cooldown rồi gửi lại, không đăng ký lại.
+
+File chính: `auth/service/EmailVerificationService.java`, `EmailService.java`,
+`RateLimitService.java`, các entity/repository EmailVerification và AuthRateLimit.
+
+#### 4.3. Xác minh OTP
+
+1. Nhận email và OTP dạng chuỗi đúng 6 chữ số, giữ số 0 đầu.
+2. Giới hạn 50 request/IP/giờ và 10 request/email/giờ; khóa Account trong transaction.
+3. Kiểm tra PENDING_VERIFICATION, mã tồn tại, còn hạn, chưa dùng và chưa sai 5 lần.
+4. So sánh hash constant-time. Sai: lưu tăng failedAttempts rồi mới trả lỗi.
+5. Đúng: lưu consumedAt và emailVerifiedAt, chuyển ACTIVE trong cùng transaction.
+6. Trả thông báo 200; không tạo JWT/cookie. Mã đã dùng không xác minh lại được.
+   Gửi lại không reset giới hạn xác minh theo giờ.
+
+#### 4.4. Google login và liên kết
+
+1. Client lấy ID token bằng Google SDK rồi POST JSON; backend không có redirect/callback OAuth.
+2. `GoogleTokenVerifier` kiểm tra RS256 bằng Google JWKS, issuer, audience allowlist,
+   expiry/issued-at, sub, email và signed email_verified=true. Không tin cờ xác minh từ FE.
+3. Tra identity bằng GOOGLE + sub, không dùng email làm khóa danh tính.
+4. Identity đã liên kết: Account phải ACTIVE đã xác minh mới cấp phiên.
+5. Identity mới, email mới: tạo Account ACTIVE không có password, lưu emailVerifiedAt và
+   identity, cấp phiên trong transaction; trả 200, không gọi SMTP.
+6. Email trùng Account cũ chưa liên kết: 409 GOOGLE_LINK_REQUIRED. Không tự liên kết,
+   không kích hoạt pending/inactive bằng email Google.
+7. Liên kết: xác minh Account cũ nếu cần -> login -> Bearer + currentPassword + ID token.
+   Email phải trùng; sub không thuộc Account khác; mỗi Account một Google identity.
+   Liên kết cùng identity có tính idempotent. Không sửa profile hay cấp phiên mới.
+8. Google-only Account cũ còn PENDING_VERIFICATION từ phiên bản trước vẫn cần OTP rồi
+   Google login lại; không tự nâng trạng thái trong nhánh identity đã tồn tại.
+
+Google login: 60 request/IP/giờ. Link: 30/IP/giờ và 5/Account/15 phút.
+Chưa có password recovery hoặc đặt mật khẩu lần đầu cho Google-only Account.
+
+#### 4.5. JWT, refresh và logout
+
+- JWT HSMIBot HS256: access TTL 15 phút, issuer hsmibot, sub=accountId, không có role.
+- Refresh token ngẫu nhiên 32 byte, database chỉ giữ SHA-256 hash; family theo phiên,
+  gắn loại client WEB/MOBILE. Hạn 7 ngày tuyệt đối từ đầu phiên, không sliding expiry.
+- Refresh khóa Account/token, kiểm tra hạn, loại client và eligibility, thu hồi token cũ,
+  tạo token mới cùng family và cùng hạn tuyệt đối, cấp access JWT mới.
+- Reuse token đã thu hồi: thu hồi cả family và commit dù trả 401. Client phải tuần tự hóa
+  refresh; hai request đồng thời có thể khiến phiên vừa xoay bị thu hồi.
+- Logout thu hồi family và xóa cookie Web; cho phép dọn phiên cả khi Account mất eligibility.
+- Logout-all thu hồi mọi refresh token; đổi password cũng thu hồi mọi refresh token.
+- Không blacklist access JWT: logout/password change không tự vô hiệu hóa JWT cũ trước hạn.
+  Filter đọc Account từ DB nên INACTIVE/PENDING_VERIFICATION bị chặn dù JWT chưa hết hạn.
+
+#### 4.6. Web/Mobile, security và profile
+
+- Web mặc định: access trong JSON, refresh trong cookie hsmibot_refresh HttpOnly, path
+  `/api/auth`, Secure/SameSite theo env; JSON refreshToken=null. Swagger dùng Web,
+  body `{}` khi Refresh/Logout; Authorize chỉ dán access token, không thêm Bearer.
+- Native mobile: X-Client-Type=mobile, token trong JSON; không gửi Origin/Cookie.
+  Header chỉ chọn transport, không xác thực hay cấp quyền.
+- Request: CORS -> BrowserAuthFilter tại endpoint liên quan -> Bearer JWT ->
+  AccountEligibilityFilter -> route authorization -> controller/service/repository.
+- CORS allowlist cụ thể, credentials=true. Spring session stateless; refresh/rate limit
+  vẫn có state trong database. Các route chưa được cho phép bị denyAll.
+- GET me không trả password hash/role. PUT chỉ thay fullName/phone/avatarUrl;
+  phone/avatarUrl thiếu hoặc null sẽ xóa giá trị. Không sửa email/status qua profile.
+- Đổi password cần mật khẩu hiện tại, hash mới, thu hồi refresh sessions và xóa cookie.
+  Google-only trả PASSWORD_NOT_SET. Chưa có upload avatar, đổi email hoặc 2FA.
+- Thành công dùng envelope data; lỗi có code/message/fieldErrors khi áp dụng.
+  INACTIVE trả ACCOUNT_INACTIVE, pending trả EMAIL_NOT_VERIFIED; không còn ACCOUNT_SUSPENDED.
+
+### 5. Database và migration
+
+- PostgreSQL + Flyway; Hibernate ddl-auto=validate. `.env` được import theo đường dẫn
+  tương đối với thư mục chạy app; sửa env cần khởi động lại. Không coi .env.example là cấu hình thật.
+- V1: baseline schema nghiệp vụ. V2: chuẩn hóa/unique email và refresh_token.
+- V3: email_verified_at, cho phép password null, account_identity, email_verification,
+  auth_rate_limit; yêu cầu xác minh tài khoản cũ và thu hồi refresh cũ.
+- V4: preflight dữ liệu; verified ACTIVE giữ nguyên, unverified ACTIVE ->
+  PENDING_VERIFICATION, SUSPENDED -> INACTIVE. Giữ nguyên lịch sử xác minh.
+  CHECK giới hạn ba trạng thái và nhất quán với emailVerifiedAt; lỗi dữ liệu bất thường
+  làm migration thất bại transactionally thay vì âm thầm sửa/xóa Account.
+- Không sửa V1/V2/V3 đã áp dụng để tránh checksum mismatch; dùng migration mới.
+- Không tự baseline lại DB đã có migration history. Backup/kiểm tra DB đích trước migration.
+- V4 đã được kiểm thử trong schema PostgreSQL riêng; chưa xác minh migration history
+  hiện tại của schema dữ liệu thật. Startup sẽ áp dụng migration còn thiếu.
+
+### 6. Module nghiệp vụ ngoài Auth
+
+| Module | Mô hình hiện có | Luồng chưa triển khai |
+| --- | --- | --- |
+| Nhà | Đã có API tạo nhà/OWNER, thành viên, lời mời, phân quyền, AwayMode/threshold | Chuyển OWNER/xóa nhà; danh mục cảm biến chờ xác nhận phần cứng |
+| Robot | Robot, Telemetry | Pair/claim robot, trạng thái online, nhận telemetry và gửi lệnh |
+| Mapping | RobotMap, Zone, Endpoint, EndpointGroup/Member | Đồng bộ bản đồ ROS, CRUD vùng/điểm, cấu hình tuyến |
+| Workflow | Workflow, WorkflowTask, TaskStep | CRUD API, validation cấu hình, executor các bước |
+| Schedule | Schedule | Cron engine, liên kết vận hành với workflow, kích hoạt nhiệm vụ |
+| Mission | Mission, MissionTask, MissionStep, MissionEvent | Tạo/chạy/hủy nhiệm vụ, tiến độ, retry, kết quả từ ROS |
+| Cảnh báo/media | MissionEvent, Media, Alert, AlertRecipient | Nhận sự kiện, lưu media, phân phối thông báo theo HouseMember |
+| Face | Đã có API profile, upload/download riêng tư, kích hoạt và dọn ảnh | AI nhận diện/embedding và đồng bộ robot |
+
+Ngoài House/Face, các nhóm nghiệp vụ còn lại chưa có API/service thực thi hoặc bridge ROS.
+Có trường cron/status/threshold không đồng nghĩa có scheduler, state machine hay detector chạy.
+
+### 7. Các luồng frontend — đang mô phỏng
+
+- Entry `web/src/App.tsx`: đọc hsmibot_user từ localStorage; nếu không có thì tự tạo admin
+  demo và vào portal. Logout chỉ xóa state/storage, reload có thể lại vào bằng user demo.
+- Login email/password, Google/Apple và Face ID dùng timer/mock, không xác thực backend/SDK.
+  Có logic suy đoán member từ email; không được dùng làm authorization thật.
+- Register: thông tin cá nhân -> serial/QR robot -> handshake mô phỏng -> vào portal;
+  chưa khớp BE chỉ tạo Account chờ OTP. ForgotPassword/OTP/reset trong UI cũng mô phỏng.
+- AppLayout: tab qua hash/localStorage, dữ liệu dashboard/telemetry/incidents mẫu;
+  nhãn ROS/cloud connected không chứng minh kết nối thật.
+- Dashboard: dừng, về dock, dispatch chỉ cập nhật state/timer.
+- SLAM Studio/Navigation: bản đồ mẫu/localStorage, chỉnh layers/waypoints, path calculation
+  và robot icon tuần tra bằng timer; không gọi SLAM/Nav2 hoặc publish ROS.
+- Workflow service: template mặc định + custom CRUD localStorage, không gọi HTTP.
+  createMission chỉ tạo object mô phỏng; orchestrator/simulation cập nhật bước bằng timer.
+- Patrol scheduler: lưu lịch/history phía trình duyệt; chưa có lịch chạy trên backend/robot.
+- Camera/Teleop/Voice: PTZ/di chuyển/snapshot/record/voice/chat mô phỏng state hoặc keyword;
+  chưa có video stream, ghi âm/ASR và lệnh robot thật.
+- Face/Fire/Incidents/Telemetry: dataset mẫu, enrollment/threshold/resolve state;
+  CSV có thể xuất file thật nhưng dữ liệu đầu vào là demo, không phải sự kiện robot.
+- Settings/Profile: sửa state/localStorage; UI đổi email/2FA chưa có API backend tương ứng.
+- i18n Việt/Anh và lưu lựa chọn ngôn ngữ là chức năng UI đã có.
+- Không thấy fetch/axios/WebSocket/roslib client kết nối backend/robot trong source hiện tại.
+  FE UserProfile còn role toàn cục, chưa có lựa chọn House/membership như thiết kế BE.
+
+### 8. Các luồng ROS — độc lập, chưa tích hợp BE/FE
+
+- `start_hsmibot.sh`: kiểm tra alias thiết bị LiDAR/board/Arduino, start Docker, chuẩn bị
+  thiết bị trong container; không tự launch toàn bộ ROS.
+- Bringup: controller, camera, LiDAR, joystick/init pose/start_app, rosbridge WebSocket,
+  web_video_server. Khả năng bridge/stream đã có nhưng FE/BE chưa sử dụng.
+- Di chuyển: keyboard/joystick/node -> Twist trên cmd_vel hoặc controller/cmd_vel ->
+  tính tốc độ bánh -> ros_robot_controller/set_motor -> serial driver -> board motor.
+- Odometry publisher tích phân vận tốc lệnh, không có encoder feedback trực tiếp trong
+  node đó; cập nhật vị trí chưa tích phân vy. Controller launch có IMU filter/EKF;
+  không mặc định mọi nguồn odometry hoặc driver đều đang chạy trên robot.
+- SLAM: launch cảm biến/controller/TF và slam_toolbox; lưu map YAML/PGM ở filesystem ROS.
+  Map saver hiện có tên map cố định; chưa đồng bộ RobotMap/PostgreSQL.
+- Navigation: launch Nav2 với map/config; navigation_controller nhận mục tiêu, dùng
+  BasicNavigator.goToPose, theo dõi kết quả/timeout và phát reach_goal. Chưa nối Mission BE.
+- Giọng nói/AI: microphone/wake word -> ASR -> agent_process -> LLM/VLLM -> node hành động
+  và TTS -> lệnh ROS. Phải launch/config đúng mode; không phải chat mock trên Web.
+- Một số node function_call/vllm_navigation dùng eval với kết quả AI; cần xem xét an toàn
+  trước khi mở điều khiển từ bên ngoài hoặc vận hành trên phần cứng.
+- Có app/example tracking, line following, tránh vật cản, gesture và driver camera/depth;
+  không coi mọi demo là nghiệp vụ patrol/fire/face của HSMIBot đã hoàn thành.
+- Chưa chạy kiểm thử phần cứng hoặc xác nhận các launch end-to-end trong các lượt làm việc này.
+
+### 9. Kiểm thử, lỗi đang biết và tiến độ tích hợp
+
+- Lần chạy gần nhất ngày 2026-10-11: **68 test pass, 0 failure/error/skip**, gồm H2,
+  PostgreSQL Auth/Identity trong schema riêng, migration V1-V4 và OpenAPI JSON/YAML.
+  Báo cáo tại target/surefire-reports; không coi test mock là chứng minh Gmail/Google live hoạt động.
+- Test bao phủ register/pending/verify, BCrypt, JWT, refresh/reuse/concurrency, logout,
+  profile/password, INACTIVE, Google mới không OTP, linking an toàn, pending Google cũ,
+  OTP expiry/resend/rate limit/SMTP failure và chuyển dữ liệu legacy.
+- Schema auth_test_* của test được tạo/dọn riêng; không migrate public hay xóa Account thật.
+- Chẩn đoán SMTP ngày 2026-10-11: dùng cấu hình .env kiểm tra connect/auth, **không gửi mail**;
+  Gmail trả 535 Authentication Failed. MAIL_PASSWORD không khớp độ dài App Password sau khi
+  bỏ khoảng trắng. Cần cấu hình App Password hợp lệ rồi restart và kiểm tra lại.
+  Đây là kết quả tại thời điểm chẩn đoán, chưa xác nhận đã được người dùng sửa.
+- EmailService đang chuyển MailException thành lỗi 503 chung, chưa giữ/log nguyên nhân SMTP.
+- Chưa xác nhận gửi/nhận OTP live thành công hoặc Google SDK/login live; không ghi đã hoàn tất.
+- Không sửa frontend, credentials hoặc dữ liệu thật trong đợt thay đổi vòng đời Account.
+
+Thứ tự tích hợp đề xuất (chưa phải việc đã được triển khai hoặc tự động được phép thực hiện):
+
+1. Hoàn tất cấu hình SMTP và xác nhận gửi/nhận OTP thật.
+2. Nối FE Auth/Profile với API, thêm Google SDK, bỏ auto-login demo và role suy đoán.
+3. House/HouseMember đã có backend; tích hợp giao diện và kiểm thử với người dùng.
+4. Pair robot, kênh lệnh/telemetry/video và kiểm soát quyền/kết nối.
+5. Map/Zone/Endpoint API và đồng bộ ROS.
+6. Workflow/Schedule/Mission APIs, executor ROS và phản hồi tiến độ.
+7. Events/Media/Alerts/Face và các luồng cảnh báo theo thành viên nhà.
+8. Kiểm thử end-to-end với Web/Mobile, database và phần cứng; kiểm tra an toàn vận hành.
+
+Luồng mục tiêu cuối cùng **chưa hoàn thành**:
+đăng nhập -> chọn House -> kiểm tra membership -> chọn robot/map/workflow -> tạo Mission ->
+robot thực thi -> BE lưu telemetry/events/media -> cảnh báo tới đúng thành viên -> FE hiển thị.
+
+### 10. House/Face phase triển khai ngày 2026-10-12
+
+Phạm vi backend đã bổ sung 28 operation (tổng 40 cùng Auth), xem bảng API đầy đủ trong README.
+Giữ /api/houses convention, Account không có role; không thay FE/Auth transport.
+
+- HouseService: tạo House + OWNER + AwayMode tắt cùng transaction; list nhà của tôi,
+  chi tiết/cập nhật nhà, roster, tạo người không Account, rename, leave/remove.
+  HOUSE_MEMBER dùng OWNER/MEMBER, ACTIVE/LEFT/REMOVED và display_name.
+  Account duy nhất trong nhà kể cả lịch sử; rejoin khôi phục membership cũ.
+- HouseAccess: khóa House trong transaction trước kiểm tra/mutation, kiểm tra Account,
+  membership ACTIVE và quan hệ resource đúng nhà. OWNER mọi FaceProfile; MEMBER chỉ bản thân.
+- InvitationService: tạo lời mời gắn email, target account-less MEMBER tùy chọn, hạn 7 ngày;
+  danh sách OWNER hoặc recipient, accept/reject/revoke/resend-email.
+  Link đúng target giữ face/ảnh; không link bằng tên/nhận diện và không cấp OWNER qua invite.
+  Lời mời commit trước SMTP; tạo trả 201 với emailDeliveryStatus=FAILED nếu SMTP lỗi;
+  resend lỗi trả 503. Không gia hạn khi resend. SENT chỉ nghĩa SMTP chấp nhận.
+  Cooldown 60s, 5/lời mời/giờ, 30/OWNER/giờ; không gửi mail thật trong test.
+- AwayMode: một cấu hình hiện hành, giờ cùng null hoặc cùng có và khác nhau, qua đêm,
+  timezone hợp lệ. Chỉ cấu hình, không scheduler/robot commands.
+- SensorCatalog: danh mục mặc định rỗng; phải cấu hình unit/sensorType/minimum/maximum
+  từ phần cứng xác nhận. PUT chưa cấu hình trả 409; không tự đặt ngưỡng hoặc smoke ppm.
+- FaceService: profile duy nhất/member, PENDING/ACTIVE/INACTIVE. ACTIVE cần membership
+  hoạt động và ít nhất một ảnh. Leave/remove đặt INACTIVE + requiresOwnerActivation=true,
+  thu hồi invitation target; rejoin không bật face. OWNER phải xác nhận lại.
+- Ảnh: multipart file JPEG/PNG thật, <=5.242.880 byte, <=25 triệu pixel, <=5 AVAILABLE ảnh.
+  Re-encode bỏ metadata; không xác minh có khuôn mặt bằng AI. Key UUID backend sinh,
+  không trả storage key, URL public hoặc embedding. JWT/resource-scope kiểm tra khi tải.
+- PrivateFaceStorage dùng FACE_STORAGE_ROOT riêng tư, default ./var/private-faces, không
+  static serving và không Git. Triển khai filesystem hiện tại dành cho một backend instance;
+  scale nhiều instance cần thiết kế storage/cleanup phối hợp, không mặc định đã hỗ trợ.
+- DELETE ảnh trả 202, đánh dấu DELETING và tạo file_cleanup_job trong transaction.
+  Chặn tải ngay, xóa ảnh cuối làm profile INACTIVE. Worker mỗi 60s dọn file/metadata,
+  retry lỗi và quét file mồ côi/staging sau grace 24h; rollback upload cố gắng dọn file ngay.
+  FACE_CLEANUP_ENABLED=false dùng trong test; không vô hiệu hóa worker lâu dài khi deploy.
+- V5: preflight House/member, enum/check/unique, deferred trigger đúng một OWNER,
+  HouseInvitation. V6: một AwayMode/nhà, cấu hình legacy tắt khi thiếu, threshold unique.
+  V7: FaceImage/cleanup; giữ cột URL/embedding legacy, đưa profile legacy về INACTIVE
+  cần OWNER xác nhận thay vì tin URL cũ là ảnh riêng tư đã kiểm tra.
+- Không có xóa hẳn nhà/profile, chuyển OWNER, AI, đồng bộ embedding hoặc lệnh ROS.
+  Vô hiệu hóa BE chưa làm robot xóa dữ liệu đã đồng bộ.
+- Test House chạy H2 và PostgreSQL schema riêng, gồm quyền, concurrency accept/upload,
+  rollback House/metadata, retry delete, orphan scan và migration/OWNER constraints.
+  Bộ test ngày 2026-10-12: 110 test pass, 0 failure/error/skip, gồm OpenAPI JSON/YAML.
+  Báo cáo tại target/surefire-reports; mục 9 là kết quả Auth lịch sử 2026-10-11.
+  Không sửa .env, migrate dữ liệu thật, gửi SMTP live hoặc khẳng định phần cứng đã hoạt động.
