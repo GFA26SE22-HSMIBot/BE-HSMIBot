@@ -41,5 +41,9 @@ public class FaceProfile extends AuditableEntity {
     private String imageUrl;
 
     @Column(name = "status")
-    private String status;
+    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    private FaceStatus status;
+
+    @Column(name = "requires_owner_activation", nullable = false)
+    private boolean requiresOwnerActivation;
 }

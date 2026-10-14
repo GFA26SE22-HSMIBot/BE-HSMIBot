@@ -28,4 +28,20 @@ public class EmailService {
         return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_SERVICE_UNAVAILABLE",
             "Chưa thể gửi email. Tài khoản chưa xác minh vẫn được giữ; vui lòng yêu cầu gửi lại mã sau.");
     }
+
+    public void sendHouseInvitation(String email, Long invitationId, String houseName) {
+        if (properties.mailFrom() == null || properties.mailFrom().isBlank())
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_SERVICE_UNAVAILABLE", "Chưa cấu hình email mời.");
+        var message = new SimpleMailMessage();
+        message.setFrom(properties.mailFrom()); message.setTo(email);
+        message.setSubject("HSMIBot - Lời mời tham gia nhà");
+        message.setText("Bạn được mời tham gia nhà: " + houseName
+            + "\nVui lòng đăng nhập HSMIBot bằng email nhận thư để xem và chấp nhận lời mời số "
+            + invitationId + ". Lời mời có hiệu lực 7 ngày kể từ lúc tạo.");
+        try { sender.send(message); }
+        catch (MailException failure) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_SERVICE_UNAVAILABLE",
+                "Chưa thể gửi email mời. Lời mời trong ứng dụng vẫn được giữ.");
+        }
+    }
 }
