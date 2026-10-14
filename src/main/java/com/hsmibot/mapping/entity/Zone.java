@@ -58,4 +58,11 @@ public class Zone extends AuditableEntity {
 
     @Column(name = "status")
     private String status;
+
+    @Column(name="zone_key",nullable=false)
+    private String zoneKey;
+    @Column(name="frame_id",nullable=false)
+    private String frameId;
+    @Column(name="wall_following_enabled",nullable=false)
+    private boolean wallFollowingEnabled;
 }

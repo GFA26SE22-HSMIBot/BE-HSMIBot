@@ -36,7 +36,7 @@ Use controller annotations rather than centralized path switches that overwrite 
 
 ## Luồng và tiến độ dự án hiện tại
 
-Cập nhật: **2026-10-12** (Asia/Ho_Chi_Minh). Đây là snapshot từ mã nguồn và các lần kiểm tra
+Cập nhật: **2026-10-14** (Asia/Ho_Chi_Minh). Đây là snapshot từ mã nguồn và các lần kiểm tra
 đã thực hiện, không phải cam kết mọi dịch vụ/phần cứng đang hoạt động. Khi thay đổi nghiệp vụ,
 cập nhật snapshot này cùng implementation, Swagger và test. Không ghi credentials, OTP,
 token hoặc thông tin cá nhân thật vào tài liệu.
@@ -207,14 +207,14 @@ Chưa có password recovery hoặc đặt mật khẩu lần đầu cho Google-o
 | --- | --- | --- |
 | Nhà | Đã có API tạo nhà/OWNER, thành viên, lời mời, phân quyền, AwayMode/threshold | Chuyển OWNER/xóa nhà; danh mục cảm biến chờ xác nhận phần cứng |
 | Robot | Robot, Telemetry | Pair/claim robot, trạng thái online, nhận telemetry và gửi lệnh |
-| Mapping | RobotMap, Zone, Endpoint, EndpointGroup/Member | Đồng bộ bản đồ ROS, CRUD vùng/điểm, cấu hình tuyến |
+| Mapping | Đã có import, metadata/PNG, CRUD Zone/Endpoint/Group và export | Agent tự upload/reload, realtime/ROS và thay Map |
 | Workflow | Workflow, WorkflowTask, TaskStep | CRUD API, validation cấu hình, executor các bước |
 | Schedule | Schedule | Cron engine, liên kết vận hành với workflow, kích hoạt nhiệm vụ |
 | Mission | Mission, MissionTask, MissionStep, MissionEvent | Tạo/chạy/hủy nhiệm vụ, tiến độ, retry, kết quả từ ROS |
 | Cảnh báo/media | MissionEvent, Media, Alert, AlertRecipient | Nhận sự kiện, lưu media, phân phối thông báo theo HouseMember |
 | Face | Đã có API profile, upload/download riêng tư, kích hoạt và dọn ảnh | AI nhận diện/embedding và đồng bộ robot |
 
-Ngoài House/Face, các nhóm nghiệp vụ còn lại chưa có API/service thực thi hoặc bridge ROS.
+Ngoài House/Face/Mapping, các nhóm nghiệp vụ còn lại chưa có API/service thực thi hoặc bridge ROS.
 Có trường cron/status/threshold không đồng nghĩa có scheduler, state machine hay detector chạy.
 
 ### 7. Các luồng frontend — đang mô phỏng
@@ -288,7 +288,7 @@ Thứ tự tích hợp đề xuất (chưa phải việc đã được triển k
 2. Nối FE Auth/Profile với API, thêm Google SDK, bỏ auto-login demo và role suy đoán.
 3. House/HouseMember đã có backend; tích hợp giao diện và kiểm thử với người dùng.
 4. Pair robot, kênh lệnh/telemetry/video và kiểm soát quyền/kết nối.
-5. Map/Zone/Endpoint API và đồng bộ ROS.
+5. Mapping REST đã có; FE và đồng bộ ROS chưa triển khai.
 6. Workflow/Schedule/Mission APIs, executor ROS và phản hồi tiến độ.
 7. Events/Media/Alerts/Face và các luồng cảnh báo theo thành viên nhà.
 8. Kiểm thử end-to-end với Web/Mobile, database và phần cứng; kiểm tra an toàn vận hành.
@@ -342,3 +342,34 @@ Giữ /api/houses convention, Account không có role; không thay FE/Auth trans
   Bộ test ngày 2026-10-12: 110 test pass, 0 failure/error/skip, gồm OpenAPI JSON/YAML.
   Báo cáo tại target/surefire-reports; mục 9 là kết quả Auth lịch sử 2026-10-11.
   Không sửa .env, migrate dữ liệu thật, gửi SMTP live hoặc khẳng định phần cứng đã hoạt động.
+
+### 11. Phase 4 Mapping rút gọn — 2026-10-14
+
+- User đã thay thiết kế multi-map/revision/device upload bằng một Map/House cho một robot hiện tại.
+  Giữ bản import gốc và cấu hình DB chỉnh sửa; không pairing, upload session, revision hoặc ACK.
+- 21 operation dưới /api/houses/{houseId}/map; tổng 61 cùng Auth/House/Face.
+  OWNER import/rename/CRUD/export; MEMBER chỉ xem. JWT + HouseAccess, không role Account.
+- Import multipart một bước: mapName, pgmFile, mapYamlFile, endpointsYamlFile, zonesYamlFile.
+  Đây là OWNER upload file robot đã xuất, không Agent tự upload. Lần hai 409 MAP_ALREADY_EXISTS.
+- PGM P2/P5, 8/16-bit, <=25 MiB, <=25 triệu pixel; mỗi YAML <=64 KiB.
+  Safe YAML, không mở đường dẫn/URL trong image, key/frame/map_id nhất quán.
+  YAML rỗng dùng dictionary rỗng; thiếu file bị từ chối. Không suy luận Dock/Zone chức năng từ tên.
+- File gốc bất biến trong MAP_STORAGE_ROOT riêng tư; PNG tạo từ raster grayscale.
+  Map resolution/origin/yaw/dimensions không sửa tay; tọa độ mét/radian, lưu numeric(38,18).
+  Không thay Robot.currentMap và không khẳng định robot đang dùng Map/config backend.
+- endpointKey/zoneKey phân biệt hoa thường, duy nhất trong Map, PUT không đổi key.
+  Zone chỉ là polygon: tách biệt/tiếp giáp được phép; chung diện tích kể cả lồng nhau/trùng bị cấm.
+  Convex chỉ bắt buộc khi wallFollowingEnabled, không tự bật WALL_FOLLOWING.
+- Group thuộc Map, thứ tự theo endpointIds, không trùng/cross-map; transaction toàn bộ.
+  Delete Group không xóa Endpoint; Endpoint trong Group và Zone bị Robot/MissionEvent tham chiếu
+  được bảo vệ. Chưa có xóa hoặc thay thế Map.
+- Export ZIP endpoints.yaml/zones.yaml từ DB hiện tại, không sửa bản import gốc; Group chưa export
+  vì chưa có contract robot. Export không phải đồng bộ hoặc ACK.
+- Rollback dọn bundle mới; orphan sweep UUID folder sau 24h, không dọn bundle được DB tham chiếu.
+  MAP_CLEANUP_ENABLED=true mặc định, local storage một instance, không public/static serving.
+- V8 preflight: nếu có dữ liệu Mapping legacy thì dừng để review/conversion riêng, không xóa/gộp
+  hoặc tự sinh key/phỏng đoán liên kết. Migration/test chỉ chạy schema riêng; chưa migrate public.
+- Không sửa FE/ROS/Robot Agent/.env hoặc chạy phần cứng. Chi tiết API và giới hạn xem README.
+- Kiểm chứng: `mvn test -q` với PostgreSQL opt-in chạy 150 tests, 0 failures/errors/skipped.
+  Bao gồm upload/rollback/orphan cleanup, hình học Zone, phân quyền, Swagger và ràng buộc V8;
+  các schema PostgreSQL test tạm được dọn sau kiểm thử, không migrate schema ứng dụng thật.

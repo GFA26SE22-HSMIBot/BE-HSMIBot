@@ -415,6 +415,103 @@ concurrent accepts/uploads, rollback and file cleanup. PostgresHouseIntegrationT
 in an isolated house_test_* schema and tests OWNER constraints/unsafe legacy migration rejection.
 Tests use generated fixture images and temp storage; they do not migrate public or send real email.
 
+## Phase 4 — simplified Backend Mapping
+
+One imported Map per House, intended for the current single-robot setup. Existing Account/House
+membership behavior is unchanged. No device provisioning, Agent auto-upload/reload, revisions,
+deployments/ACK, WebSocket, SLAM or navigation is implemented in this phase.
+
+All routes use Bearer JWT and DB membership. OWNER writes/exports; ACTIVE MEMBER reads.
+Base: `/api/houses/{houseId}/map`.
+
+| Method | Suffix | Purpose |
+| --- | --- | --- |
+| POST | /import | OWNER imports the complete robot bundle in one multipart request |
+| GET / PUT | (base) | Read metadata / rename only |
+| GET | /image | Private PNG, Bearer required, Cache-Control no-store |
+| GET | /export | OWNER ZIP of current endpoints.yaml and zones.yaml |
+| GET / POST | /zones | List/create Zone |
+| GET / PUT / DELETE | /zones/{zoneId} | Read/update/delete Zone |
+| GET / POST | /endpoints | List/create Endpoint |
+| GET / PUT / DELETE | /endpoints/{endpointId} | Read/update/delete Endpoint |
+| GET / POST | /endpoint-groups | List/create Group |
+| GET / PUT / DELETE | /endpoint-groups/{groupId} | Read/update/delete Group |
+| PUT | /endpoint-groups/{groupId}/members | Replace ordered Endpoint IDs atomically |
+
+Swagger tag: Mapping. Login, Authorize with access token, create/use a House where you are OWNER,
+then POST /import using fields mapName, pgmFile, mapYamlFile, endpointsYamlFile, zonesYamlFile.
+Import is manual OWNER upload of robot-generated files, not autonomous HTTP from Robot Agent.
+File parts are required; empty configuration uses `endpoints: {}` / `zones: {}`, not empty files.
+PGM P2/P5 supports 8/16-bit samples, max 25 MiB (26,214,400 bytes), max 25 million pixels.
+Each YAML max 64 KiB; multipart total max 27 MiB. Actual content is parsed, not trusted by extension.
+Face uploads still enforce their independent 5 MiB service limit despite the larger shared multipart ceiling.
+
+Map YAML requires image (PGM basename only, never URL/path), resolution > 0, origin [x,y,yaw],
+negate 0/1, 0 <= free_thresh < occupied_thresh <= 1; mode defaults trinary and accepts trinary/scale/raw.
+No referenced image path is opened. Endpoint/Zone YAML map_id must match; frame defaults to map
+and must equal map. SnakeYAML safe parsing rejects custom objects, duplicate keys, collection aliases
+and multiple documents; nesting and input sizes are bounded.
+PNG preserves the PGM raster as grayscale for display (16-bit samples scaled to 8-bit).
+It is not an occupancy classification, obstacle/reachability analysis or realtime map.
+
+Metadata (resolution, origin including yaw, width/height) is immutable after import.
+Import only persists READY after validating the entire bundle; invalid input creates no partial Map.
+Second import returns MAP_ALREADY_EXISTS (409), never replaces files/config or updates Robot.currentMap.
+The raw imported files are retained byte-for-byte. CRUD changes only current DB configuration.
+No revision history is created. Export has map_id and robot keys compatible with existing resolvers;
+it does not apply configuration to the robot. Groups stay backend-only until a robot Group contract exists.
+
+Examples:
+
+```json
+{"endpointKey":"EP_START","name":"Điểm bắt đầu","frameId":"map","x":-2.056,"y":-1.79,"yaw":2.757}
+```
+
+```json
+{"zoneKey":"ZONE_A","name":"Vùng A","frameId":"map","wallFollowingEnabled":false,"polygon":[{"x":0,"y":0},{"x":2,"y":0},{"x":2,"y":2},{"x":0,"y":2}]}
+```
+
+```json
+{"endpointIds":[201,202]}
+```
+
+Create key is stable, case-sensitive and unique within Map; PUT omits key and cannot change it.
+Coordinates are metres in Map frame; yaw is radians. Bounds use inverse origin rotation and include
+outer raster boundaries with 1e-9 metre numerical tolerance. Rendering uses image Y downward:
+for local coordinates lx/ly, continuous pixel boundary u=lx/resolution, v=height-ly/resolution.
+Pixel centres use the corresponding half-pixel offsets; do not confuse pixel indices with boundaries.
+This does not check whether an Endpoint is occupied or reachable by the robot.
+
+Polygon: 3–256 distinct vertices, simple/no holes, nonzero area; do not repeat the first vertex.
+Zones may be disjoint or share boundary/vertices, but no shared interior area:
+partial overlap, containment and equality all return ZONE_OVERLAP.
+Concave valid polygons are allowed unless wallFollowingEnabled=true, which requires convex.
+That flag only triggers validation, not a robot command or smoke/fire function.
+The sample classroom/smoke Zones from the robot are nested and therefore rejected together.
+Use actual compatible polygons; backend never silently moves or clips robot coordinates.
+JTS validates topology/interior intersection, no PostGIS dependency.
+
+Group supports an empty ordered list, no duplicate Endpoint, max 1000 members, all from the same Map.
+Bad replacement rolls back entirely. Endpoint deletion is blocked while referenced by a Group;
+Zone deletion is blocked by Robot.currentZone or MissionEvent.detectedZone. Deleting a Group
+removes only membership rows, not Endpoints. No Map delete/replacement endpoint in this phase.
+
+MAP_STORAGE_ROOT defaults ./var/private-maps, never static/public and ignored by Git.
+Immutable files are five fixed filenames in a generated UUID directory. Keep root private,
+backed up and persistent; only single-instance local storage is supported.
+Rollback attempts to delete a new bundle; failed cleanup/crash orphans are swept after a 24-hour grace
+by MAP_CLEANUP_ENABLED=true (every minute). Referenced bundles are never removed by that sweep.
+Heavy imports are serialized within the backend instance; DB House lock and unique index prevent duplicates.
+
+V8 checks for existing Mapping data before conversion. If any legacy Map/Zone/Endpoint/Group rows exist,
+it deliberately stops with 'Mapping migration requires review'; it does not guess robot keys, delete data
+or offer an automatic destructive workaround. Review/back up data and design explicit conversion first.
+For empty legacy mapping tables V8 adds one-Map/House, stable keys, same-Map Group FKs,
+sequence uniqueness, storage metadata and numeric(38,18) coordinates. Lost legacy precision cannot be recovered.
+Tests cover H2/PostgreSQL, malformed files, geometry, access control, concurrency, rollback,
+immutable originals/export, orphan retention/cleanup, cross-Map constraints and legacy preflight.
+No test launches ROS, modifies the robot config or sends email.
+
 Implementation references:
 
 [Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html),

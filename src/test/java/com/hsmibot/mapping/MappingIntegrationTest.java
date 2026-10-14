@@ -1,0 +1,202 @@
+package com.hsmibot.mapping;
+
+import com.hsmibot.mapping.service.*;
+import com.hsmibot.mapping.entity.*;
+import com.hsmibot.mapping.repository.*;
+import com.hsmibot.mapping.dto.MappingDtos.*;
+import com.hsmibot.account.entity.*;
+import com.hsmibot.account.repository.AccountRepository;
+import com.hsmibot.house.service.*;
+import com.hsmibot.house.dto.HouseDtos.*;
+import com.hsmibot.auth.service.*;
+import com.hsmibot.common.api.ApiException;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.test.context.*;
+import org.springframework.test.context.bean.override.mockito.*;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
+import tools.jackson.databind.json.JsonMapper;
+import java.time.*;
+import java.nio.file.*;
+import java.nio.charset.StandardCharsets;
+import java.math.BigDecimal;
+import java.util.*;
+import java.util.zip.*;
+import java.io.*;
+import java.util.concurrent.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest @AutoConfigureMockMvc @ActiveProfiles("test")
+class MappingIntegrationTest {
+ @Autowired MappingService service;@Autowired MapImportParser parser;@Autowired MapGeometry geometry;
+ @Autowired HouseService houses;@Autowired InvitationService invitations;@Autowired AccountRepository accounts;
+ @Autowired ZoneRepository zones;@Autowired EndpointRepository endpoints;@Autowired GroupRepository groups;
+ @Autowired GroupMemberRepository groupMembers;@MockitoSpyBean MapRepository maps;@MockitoSpyBean MapStorage storage;
+ @Autowired MockMvc mvc;@Autowired JwtService jwt;@Autowired JsonMapper json;@Autowired JdbcTemplate jdbc;
+ @MockitoBean EmailService mail;
+ static final Path STORAGE=temp();
+ static Path temp(){try{return Files.createTempDirectory("hsmibot-map-test-");}catch(IOException e){throw new UncheckedIOException(e);}}
+ @DynamicPropertySource static void config(DynamicPropertyRegistry p){
+   p.add("app.mapping.storage-root",()->STORAGE.toString());p.add("app.mapping.cleanup-enabled",()->false);p.add("app.face.cleanup-enabled",()->false);
+ }
+ Long owner,member,outsider,hid;
+ @BeforeEach void setup() throws IOException {
+   Files.createDirectories(STORAGE);
+   owner=account();member=account();outsider=account();hid=houses.create(owner,new HouseWrite("Nhà",null,null)).house().houseId();
+   var i=invitations.create(owner,hid,new InviteWrite(accounts.findById(member).orElseThrow().getEmail(),null));invitations.accept(member,i.invitationId());
+ }
+ Long account(){var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Test");a.setStatus(AccountStatus.ACTIVE);
+   a.setEmailVerifiedAt(Instant.now());a.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));a.setUpdatedAt(a.getCreatedAt());return accounts.saveAndFlush(a).getAccountId();}
+ static MockMultipartFile file(String name,String content){return new MockMultipartFile(name,name,"application/octet-stream",content.getBytes(StandardCharsets.UTF_8));}
+ static MockMultipartFile pgm(){return file("pgmFile","P2\n# fixture\n10 10\n255\n"+("205 ".repeat(100)));}
+ static MockMultipartFile yaml(){return file("mapYamlFile","image: map.pgm\nresolution: 1.0\norigin: [-5.0, -5.0, 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n");}
+ static MockMultipartFile eps(){return file("endpointsYamlFile","map_id: map_test\nendpoints:\n  EP_START: {x: -2.056, y: -1.79, yaw: 2.757, frame_id: map}\n");}
+ static MockMultipartFile zs(){return file("zonesYamlFile","map_id: map_test\nzones: {}\n");}
+ MapView imported(){return service.importMap(owner,hid,"Map test",pgm(),yaml(),eps(),zs());}
+ List<Point> rectangle(double x,double y,double w,double h){return List.of(point(x,y),point(x+w,y),point(x+w,y+h),point(x,y+h));}
+ static Point point(double x,double y){return new Point(BigDecimal.valueOf(x),BigDecimal.valueOf(y));}
+ ZoneCreate zone(String key,List<Point> points,boolean wall){return new ZoneCreate(key,key,"map",wall,points);}
+ void fails(org.assertj.core.api.ThrowableAssert.ThrowingCallable action,String code){
+   assertThatThrownBy(action).isInstanceOfSatisfying(ApiException.class,e->assertThat(e.code()).isEqualTo(code));}
+ @Test void importPreservesPrecisionAndOriginalFilesAndProducesPrivatePng() throws Exception {
+   var map=imported();assertThat(map.status()).isEqualTo("READY");
+   var endpoint=service.endpoints(owner,hid).getFirst();assertThat(endpoint.x()).isEqualByComparingTo("-2.056");
+   assertThat(endpoint.yaw()).isEqualByComparingTo("2.757");
+   var row=maps.findByHouseHouseId(hid).orElseThrow();
+   assertThat(storage.read(row.getBundleKey(),"endpoints.yaml")).isEqualTo(eps().getBytes());
+   mvc.perform(get("/api/houses/"+hid+"/map/image").header("Authorization","Bearer "+jwt.issue(member)))
+     .andExpect(status().isOk()).andExpect(content().contentType("image/png")).andExpect(header().string("Cache-Control","no-store"));
+   mvc.perform(get("/api/houses/"+hid+"/map").header("Authorization","Bearer "+jwt.issue(member)))
+     .andExpect(jsonPath("$.data.bundleKey").doesNotExist()).andExpect(jsonPath("$.data.robotMapKey").value("map_test"));
+ }
+ @Test void existingMapCannotBeReplacedAndOnlyNameCanChange() {
+   var a=imported();fails(this::imported,"MAP_ALREADY_EXISTS");
+   var b=service.rename(owner,hid,new MapWrite("Tên mới"));
+   assertThat(b.mapId()).isEqualTo(a.mapId());assertThat(b.resolution()).isEqualByComparingTo(a.resolution());
+ }
+ @Test void ownerOnlyWritesAndOutsiderCannotRead(){
+   imported();fails(()->service.get(outsider,hid),"HOUSE_ACCESS_DENIED");
+   fails(()->service.rename(member,hid,new MapWrite("Hack")),"HOUSE_OWNER_REQUIRED");
+   fails(()->service.addZone(member,hid,zone("Hack",rectangle(0,0,1,1),false)),"HOUSE_OWNER_REQUIRED");
+   fails(()->service.export(member,hid),"HOUSE_OWNER_REQUIRED");
+   assertThat(service.get(member,hid).houseId()).isEqualTo(hid);
+ }
+ @Test void zonesAllowEdgeAndVertexTouchButRejectOverlapContainmentAndEquality(){
+   imported();service.addZone(owner,hid,zone("A",rectangle(0,0,2,2),false));
+   service.addZone(owner,hid,zone("EDGE",rectangle(2,0,1,2),false));
+   service.addZone(owner,hid,zone("VERTEX",rectangle(-1,-1,1,1),false));
+   fails(()->service.addZone(owner,hid,zone("OVER",rectangle(1,1,2,2),false)),"ZONE_OVERLAP");
+   fails(()->service.addZone(owner,hid,zone("INNER",rectangle(0.5,0.5,0.5,0.5),false)),"ZONE_OVERLAP");
+   fails(()->service.addZone(owner,hid,zone("SAME",rectangle(0,0,2,2),false)),"ZONE_OVERLAP");
+ }
+ @Test void convexOnlyRequiredForWallFollowingAndInvalidPolygonsRejected(){
+   imported();var concave=List.of(point(-4,-4),point(-1,-4),point(-2,-3),point(-1,-1),point(-4,-1));
+   var zone=service.addZone(owner,hid,zone("CONCAVE",concave,false));
+   fails(()->service.updateZone(owner,hid,zone.zoneId(),new ZoneWrite("Concave","map",true,concave)),"ZONE_NOT_CONVEX");
+   fails(()->service.addZone(owner,hid,zone("BOW",List.of(point(0,0),point(2,2),point(0,2),point(2,0)),false)),"INVALID_POLYGON");
+   fails(()->service.addZone(owner,hid,zone("ZERO",List.of(point(0,0),point(1,1),point(2,2)),false)),"INVALID_POLYGON");
+ }
+ @Test void zoneUpdateCannotOverlapAndStableKeyIsKept(){
+   imported();var a=service.addZone(owner,hid,zone("A",rectangle(0,0,1,1),false));
+   var b=service.addZone(owner,hid,zone("B",rectangle(2,0,1,1),false));
+   fails(()->service.updateZone(owner,hid,b.zoneId(),new ZoneWrite("B","map",false,rectangle(0.5,0,1,1))),"ZONE_OVERLAP");
+   assertThat(service.updateZone(owner,hid,a.zoneId(),new ZoneWrite("Tên mới","map",false,rectangle(0,0,1,1))).zoneKey()).isEqualTo("A");
+ }
+ @Test void endpointValidationAndKeys() {
+   imported();var initial=service.endpoints(owner,hid).getFirst();
+   fails(()->service.addEndpoint(owner,hid,new EndpointCreate("EP_START","Test","map",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO)),"DUPLICATE_KEY");
+   fails(()->service.addEndpoint(owner,hid,new EndpointCreate("OUT","Test","map",BigDecimal.valueOf(100),BigDecimal.ZERO,BigDecimal.ZERO)),"COORDINATE_OUT_OF_BOUNDS");
+   fails(()->service.updateEndpoint(owner,hid,initial.endpointId(),new EndpointWrite("Name","odom",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO)),"INVALID_MAP_METADATA");
+   assertThat(service.updateEndpoint(owner,hid,initial.endpointId(),new EndpointWrite("Name","map",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO)).endpointKey()).isEqualTo("EP_START");
+ }
+ @Test void groupsMaintainOrderAndTransactionalInvalidUpdatesAndDeletionReferences(){
+   imported();var a=service.endpoints(owner,hid).getFirst();
+   var b=service.addEndpoint(owner,hid,new EndpointCreate("B","B","map",BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ZERO));
+   var g=service.addGroup(owner,hid,new GroupWrite("Nhóm",null));assertThat(g.endpointIds()).isEmpty();
+   service.groupMembers(owner,hid,g.groupId(),new GroupMembers(List.of(b.endpointId(),a.endpointId())));
+   fails(()->service.groupMembers(owner,hid,g.groupId(),new GroupMembers(List.of(a.endpointId(),a.endpointId()))),"INVALID_REQUEST");
+   fails(()->service.groupMembers(owner,hid,g.groupId(),new GroupMembers(List.of(a.endpointId(),Long.MAX_VALUE))),"ENDPOINT_NOT_FOUND");
+   assertThat(service.group(owner,hid,g.groupId()).endpointIds()).containsExactly(b.endpointId(),a.endpointId());
+   fails(()->service.deleteEndpoint(owner,hid,a.endpointId()),"RESOURCE_IN_USE");
+   service.deleteGroup(owner,hid,g.groupId());assertThat(service.endpoint(owner,hid,a.endpointId()).endpointId()).isEqualTo(a.endpointId());
+   service.deleteEndpoint(owner,hid,a.endpointId());
+ }
+ @Test void foreignHouseIdsCannotBeUsedInConfiguration(){
+   imported();var other=houses.create(outsider,new HouseWrite("Khác",null,null)).house().houseId();
+   service.importMap(outsider,other,"Other",pgm(),yaml(),eps(),zs());
+   var foreign=service.endpoints(outsider,other).getFirst();
+   fails(()->service.endpoint(owner,hid,foreign.endpointId()),"ENDPOINT_NOT_FOUND");
+   var g=service.addGroup(owner,hid,new GroupWrite("G",null));
+   fails(()->service.groupMembers(owner,hid,g.groupId(),new GroupMembers(List.of(foreign.endpointId()))),"ENDPOINT_NOT_FOUND");
+ }
+ @Test void exportIsRobotCompatibleAndDoesNotOverwriteOriginal() throws Exception {
+   imported();var endpoint=service.endpoints(owner,hid).getFirst();
+   service.updateEndpoint(owner,hid,endpoint.endpointId(),new EndpointWrite("Name","map",BigDecimal.ONE,BigDecimal.ZERO,BigDecimal.ZERO));
+   var archive=service.export(owner,hid);var contents=new HashMap<String,byte[]>();
+   try(var zip=new ZipInputStream(new ByteArrayInputStream(archive))){for(var entry=zip.getNextEntry();entry!=null;entry=zip.getNextEntry())contents.put(entry.getName(),zip.readAllBytes());}
+   assertThat(contents.keySet()).containsExactlyInAnyOrder("endpoints.yaml","zones.yaml");
+   var exported=parser.yaml(contents.get("endpoints.yaml"));assertThat(exported.get("map_id")).isEqualTo("map_test");
+   var row=maps.findByHouseHouseId(hid).orElseThrow();assertThat(storage.read(row.getBundleKey(),"endpoints.yaml")).isEqualTo(eps().getBytes());
+ }
+ @Test void importRejectsInvalidBundleAndDoesNotPersistPartialData(){
+   var overlap=file("zonesYamlFile","map_id: map_test\nzones:\n  A: {polygon: [{x: 0,y: 0},{x: 3,y: 0},{x: 3,y: 3},{x: 0,y: 3}]}\n  B: {polygon: [{x: 1,y: 1},{x: 2,y: 1},{x: 2,y: 2},{x: 1,y: 2}]}\n");
+   fails(()->service.importMap(owner,hid,"Bad",pgm(),yaml(),eps(),overlap),"ZONE_OVERLAP");
+   assertThat(maps.findByHouseHouseId(hid)).isEmpty();
+   fails(()->service.importMap(owner,hid,"Bad",pgm(),yaml(),eps(),file("zonesYamlFile","map_id: other\nzones: {}")),"INVALID_MAP_METADATA");
+ }
+ @Test void metadataFailureRollsBackFileBundle() throws Exception {
+   long count;try(var entries=Files.list(STORAGE)){count=entries.count();}
+   doThrow(new org.springframework.dao.DataIntegrityViolationException("fixture failure")).when(maps).saveAndFlush(any(RobotMap.class));
+   assertThatThrownBy(this::imported).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+   assertThat(maps.findByHouseHouseId(hid)).isEmpty();
+   try(var entries=Files.list(STORAGE)){assertThat(entries.count()).isEqualTo(count);}
+ }
+ @Test void concurrentImportsCreateOnlyOneMap() throws Exception {
+   var gate=new CountDownLatch(1);
+   try(var pool=Executors.newFixedThreadPool(2)){
+     Callable<Boolean> task=()->{gate.await();try{imported();return true;}catch(ApiException e){return false;}};
+     var a=pool.submit(task);var b=pool.submit(task);gate.countDown();
+     assertThat(List.of(a.get(15,TimeUnit.SECONDS),b.get(15,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
+   }
+ }
+ @Test void zoneReferencesAreProtected() {
+   var m=imported();var z=service.addZone(owner,hid,zone("Z",rectangle(0,0,1,1),false));
+   jdbc.update("insert into robot(house_id,robot_name,current_map_id,current_zone_id) values (?,?,?,?)",hid,"Fixture",m.mapId(),z.zoneId());
+   fails(()->service.deleteZone(owner,hid,z.zoneId()),"RESOURCE_IN_USE");
+ }
+ @Test void httpMultipartValidationAndBinaryContract() throws Exception {
+   mvc.perform(get("/api/houses/"+hid+"/map")).andExpect(status().isUnauthorized());
+   mvc.perform(multipart("/api/houses/"+hid+"/map/import").file(pgm()).file(yaml()).file(eps()).file(zs())
+     .param("mapName","Test").header("Authorization","Bearer "+jwt.issue(owner))).andExpect(status().isCreated());
+   mvc.perform(get("/api/houses/"+hid+"/map/export").header("Authorization","Bearer "+jwt.issue(owner)))
+     .andExpect(status().isOk()).andExpect(content().contentType("application/zip"));
+   mvc.perform(post("/api/houses/"+hid+"/map/zones").header("Authorization","Bearer "+jwt.issue(owner))
+     .contentType("application/json").content("{}")).andExpect(status().isBadRequest());
+ }
+ @Test void originalBundleIsRetainedWhileOrphanBundleIsCleanedAfterGrace() throws Exception {
+   imported();var row=maps.findByHouseHouseId(hid).orElseThrow();
+   var orphan=storage.write(parser.parse(pgm(),yaml(),eps(),zs()).files());
+   var age=java.nio.file.attribute.FileTime.from(Instant.now().minusSeconds(172800));
+   Files.setLastModifiedTime(STORAGE.resolve(orphan),age);Files.setLastModifiedTime(STORAGE.resolve(row.getBundleKey()),age);
+   new MapCleanupWorker(storage,maps,Clock.systemUTC()).run();
+   assertThat(STORAGE.resolve(orphan)).doesNotExist();assertThat(STORAGE.resolve(row.getBundleKey())).exists();
+ }
+ @Test void oversizedAndTraversalMetadataFilesAreRejectedBeforePersistence() throws Exception {
+   var huge=new MockMultipartFile("pgmFile","map.pgm","application/octet-stream",new byte[MapImportParser.PGM_LIMIT+1]);
+   fails(()->service.importMap(owner,hid,"Bad",huge,yaml(),eps(),zs()),"FILE_TOO_LARGE");
+   var unsafe=file("mapYamlFile",new String(yaml().getBytes(),StandardCharsets.UTF_8).replace("map.pgm","../../secret.pgm"));
+   fails(()->service.importMap(owner,hid,"Bad",pgm(),unsafe,eps(),zs()),"INVALID_MAP_METADATA");
+   assertThat(maps.findByHouseHouseId(hid)).isEmpty();
+ }
+ @AfterAll static void cleanup() throws IOException {
+   if(Files.exists(STORAGE))try(var files=Files.walk(STORAGE)){for(var p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);}
+ }
+}
