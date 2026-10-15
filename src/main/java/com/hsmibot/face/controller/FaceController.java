@@ -23,7 +23,7 @@ public class FaceController {
  private final FaceService service;
  public FaceController(FaceService service){this.service=service;}
  private Long id(Jwt jwt){return Long.valueOf(jwt.getSubject());}
- @Operation(operationId="createFaceProfile",summary="Tạo FaceProfile",description="OWNER mọi thành viên, MEMBER chỉ bản thân. Membership đích ACTIVE; một profile/member, trạng thái PENDING. Không nhận embedding hoặc URL ảnh.")
+ @Operation(operationId="createFaceProfile",summary="Tạo FaceProfile")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"faceProfileId\":800,\"houseMemberId\":101,\"status\":\"PENDING\",\"requiresOwnerActivation\":false,\"images\":[]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -34,7 +34,7 @@ public class FaceController {
  })
  @PostMapping()
  public ResponseEntity<ApiResponse<ProfileView>> createFaceProfile(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId) { return ResponseEntity.status(201).body(ApiResponse.of(service.create(id(jwt),houseId,memberId))); }
- @Operation(operationId="getFaceProfile",summary="Xem FaceProfile",description="OWNER mọi thành viên, MEMBER bản thân. Metadata ảnh AVAILABLE; không trả embedding/storage key/URL công khai.")
+ @Operation(operationId="getFaceProfile",summary="Xem FaceProfile")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"faceProfileId\":800,\"houseMemberId\":101,\"status\":\"PENDING\",\"requiresOwnerActivation\":false,\"images\":[]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -44,7 +44,7 @@ public class FaceController {
  })
  @GetMapping()
  public ApiResponse<ProfileView> getFaceProfile(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId) { return ApiResponse.of(service.get(id(jwt),houseId,memberId)); }
- @Operation(operationId="setFaceProfileStatus",summary="Bật/tắt FaceProfile",description="ACTIVE cần membership hoạt động và ít nhất một ảnh. Sau rời/bị loại chỉ OWNER được kích hoạt lại. Không đồng nghĩa robot đã đồng bộ/nhận diện.")
+ @Operation(operationId="setFaceProfileStatus",summary="Bật/tắt FaceProfile")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"faceProfileId\":800,\"houseMemberId\":101,\"status\":\"INACTIVE\",\"requiresOwnerActivation\":false,\"images\":[]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="VALIDATION_FAILED, INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"status\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -56,7 +56,7 @@ public class FaceController {
  })
  @PutMapping(value="/status")
  public ApiResponse<ProfileView> setFaceProfileStatus(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId, @Valid @RequestBody StatusWrite body) { return ApiResponse.of(service.status(id(jwt),houseId,memberId,body)); }
- @Operation(operationId="uploadFaceImage",summary="Upload ảnh khuôn mặt",description="OWNER hoặc MEMBER bản thân; membership ACTIVE. Multipart file JPEG/PNG thật, tối đa 5.242.880 byte, 25 triệu pixel và 5 ảnh/profile. Chuẩn hóa, bỏ metadata. Không AI xác nhận khuôn mặt. Rollback dọn file mồ côi.")
+ @Operation(operationId="uploadFaceImage",summary="Upload ảnh khuôn mặt")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"imageId\":900,\"faceProfileId\":800,\"contentType\":\"image/jpeg\",\"sizeBytes\":124000,\"width\":800,\"height\":800}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, INVALID_IMAGE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_IMAGE",value="{\"code\":\"INVALID_IMAGE\",\"message\":\"Không giải mã được ảnh hợp lệ.\",\"fieldErrors\":{}}")})),
@@ -70,7 +70,7 @@ public class FaceController {
  })
  @PostMapping(value="/images", consumes="multipart/form-data")
  public ResponseEntity<ApiResponse<ImageView>> uploadFaceImage(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId, @Parameter(description="Ảnh JPEG/PNG; không tin MIME hoặc tên file") @RequestPart("file") org.springframework.web.multipart.MultipartFile file) { return ResponseEntity.status(201).body(ApiResponse.of(service.upload(id(jwt),houseId,memberId,file))); }
- @Operation(operationId="downloadFaceImage",summary="Tải ảnh riêng tư",description="JWT + OWNER hoặc MEMBER bản thân; kiểm tra house/member/profile/image. Không cache, không có URL public. Ảnh DELETING trả 404.")
+ @Operation(operationId="downloadFaceImage",summary="Tải ảnh riêng tư")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Bytes ảnh riêng tư",content={@Content(mediaType="image/jpeg",schema=@Schema(type="string",format="binary")),@Content(mediaType="image/png",schema=@Schema(type="string",format="binary"))}),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -81,7 +81,7 @@ public class FaceController {
  })
  @GetMapping(value="/images/{imageId}",produces={"image/jpeg","image/png"})
  public ResponseEntity<byte[]> downloadFaceImage(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId, @Parameter(description="ID ảnh trong profile") @PathVariable Long imageId) { var file=service.download(id(jwt),houseId,memberId,imageId); return ResponseEntity.ok().contentType(MediaType.parseMediaType(file.contentType())).header("Cache-Control","no-store").header("X-Content-Type-Options","nosniff").body(file.bytes()); }
- @Operation(operationId="deleteFaceImage",summary="Xóa ảnh",description="OWNER hoặc MEMBER bản thân. 202 chặn tải ngay, tạo cleanup job, retry dọn file. Xóa ảnh cuối làm profile INACTIVE. Lặp khi DELETING không thêm job; sau dọn xong 404.")
+ @Operation(operationId="deleteFaceImage",summary="Xóa ảnh")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="202",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"imageId\":900,\"status\":\"DELETING\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),

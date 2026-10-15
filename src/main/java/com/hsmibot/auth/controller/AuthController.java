@@ -37,7 +37,7 @@ public class AuthController {
         this.service = service; this.properties = properties; this.verification = verification; this.limits = limits;
     }
 
-    @Operation(operationId = "registerAccount", summary = "Đăng ký tài khoản", description = "API công khai. Email được trim/lowercase và duy nhất; password hash BCrypt. Tạo Account PENDING_VERIFICATION, không tạo House/cấp token. Gửi OTP 6 số qua email sau khi commit; xác minh rồi quay về login. Nếu SMTP lỗi hoặc vượt giới hạn gửi, Account vẫn tồn tại: dùng endpoint gửi lại OTP, không đăng ký lại.",
+    @Operation(operationId = "registerAccount", summary = "Đăng ký tài khoản",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json", examples = {@ExampleObject(name = "web", value = "{\"email\":\"user@example.com\",\"password\":\"password123\",\"fullName\":\"Nguyễn An\",\"phone\":\"0901234567\"}")})))
     @SecurityRequirements
     @Parameters(@Parameter(name = "X-Client-Type", in = ParameterIn.HEADER,
@@ -60,7 +60,7 @@ public class AuthController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(profile));
     }
 
-    @Operation(operationId = "loginAccount", summary = "Đăng nhập", description = "API công khai, email + password. Chỉ cấp token khi email đã xác minh; Account cũ cũng phải xác minh OTP. Account chỉ dùng Google chưa hỗ trợ login mật khẩu. Web nhận refresh token trong cookie hsmibot_refresh (HttpOnly, path /api/auth, Secure/SameSite theo cấu hình); JSON refreshToken=null. Mobile nhận refreshToken trong JSON và không được gửi Origin/Cookie. Access JWT sống 15 phút; mỗi login tạo một phiên độc lập với refresh token 7 ngày.",
+    @Operation(operationId = "loginAccount", summary = "Đăng nhập",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json", examples = {@ExampleObject(name = "web", value = "{\"email\":\"user@example.com\",\"password\":\"password123\"}")})))
     @SecurityRequirements
     @Parameters(@Parameter(name = "X-Client-Type", in = ParameterIn.HEADER,
@@ -78,7 +78,7 @@ public class AuthController {
         return deliver(service.login(request, client(http)), http, response);
     }
 
-    @Operation(operationId = "refreshSession", summary = "Cấp JWT mới và xoay refresh token", description = "Không yêu cầu Bearer; xác thực bằng refresh token, Account phải ACTIVE và đã xác minh email. Web gửi cookie tự động, body {} hoặc không có body. Mobile gửi refreshToken trong JSON. Token mới giữ hạn 7 ngày tuyệt đối của phiên. Reuse token đã thu hồi sẽ thu hồi cả family, kể cả token mới; client phải tuần tự hóa refresh. Sau refresh cập nhật JWT trong Authorize.",
+    @Operation(operationId = "refreshSession", summary = "Cấp JWT mới và xoay refresh token",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json", examples = {@ExampleObject(name = "web", value = "{}"), @ExampleObject(name = "mobile", value = "{\"refreshToken\":\"<opaque-refresh-token>\"}")})))
     @SecurityRequirements
     @Parameters(@Parameter(name = "X-Client-Type", in = ParameterIn.HEADER,
@@ -101,7 +101,7 @@ public class AuthController {
         }
     }
 
-    @Operation(operationId = "logoutSession", summary = "Đăng xuất phiên hiện tại", description = "Không yêu cầu Bearer; thu hồi family của refresh token. Web dùng cookie, body {} hoặc không có body; cookie sẽ được xóa. Mobile gửi refreshToken trong JSON. Lặp lại logout với token đã biết vẫn thành công. Access JWT cũ không bị blacklist và còn hiệu lực tối đa 15 phút.",
+    @Operation(operationId = "logoutSession", summary = "Đăng xuất phiên hiện tại",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json", examples = {@ExampleObject(name = "web", value = "{}"), @ExampleObject(name = "mobile", value = "{\"refreshToken\":\"<opaque-refresh-token>\"}")})))
     @SecurityRequirements
     @Parameters(@Parameter(name = "X-Client-Type", in = ParameterIn.HEADER,
@@ -124,7 +124,7 @@ public class AuthController {
         return ApiResponse.of(Map.of("message", "Đã đăng xuất."));
     }
 
-    @Operation(operationId = "logoutAllSessions", summary = "Đăng xuất tất cả thiết bị", description = "Yêu cầu Bearer JWT của Account ACTIVE. Thu hồi mọi refresh token của account và xóa cookie web. Access JWT đã cấp vẫn có hiệu lực đến khi hết hạn, tối đa 15 phút.")
+    @Operation(operationId = "logoutAllSessions", summary = "Đăng xuất tất cả thiết bị")
     @SecurityRequirement(name = "bearerAuth")
     @ApiResponses({
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Đã thu hồi mọi phiên", useReturnTypeSchema = true, content = @Content(mediaType = "application/json", examples = {@ExampleObject(name = "message", value = "{\"data\":{\"message\":\"Đã đăng xuất khỏi tất cả thiết bị.\"}}")})),

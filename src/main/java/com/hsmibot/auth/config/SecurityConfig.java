@@ -86,6 +86,7 @@ public class SecurityConfig {
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").permitAll()
                 .requestMatchers("/api/accounts/me", "/api/accounts/me/password", "/api/auth/logout-all", "/api/accounts/me/identities/google").authenticated()
                 .requestMatchers("/api/houses", "/api/houses/**").authenticated()
+                .requestMatchers(HttpMethod.GET, "/api/workflow-capabilities").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter))
                 .authenticationEntryPoint((request, response, e) -> {
