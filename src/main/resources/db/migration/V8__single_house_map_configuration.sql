@@ -1,0 +1,50 @@
+-- Unknown legacy mapping files/keys cannot be inferred safely. No records are erased.
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM map) OR EXISTS(SELECT 1 FROM zone) OR EXISTS(SELECT 1 FROM endpoint)
+   OR EXISTS(SELECT 1 FROM endpoint_group) OR EXISTS(SELECT 1 FROM endpoint_group_member) THEN
+   RAISE EXCEPTION 'Mapping migration requires review: existing configurations need an explicit data conversion before V8';
+ END IF;
+END $$;
+ALTER TABLE map ADD COLUMN robot_map_key varchar(255) NOT NULL;
+ALTER TABLE map ADD COLUMN frame_id varchar(255) NOT NULL;
+ALTER TABLE map ADD COLUMN origin_yaw numeric(38,18) NOT NULL;
+ALTER TABLE map ADD COLUMN bundle_key varchar(255) NOT NULL;
+ALTER TABLE map ALTER COLUMN resolution TYPE numeric(38,18);
+ALTER TABLE map ALTER COLUMN origin_x TYPE numeric(38,18);
+ALTER TABLE map ALTER COLUMN origin_y TYPE numeric(38,18);
+ALTER TABLE map ALTER COLUMN house_id SET NOT NULL;
+ALTER TABLE map ALTER COLUMN map_name SET NOT NULL;
+ALTER TABLE map ALTER COLUMN status SET NOT NULL;
+ALTER TABLE map ALTER COLUMN resolution SET NOT NULL;
+ALTER TABLE map ALTER COLUMN origin_x SET NOT NULL;
+ALTER TABLE map ALTER COLUMN origin_y SET NOT NULL;
+ALTER TABLE map ALTER COLUMN width SET NOT NULL;
+ALTER TABLE map ALTER COLUMN height SET NOT NULL;
+ALTER TABLE map ADD CONSTRAINT uq_map_house UNIQUE(house_id);
+ALTER TABLE map ADD CONSTRAINT uq_map_bundle UNIQUE(bundle_key);
+ALTER TABLE map ADD CONSTRAINT ck_map_metadata CHECK(status='READY' AND resolution>0 AND width>0 AND height>0 AND width::bigint*height<=25000000);
+ALTER TABLE zone ADD COLUMN zone_key varchar(255) NOT NULL;
+ALTER TABLE zone ADD COLUMN frame_id varchar(255) NOT NULL;
+ALTER TABLE zone ADD COLUMN wall_following_enabled boolean NOT NULL DEFAULT false;
+ALTER TABLE zone ALTER COLUMN map_id SET NOT NULL;
+ALTER TABLE zone ALTER COLUMN boundary_data SET NOT NULL;
+ALTER TABLE zone ADD CONSTRAINT uq_zone_key UNIQUE(map_id,zone_key);
+ALTER TABLE endpoint ADD COLUMN endpoint_key varchar(255) NOT NULL;
+ALTER TABLE endpoint ADD COLUMN frame_id varchar(255) NOT NULL;
+ALTER TABLE endpoint ALTER COLUMN map_id SET NOT NULL;
+ALTER TABLE endpoint ALTER COLUMN position_x TYPE numeric(38,18);
+ALTER TABLE endpoint ALTER COLUMN position_y TYPE numeric(38,18);
+ALTER TABLE endpoint ALTER COLUMN orientation TYPE numeric(38,18);
+ALTER TABLE endpoint ALTER COLUMN position_x SET NOT NULL;
+ALTER TABLE endpoint ALTER COLUMN position_y SET NOT NULL;
+ALTER TABLE endpoint ALTER COLUMN orientation SET NOT NULL;
+ALTER TABLE endpoint ADD CONSTRAINT uq_endpoint_key UNIQUE(map_id,endpoint_key);
+ALTER TABLE endpoint ADD CONSTRAINT uq_endpoint_scope UNIQUE(map_id,endpoint_id);
+ALTER TABLE endpoint_group ADD COLUMN map_id bigint NOT NULL REFERENCES map(map_id);
+ALTER TABLE endpoint_group ADD CONSTRAINT uq_group_scope UNIQUE(map_id,endpoint_group_id);
+ALTER TABLE endpoint_group_member ADD COLUMN map_id bigint NOT NULL;
+ALTER TABLE endpoint_group_member ALTER COLUMN sequence_no SET NOT NULL;
+ALTER TABLE endpoint_group_member ADD CONSTRAINT ck_group_sequence CHECK(sequence_no>=0);
+ALTER TABLE endpoint_group_member ADD CONSTRAINT uq_group_sequence UNIQUE(endpoint_group_id,sequence_no);
+ALTER TABLE endpoint_group_member ADD CONSTRAINT fk_group_map FOREIGN KEY(map_id,endpoint_group_id) REFERENCES endpoint_group(map_id,endpoint_group_id);
+ALTER TABLE endpoint_group_member ADD CONSTRAINT fk_endpoint_map FOREIGN KEY(map_id,endpoint_id) REFERENCES endpoint(map_id,endpoint_id);

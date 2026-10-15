@@ -72,7 +72,7 @@ public class SecurityConfig {
     @Bean CorsConfigurationSource cors(AuthProperties properties) {
         var cors = new CorsConfiguration();
         cors.setAllowedOrigins(properties.allowedOrigins());
-        cors.setAllowedMethods(List.of("GET", "POST", "PUT", "OPTIONS"));
+        cors.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         cors.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Client-Type"));
         cors.setAllowCredentials(true);
         cors.setMaxAge(3600L);
@@ -95,6 +95,7 @@ public class SecurityConfig {
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").permitAll()
                 .requestMatchers("/api/accounts/me", "/api/accounts/me/password", "/api/auth/logout-all", "/api/accounts/me/identities/google").authenticated()
                 .requestMatchers("/api/alerts", "/api/alerts/**", "/api/notifications", "/api/media/**").authenticated()
+                .requestMatchers("/api/houses", "/api/houses/**").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter))
                 .authenticationEntryPoint((request, response, e) -> {

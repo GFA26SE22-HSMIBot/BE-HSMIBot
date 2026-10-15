@@ -36,3 +36,7 @@ build/
 .env
 .env.*
 !.env.example
+
+# Private face files must never enter Git.
+var/private-faces/
+var/private-maps/

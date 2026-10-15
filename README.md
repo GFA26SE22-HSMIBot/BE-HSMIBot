@@ -300,7 +300,220 @@ PostgresIdentityIntegrationTest repeats the identity suite in its own isolated s
 Migration tests verify legacy verification, refresh revocation, V4 lifecycle conversion and
 transactional rejection of inconsistent data without deleting accounts.
 
+## House, HouseMember and private FaceProfile APIs
+
+Implemented backend-only phase: no frontend integration, AI recognition, robot commands,
+house deletion or ownership transfer. All routes require an ACTIVE, verified Account and Bearer JWT.
+House permissions always resolve Account ID from JWT -> ACTIVE HouseMember in the requested house.
+Account has no role. OWNER manages house/config/invitations and all face profiles; MEMBER reads
+the house/config/active roster, edits their own display name and manages only their own face profile.
+
+### House and membership
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST / GET | /api/houses | Create house atomically with OWNER/AwayMode; list my active memberships |
+| GET / PUT | /api/houses/{houseId} | Read house/my membership; OWNER replaces editable house fields |
+| GET / POST | /api/houses/{houseId}/members | List members; OWNER creates an account-less MEMBER |
+| GET / PUT / DELETE | /api/houses/{houseId}/members/{memberId} | Read/rename/soft-remove |
+| POST | /api/houses/{houseId}/members/me/leave | MEMBER leaves; OWNER is protected |
+
+Create House: `{"houseName":"Nhà gia đình","address":null,"description":null}`.
+Create/rename member: `{"displayName":"Bé An"}`. Client never assigns accountId/role/status.
+Account-less members are people in the household, not login identities.
+States: ACTIVE, LEFT, REMOVED. One Account has at most one membership per house across its history;
+rejoining restores that membership instead of creating a duplicate.
+Removal/leaving disables FaceProfile, requires OWNER approval to activate it later, and revokes
+pending invitations targeting that profile. No historical rows or face files are erased by leaving.
+
+### Invitations and SMTP
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST / GET | /api/houses/{houseId}/invitations | OWNER creates/lists invitations |
+| GET | /api/houses/invitations/me | Recipient lists invitations matching their verified Account email |
+| POST | /api/houses/invitations/{invitationId}/accept | Recipient accepts once |
+| POST | /api/houses/invitations/{invitationId}/reject | Recipient rejects once |
+| POST | /api/houses/{houseId}/invitations/{invitationId}/revoke | OWNER revokes |
+| POST | /api/houses/{houseId}/invitations/{invitationId}/resend-email | OWNER retries SMTP |
+
+Body: `{"email":"member@example.com","targetMemberId":null}`.
+If targetMemberId identifies an ACTIVE, account-less MEMBER in the house, acceptance links the
+Account to that exact member and preserves the FaceProfile/images. Otherwise acceptance creates
+or restores the recipient's normal membership. Name or face similarity never links identities.
+The recipient does not need house membership before acceptance, but email must match the DB Account.
+
+Invitations expire after seven days; reject/revoke/accept are terminal. No invitation token or
+frontend callback URL is needed: email tells the recipient to log in and open the in-app list.
+Creating an invitation commits before synchronous SMTP. SMTP failure still returns 201 with
+emailDeliveryStatus=FAILED; the invitation remains usable in-app. SENT means SMTP accepted the
+message, not proof of inbox delivery. Explicit resend returns 503 on SMTP failure.
+Cooldown: 60 seconds/invitation; 5 send attempts/invitation/hour and 30/OWNER/hour.
+Resend never extends expiry. Fix Gmail credentials/restart before testing real email;
+tests mock mail and do not send messages.
+
+### Configuration only
+
+GET/PUT `/api/houses/{houseId}/away-mode`: one configuration per house, initially disabled.
+PUT includes enabled, startTime, endTime, timezone, movementDetectionEnabled,
+intrusionDetectionEnabled, fireDetectionEnabled, notificationEnabled.
+Times are both null or both present/different; overnight windows are allowed.
+Timezone defaults to Asia/Ho_Chi_Minh. This does not schedule or command a robot.
+
+GET `/api/houses/{houseId}/sensor-metrics` and `/sensor-thresholds`.
+PUT `/api/houses/{houseId}/sensor-thresholds/{metricType}` accepts
+warningThreshold, criticalThreshold, unit, enabled. OWNER only.
+The catalog `app.house.sensors.metrics` is deliberately empty. A metric must have confirmed
+unit, sensorType, minimum and maximum before writes are enabled. No default thresholds or assumed
+smoke ppm are supplied. Unsupported/unconfirmed metrics return SENSOR_METRIC_NOT_CONFIGURED (409).
+Current catalog supports increasing-danger thresholds (critical > warning); decreasing-danger
+metrics require a future contract update. Configuration alone does not provide fire detection.
+
+### FaceProfile and private files
+
+Base path: `/api/houses/{houseId}/members/{memberId}/face-profile`.
+
+| Method | Suffix | Purpose |
+| --- | --- | --- |
+| POST / GET | (base) | Create PENDING profile / read profile and image metadata |
+| PUT | /status | Body `{"status":"ACTIVE"}` or INACTIVE |
+| POST | /images | Multipart field file |
+| GET | /images/{imageId} | Authorized binary JPEG/PNG, Cache-Control: no-store |
+| DELETE | /images/{imageId} | 202: block access immediately and queue physical deletion |
+
+One profile per member. Activation needs ACTIVE membership and an AVAILABLE image.
+After leaving/removal, only OWNER can approve reactivation; rejoining never automatically does so.
+No hard-delete-profile endpoint, embedding input/output, public URLs or direct static file access.
+
+JPEG/PNG content is decoded and re-encoded, ignoring supplied filename/MIME and stripping metadata.
+Maximum 5,242,880 bytes before and after normalization, 25 million pixels, five AVAILABLE images.
+This validates image content, not whether a human face is present.
+Files use server-generated keys under FACE_STORAGE_ROOT (default ./var/private-faces), not public.
+Keep that directory private, backed up, persistent across deployment and outside static serving.
+It is ignored by Git. FACE_CLEANUP_ENABLED defaults true; worker runs every 60 seconds.
+The initial local-filesystem implementation assumes a single backend instance sharing its dedicated
+storage; multi-instance deployments need a coordinated/shared storage and cleanup design.
+
+DB rollback tries to delete newly written files; failed cleanup is persisted as a job.
+Physical deletion failure retries while the image remains inaccessible. Removing the final AVAILABLE
+image makes the profile INACTIVE. A daily-age grace scan removes generated files with no metadata
+and old staging files after 24 hours, covering a crash between file write and transaction commit.
+Do not delete private files manually or expose storage_key through API.
+Backend invalidation does not remove embeddings previously copied to a robot; synchronization is deferred.
+
+### Migrations and test safety
+
+V5 adds membership rules and invitations; deferred PostgreSQL triggers enforce exactly one active
+OWNER matching house.owner_account_id at commit. V6 enforces one AwayMode/house and threshold keys.
+V7 adds private images/cleanup jobs. Preflight stops on invalid/duplicate legacy data, not silent deletion.
+Existing legacy image_url/embedding fields are retained; legacy FaceProfiles become INACTIVE and
+require OWNER approval. Old URLs are not downloaded or treated as validated private uploads.
+Back up and review production data before startup applies pending V5–V7; Hibernate remains validate.
+
+HouseIntegrationTest covers permissions, linking/rejoin, SMTP failure, upload validation,
+concurrent accepts/uploads, rollback and file cleanup. PostgresHouseIntegrationTest repeats the suite
+in an isolated house_test_* schema and tests OWNER constraints/unsafe legacy migration rejection.
+Tests use generated fixture images and temp storage; they do not migrate public or send real email.
+
+## Phase 4 — simplified Backend Mapping
+
+One imported Map per House, intended for the current single-robot setup. Existing Account/House
+membership behavior is unchanged. No device provisioning, Agent auto-upload/reload, revisions,
+deployments/ACK, WebSocket, SLAM or navigation is implemented in this phase.
+
+All routes use Bearer JWT and DB membership. OWNER writes/exports; ACTIVE MEMBER reads.
+Base: `/api/houses/{houseId}/map`.
+
+| Method | Suffix | Purpose |
+| --- | --- | --- |
+| POST | /import | OWNER imports the complete robot bundle in one multipart request |
+| GET / PUT | (base) | Read metadata / rename only |
+| GET | /image | Private PNG, Bearer required, Cache-Control no-store |
+| GET | /export | OWNER ZIP of current endpoints.yaml and zones.yaml |
+| GET / POST | /zones | List/create Zone |
+| GET / PUT / DELETE | /zones/{zoneId} | Read/update/delete Zone |
+| GET / POST | /endpoints | List/create Endpoint |
+| GET / PUT / DELETE | /endpoints/{endpointId} | Read/update/delete Endpoint |
+| GET / POST | /endpoint-groups | List/create Group |
+| GET / PUT / DELETE | /endpoint-groups/{groupId} | Read/update/delete Group |
+| PUT | /endpoint-groups/{groupId}/members | Replace ordered Endpoint IDs atomically |
+
+Swagger tag: Mapping. Login, Authorize with access token, create/use a House where you are OWNER,
+then POST /import using fields mapName, pgmFile, mapYamlFile, endpointsYamlFile, zonesYamlFile.
+Import is manual OWNER upload of robot-generated files, not autonomous HTTP from Robot Agent.
+File parts are required; empty configuration uses `endpoints: {}` / `zones: {}`, not empty files.
+PGM P2/P5 supports 8/16-bit samples, max 25 MiB (26,214,400 bytes), max 25 million pixels.
+Each YAML max 64 KiB; multipart total max 27 MiB. Actual content is parsed, not trusted by extension.
+Face uploads still enforce their independent 5 MiB service limit despite the larger shared multipart ceiling.
+
+Map YAML requires image (PGM basename only, never URL/path), resolution > 0, origin [x,y,yaw],
+negate 0/1, 0 <= free_thresh < occupied_thresh <= 1; mode defaults trinary and accepts trinary/scale/raw.
+No referenced image path is opened. Endpoint/Zone YAML map_id must match; frame defaults to map
+and must equal map. SnakeYAML safe parsing rejects custom objects, duplicate keys, collection aliases
+and multiple documents; nesting and input sizes are bounded.
+PNG preserves the PGM raster as grayscale for display (16-bit samples scaled to 8-bit).
+It is not an occupancy classification, obstacle/reachability analysis or realtime map.
+
+Metadata (resolution, origin including yaw, width/height) is immutable after import.
+Import only persists READY after validating the entire bundle; invalid input creates no partial Map.
+Second import returns MAP_ALREADY_EXISTS (409), never replaces files/config or updates Robot.currentMap.
+The raw imported files are retained byte-for-byte. CRUD changes only current DB configuration.
+No revision history is created. Export has map_id and robot keys compatible with existing resolvers;
+it does not apply configuration to the robot. Groups stay backend-only until a robot Group contract exists.
+
+Examples:
+
+```json
+{"endpointKey":"EP_START","name":"Điểm bắt đầu","frameId":"map","x":-2.056,"y":-1.79,"yaw":2.757}
+```
+
+```json
+{"zoneKey":"ZONE_A","name":"Vùng A","frameId":"map","wallFollowingEnabled":false,"polygon":[{"x":0,"y":0},{"x":2,"y":0},{"x":2,"y":2},{"x":0,"y":2}]}
+```
+
+```json
+{"endpointIds":[201,202]}
+```
+
+Create key is stable, case-sensitive and unique within Map; PUT omits key and cannot change it.
+Coordinates are metres in Map frame; yaw is radians. Bounds use inverse origin rotation and include
+outer raster boundaries with 1e-9 metre numerical tolerance. Rendering uses image Y downward:
+for local coordinates lx/ly, continuous pixel boundary u=lx/resolution, v=height-ly/resolution.
+Pixel centres use the corresponding half-pixel offsets; do not confuse pixel indices with boundaries.
+This does not check whether an Endpoint is occupied or reachable by the robot.
+
+Polygon: 3–256 distinct vertices, simple/no holes, nonzero area; do not repeat the first vertex.
+Zones may be disjoint or share boundary/vertices, but no shared interior area:
+partial overlap, containment and equality all return ZONE_OVERLAP.
+Concave valid polygons are allowed unless wallFollowingEnabled=true, which requires convex.
+That flag only triggers validation, not a robot command or smoke/fire function.
+The sample classroom/smoke Zones from the robot are nested and therefore rejected together.
+Use actual compatible polygons; backend never silently moves or clips robot coordinates.
+JTS validates topology/interior intersection, no PostGIS dependency.
+
+Group supports an empty ordered list, no duplicate Endpoint, max 1000 members, all from the same Map.
+Bad replacement rolls back entirely. Endpoint deletion is blocked while referenced by a Group;
+Zone deletion is blocked by Robot.currentZone or MissionEvent.detectedZone. Deleting a Group
+removes only membership rows, not Endpoints. No Map delete/replacement endpoint in this phase.
+
+MAP_STORAGE_ROOT defaults ./var/private-maps, never static/public and ignored by Git.
+Immutable files are five fixed filenames in a generated UUID directory. Keep root private,
+backed up and persistent; only single-instance local storage is supported.
+Rollback attempts to delete a new bundle; failed cleanup/crash orphans are swept after a 24-hour grace
+by MAP_CLEANUP_ENABLED=true (every minute). Referenced bundles are never removed by that sweep.
+Heavy imports are serialized within the backend instance; DB House lock and unique index prevent duplicates.
+
+V8 checks for existing Mapping data before conversion. If any legacy Map/Zone/Endpoint/Group rows exist,
+it deliberately stops with 'Mapping migration requires review'; it does not guess robot keys, delete data
+or offer an automatic destructive workaround. Review/back up data and design explicit conversion first.
+For empty legacy mapping tables V8 adds one-Map/House, stable keys, same-Map Group FKs,
+sequence uniqueness, storage metadata and numeric(38,18) coordinates. Lost legacy precision cannot be recovered.
+Tests cover H2/PostgreSQL, malformed files, geometry, access control, concurrency, rollback,
+immutable originals/export, orphan retention/cleanup, cross-Map constraints and legacy preflight.
+No test launches ROS, modifies the robot config or sends email.
+
 Implementation references:
+
 [Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html),
 [Spring Security CSRF](https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html).
 [Google ID-token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token),

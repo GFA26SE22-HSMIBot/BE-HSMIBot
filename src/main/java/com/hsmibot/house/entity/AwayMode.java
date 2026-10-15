@@ -32,6 +32,9 @@ public class AwayMode extends AuditableEntity {
     @JoinColumn(name = "house_id")
     private House house;
 
+    @Column(name = "timezone", nullable = false)
+    private String timezone = "Asia/Ho_Chi_Minh";
+
     @Column(name = "mode_name")
     private String modeName;
 

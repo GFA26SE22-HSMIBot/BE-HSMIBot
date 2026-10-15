@@ -34,4 +34,8 @@ public class EndpointGroup extends AuditableEntity {
 
     @Column(name = "status")
     private String status;
+
+    @jakarta.persistence.ManyToOne(fetch=jakarta.persistence.FetchType.LAZY)
+    @jakarta.persistence.JoinColumn(name="map_id",nullable=false)
+    private RobotMap map;
 }

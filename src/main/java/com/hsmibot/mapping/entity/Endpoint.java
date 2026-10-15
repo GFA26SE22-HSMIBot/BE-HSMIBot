@@ -41,13 +41,13 @@ public class Endpoint extends AuditableEntity {
     @Column(name = "description", columnDefinition = "text")
     private String description;
 
-    @Column(name = "position_x")
+    @Column(name = "position_x", precision=38, scale=18)
     private BigDecimal positionX;
 
-    @Column(name = "position_y")
+    @Column(name = "position_y", precision=38, scale=18)
     private BigDecimal positionY;
 
-    @Column(name = "orientation")
+    @Column(name = "orientation", precision=38, scale=18)
     private BigDecimal orientation;
 
     @Column(name = "tolerance")
@@ -55,4 +55,9 @@ public class Endpoint extends AuditableEntity {
 
     @Column(name = "status")
     private String status;
+
+    @Column(name="endpoint_key",nullable=false)
+    private String endpointKey;
+    @Column(name="frame_id",nullable=false)
+    private String frameId;
 }

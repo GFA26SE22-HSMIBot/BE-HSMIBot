@@ -48,13 +48,13 @@ public class RobotMap extends AuditableEntity {
     @Column(name = "map_image_url")
     private String mapImageUrl;
 
-    @Column(name = "resolution")
+    @Column(name = "resolution", precision=38, scale=18)
     private BigDecimal resolution;
 
-    @Column(name = "origin_x")
+    @Column(name = "origin_x", precision=38, scale=18)
     private BigDecimal originX;
 
-    @Column(name = "origin_y")
+    @Column(name = "origin_y", precision=38, scale=18)
     private BigDecimal originY;
 
     @Column(name = "width")
@@ -71,4 +71,13 @@ public class RobotMap extends AuditableEntity {
 
     @Column(name = "status")
     private String status;
+
+    @Column(name="robot_map_key",nullable=false)
+    private String robotMapKey;
+    @Column(name="frame_id",nullable=false)
+    private String frameId;
+    @Column(name="origin_yaw",precision=38,scale=18,nullable=false)
+    private BigDecimal originYaw;
+    @Column(name="bundle_key",nullable=false,unique=true)
+    private String bundleKey;
 }

@@ -37,4 +37,7 @@ public class EndpointGroupMember {
 
     @Column(name = "required")
     private Boolean required;
+
+    @Column(name="map_id",nullable=false)
+    private Long mapId;
 }

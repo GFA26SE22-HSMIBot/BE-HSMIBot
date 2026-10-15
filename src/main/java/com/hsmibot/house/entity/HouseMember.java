@@ -38,14 +38,26 @@ public class HouseMember extends AuditableEntity {
     private Account account;
 
     @Column(name = "role")
-    private String role;
+    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    private MemberRole role;
 
     @Column(name = "nickname")
     private String nickname;
 
+    @Column(name = "display_name", nullable = false)
+    private String displayName;
+
     @Column(name = "status")
-    private String status;
+    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    private MemberStatus status;
 
     @Column(name = "joined_at")
     private LocalDateTime joinedAt;
+
+    @Column(name = "ended_at")
+    private java.time.Instant endedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "ended_by_account_id")
+    private Account endedBy;
 }
