@@ -32,7 +32,16 @@ public class SecurityConfig {
     @Bean PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(12); }
 
     private SecretKeySpec key(AuthProperties properties) {
-        byte[] key = Base64.getDecoder().decode(properties.jwtSecret());
+        String encodedSecret = properties.jwtSecret();
+        if (encodedSecret == null || encodedSecret.isBlank() || encodedSecret.contains("${")) {
+            throw new IllegalArgumentException("JWT_SECRET must be set to a base64-encoded secret; do not use an unresolved ${...} placeholder.");
+        }
+        final byte[] key;
+        try {
+            key = Base64.getDecoder().decode(encodedSecret);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("JWT_SECRET must contain only valid Base64 characters and must not include quotes, '$', or a placeholder.", ex);
+        }
         if (key.length < 32) throw new IllegalArgumentException("JWT_SECRET must contain at least 32 random bytes (base64).");
         if (properties.accessTtl() == null || properties.accessTtl().isNegative() || properties.accessTtl().isZero()
             || properties.refreshTtl() == null || properties.refreshTtl().compareTo(properties.accessTtl()) <= 0)
@@ -85,6 +94,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").permitAll()
                 .requestMatchers("/api/accounts/me", "/api/accounts/me/password", "/api/auth/logout-all", "/api/accounts/me/identities/google").authenticated()
+                .requestMatchers("/api/alerts", "/api/alerts/**", "/api/notifications", "/api/media/**").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter))
                 .authenticationEntryPoint((request, response, e) -> {

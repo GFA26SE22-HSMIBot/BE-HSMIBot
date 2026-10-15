@@ -19,15 +19,24 @@ public class MediaService {
     private final MediaRepository media; private final AlertRepository alerts; private final MissionEventRepository events;
     public MediaService(MediaRepository media, AlertRepository alerts, MissionEventRepository events) { this.media = media; this.alerts = alerts; this.events = events; }
     @Transactional(readOnly=true) public List<MediaResponse> byAlert(Long accountId, Long alertId) { alerts.findAccessible(alertId, accountId).orElseThrow(() -> new ResourceNotFoundException("Alert not found")); return media.findByAlertAlertId(alertId).stream().map(MediaResponse::from).toList(); }
-    @Transactional(readOnly=true) public List<MediaResponse> byEvent(Long accountId, Long eventId) { return media.findByEventForAccount(eventId, accountId).stream().map(MediaResponse::from).toList(); }
+    @Transactional(readOnly=true) public List<MediaResponse> byEvent(Long accountId, Long eventId) {
+        if (!events.existsAccessible(eventId, accountId)) throw new ResourceNotFoundException("Mission event not found");
+        return media.findByEventForAccount(eventId, accountId).stream().map(MediaResponse::from).toList();
+    }
     @Transactional public MediaResponse create(Long accountId, @Valid MediaRequest req) {
         if (!TYPES.contains(req.mediaType().toUpperCase())) throw new IllegalArgumentException("mediaType must be IMAGE or VIDEO");
         if ((req.alertId() == null) == (req.missionEventId() == null)) throw new IllegalArgumentException("Exactly one alertId or missionEventId is required");
-        if (req.filePath() != null && req.alertId() != null && media.existsByAlertAlertIdAndFilePath(req.alertId(), req.filePath())) throw new IllegalArgumentException("Duplicate media reference");
-        if (req.filePath() != null && req.missionEventId() != null && media.existsByMissionEventMissionEventIdAndFilePath(req.missionEventId(), req.filePath())) throw new IllegalArgumentException("Duplicate media reference");
         Media m = new Media(); m.setMediaType(req.mediaType().toUpperCase()); m.setFileName(req.fileName()); m.setMimeType(req.mimeType()); m.setFileSize(req.fileSize()); m.setFilePath(req.filePath()); m.setThumbnailPath(req.thumbnailPath()); m.setDuration(req.duration()); m.setCreatedAt(LocalDateTime.now());
-        if (req.alertId() != null) { var a = alerts.findAccessible(req.alertId(), accountId).orElseThrow(() -> new ResourceNotFoundException("Alert not found")); m.setAlert(a); }
-        if (req.missionEventId() != null) { if (!events.existsAccessible(req.missionEventId(), accountId)) throw new ResourceNotFoundException("Mission event not found"); MissionEvent e = new MissionEvent(); e.setMissionEventId(req.missionEventId()); m.setMissionEvent(e); }
+        if (req.alertId() != null) {
+            var a = alerts.findAccessible(req.alertId(), accountId).orElseThrow(() -> new ResourceNotFoundException("Alert not found"));
+            if (req.filePath() != null && media.existsByAlertAlertIdAndFilePath(req.alertId(), req.filePath())) throw new IllegalArgumentException("Duplicate media reference");
+            m.setAlert(a);
+        }
+        if (req.missionEventId() != null) {
+            if (!events.existsAccessible(req.missionEventId(), accountId)) throw new ResourceNotFoundException("Mission event not found");
+            if (req.filePath() != null && media.existsByMissionEventMissionEventIdAndFilePath(req.missionEventId(), req.filePath())) throw new IllegalArgumentException("Duplicate media reference");
+            MissionEvent e = new MissionEvent(); e.setMissionEventId(req.missionEventId()); m.setMissionEvent(e);
+        }
         return MediaResponse.from(media.save(m));
     }
     @Transactional public void delete(Long accountId, Long id) { Media m = media.findById(id).orElseThrow(() -> new ResourceNotFoundException("Media not found")); boolean allowed = m.getAlert() != null && alerts.findAccessible(m.getAlert().getAlertId(), accountId).isPresent(); if (m.getMissionEvent() != null) allowed |= events.existsAccessible(m.getMissionEvent().getMissionEventId(), accountId); if (!allowed) throw new ResourceNotFoundException("Media not found"); media.delete(m); }
