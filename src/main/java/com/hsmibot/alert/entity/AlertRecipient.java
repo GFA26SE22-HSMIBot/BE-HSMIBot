@@ -24,4 +24,12 @@ public class AlertRecipient {
     @Column(name = "sent_at") private LocalDateTime sentAt;
     @Column(name = "delivered_at") private LocalDateTime deliveredAt;
     @Column(name = "read_at") private LocalDateTime readAt;
+    @Embedded private AlertLocationSnapshot locationSnapshot;
+
+    @PrePersist
+    void captureLocationSnapshot() {
+        if (locationSnapshot == null && alert != null) locationSnapshot = AlertLocationSnapshot.from(alert);
+    }
+
+    public AlertLocationSnapshot getLocationSnapshot() { return locationSnapshot; }
 }
