@@ -1,6 +1,7 @@
 package com.hsmibot.alert.entity;
 
 import com.hsmibot.mission.entity.MissionEvent;
+import com.hsmibot.mapping.entity.Zone;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -18,6 +19,7 @@ public class Alert extends AuditableEntity {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "alert_id") private Long alertId;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "mission_event_id") private MissionEvent missionEvent;
+    @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "zone_id") private Zone zone;
     @Column(name = "alert_type") private String alertType;
     @Column(name = "severity") private String severity;
     @Column(name = "title") private String title;
