@@ -79,4 +79,7 @@ public class MissionEvent {
 
     @Column(name = "occurred_at")
     private LocalDateTime occurredAt;
+
+    @Column(name = "idempotency_key", unique = true, length = 128)
+    private String idempotencyKey;
 }
