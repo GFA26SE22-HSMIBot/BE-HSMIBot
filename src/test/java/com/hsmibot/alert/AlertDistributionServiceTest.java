@@ -1,0 +1,37 @@
+package com.hsmibot.alert;
+
+import com.hsmibot.account.entity.Account;
+import com.hsmibot.alert.entity.Alert;
+import com.hsmibot.alert.repository.*;
+import com.hsmibot.alert.service.AlertDistributionService;
+import com.hsmibot.house.entity.*;
+import com.hsmibot.house.repository.HouseMemberRepository;
+import com.hsmibot.mission.entity.*;
+import com.hsmibot.mission.repository.MissionEventRepository;
+import com.hsmibot.robot.entity.Robot;
+import org.junit.jupiter.api.Test;
+import java.util.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class AlertDistributionServiceTest {
+    @Test void distributesOnlyActiveAccountMembersOfRobotHouse() {
+        var alerts=mock(AlertRepository.class); var recipients=mock(AlertRecipientRepository.class);
+        var members=mock(HouseMemberRepository.class); var events=mock(MissionEventRepository.class);
+        var service=new AlertDistributionService(alerts,recipients,members,events);
+        var house=new House(); house.setHouseId(10L);
+        var robot=new Robot(); robot.setRobotId(7L); robot.setHouse(house);
+        var mission=new Mission(); mission.setRobot(robot);
+        var event=new MissionEvent(); event.setMissionEventId(5L); event.setMission(mission); event.setEventType("SMOKE"); event.setOccurredAt(java.time.LocalDateTime.now());
+        var account=new Account(); account.setAccountId(1L);
+        var active=new HouseMember(); active.setHouse(house); active.setAccount(account); active.setStatus(MemberStatus.ACTIVE);
+        when(events.findById(5L)).thenReturn(Optional.of(event));
+        when(members.findByHouseHouseIdAndStatusAndAccountIsNotNull(10L,MemberStatus.ACTIVE)).thenReturn(List.of(active));
+        when(alerts.findByMissionEventMissionEventId(5L)).thenReturn(Optional.empty());
+        when(alerts.save(any(Alert.class))).thenAnswer(i -> i.getArgument(0));
+        var result=service.distribute(1L,5L);
+        assertEquals(10L,result.houseId()); assertEquals(1,result.recipientCount());
+        verify(recipients,times(1)).save(any());
+    }
+}

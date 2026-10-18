@@ -10,6 +10,7 @@ import org.springframework.data.repository.query.Param;
 import java.time.LocalDateTime;
 
 public interface AlertRepository extends JpaRepository<Alert, Long> {
+    java.util.Optional<Alert> findByMissionEventMissionEventId(Long missionEventId);
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +
             "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
