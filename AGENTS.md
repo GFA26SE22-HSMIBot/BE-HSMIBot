@@ -411,3 +411,31 @@ Giữ /api/houses convention, Account không có role; không thay FE/Auth trans
   Resource ID phải thuộc đúng Map; không suy ra Map từ House ID cho các thao tác này.
 - MapView.imageUrl trỏ `/api/maps/{mapId}/image`; vẫn cần Bearer, không public/static.
 - Snapshot Phase 4 ở trên là lịch sử; contract hiện tại xem mục này và README.
+
+
+### Phase 1 — Ổn định Backend, 2026-10-18
+
+Mục này cập nhật hiện trạng; các snapshot ở trên giữ lại theo lịch sử.
+
+- Security cho phép `/api/missions/**` với Bearer; service vẫn kiểm tra Account/House/membership ACTIVE.
+  OWNER/MEMBER có quyền Mission hiện có; chưa có executor hoặc điều khiển robot.
+- GET Mission dựng DTO trong transaction để tương thích open-in-view=false. Timestamp phát sinh dùng UTC.
+- Query Mission/Event dùng Specification, chỉ thêm filter có giá trị, tránh lỗi PostgreSQL với null timestamp.
+- Event idempotency key của Mission khác trả 409 MISSION_EVENT_KEY_CONFLICT, không trả dữ liệu event khác.
+  Gửi lại cùng Mission vẫn trả event cũ; giới hạn reason hủy là 500 ký tự.
+- Giữ nguyên JSON runtime: detail/create/action/event có data; ba list Mission/history/event trả Page trực tiếp.
+  Swagger có schema tương ứng, ẩn Principal/X-Account-Id và ghi rõ action hiện chỉ đổi trạng thái DB.
+- V9 Workflow giữ nguyên; V9 Alert/Media chuyển thành V15, V16 bổ sung alert.updated_at.
+  Không sửa nội dung V1–V14 còn lại. Clean build loại resource V9 cũ trong target/classes.
+- DB_* có ưu tiên trên SUPABASE_DB_*; FLYWAY_ENABLED mặc định false, ddl-auto vẫn validate.
+  Không bật Flyway tự động trên DB hiện tại chỉ vì test PostgreSQL qua.
+- Audit DB cấu hình chỉ đọc ngày 2026-10-18: history Flyway rỗng; 400 cột nghiệp vụ khớp định nghĩa
+  schema migration, thiếu riêng account.username legacy không được entity ánh xạ. Thiếu named CHECK
+  ck_account_status/ck_account_verification_state; chưa chứng nhận mọi constraint tương đương.
+  Cần backup/clone staging và reconciliation có kiểm thử trước baseline/rollout; không baseline V1/V16 tùy tiện.
+- scripts/audit-schema.sql đọc inventory/history/constraint/index trong transaction read-only.
+- Không thay .env, schema/history DB thật, FE/ROS hoặc phần cứng trong phase này.
+- Nghiệm thu: clean test với PostgreSQL 18.6 localhost riêng: 193 tests, 0 failures/errors/skipped;
+  gồm H2/unit và các suite PostgreSQL opt-in. Backend tạm tự migrate schema mới, validate thành công,
+  HTTP/JWT Mission lifecycle/history/event/list và Swagger JSON/YAML qua; đã tắt app sau kiểm tra.
+  Kết quả không chứng nhận rollout DB thật hoặc thực thi robot.

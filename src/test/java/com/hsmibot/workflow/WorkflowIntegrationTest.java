@@ -215,6 +215,9 @@ class WorkflowIntegrationTest {
         endpoint.setEndpointName("Start");
         endpoint.setFrameId("map");
         endpoint.setStatus("ACTIVE");
+        endpoint.setPositionX(BigDecimal.ONE);
+        endpoint.setPositionY(BigDecimal.ONE);
+        endpoint.setOrientation(BigDecimal.ZERO);
         endpoint.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         endpoints.saveAndFlush(endpoint);
 
@@ -225,6 +228,7 @@ class WorkflowIntegrationTest {
         zone.setFrameId("map");
         zone.setStatus("ACTIVE");
         zone.setWallFollowingEnabled(false);
+        zone.setBoundaryData("[{\"x\":0,\"y\":0},{\"x\":5,\"y\":0},{\"x\":5,\"y\":5},{\"x\":0,\"y\":5}]");
         zone.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         zones.saveAndFlush(zone);
     }

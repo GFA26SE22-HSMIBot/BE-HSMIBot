@@ -65,7 +65,11 @@ class OpenApiIntegrationTest {
                     if (media.has("example")) values.add(media.path("example"));
                     for (var example : media.path("examples").properties()) values.add(example.getValue().path("value"));
                     for (var value : values) {
-                        if (response.getKey().startsWith("2")) assertThat(value.has("data")).isTrue();
+                        if (response.getKey().startsWith("2")) {
+                            boolean rawMissionPage = java.util.Set.of("listMissions", "listMissionHistory", "listMissionEvents")
+                                .contains(operation.path("operationId").asText());
+                            assertThat(value.has(rawMissionPage ? "content" : "data")).isTrue();
+                        }
                         else {
                             assertThat(value.has("code")).isTrue();
                             assertThat(value.has("message")).isTrue();
@@ -90,6 +94,23 @@ class OpenApiIntegrationTest {
             .contains("ACTIVE", "INACTIVE", "PENDING_VERIFICATION").doesNotContain("SUSPENDED");
         assertThat(api.path("paths").path("/api/auth/google").path("post").path("responses").has("409")).isTrue();
         assertThat(schemas.path("ApiError").path("properties").has("fieldErrors")).isTrue();
+        mvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
+    }
+    @Test void missionContractUsesTypedResponsesAndHidesInternalIdentityParameters() throws Exception {
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
+        var api = json.readTree(result.getResponse().getContentAsString());
+        var mission = api.path("paths").path("/api/missions/{missionId}").path("get");
+        assertThat(mission.path("responses").path("200").path("content").path("application/json")
+            .path("schema").path("$ref").asText()).endsWith("/ViewResponse");
+        for (var entry : api.path("paths").properties()) {
+            if (!entry.getKey().contains("/missions") && !entry.getKey().endsWith("/mission-events")) continue;
+            for (var operation : entry.getValue().properties()) {
+                assertThat(operation.getValue().has("description")).isFalse();
+                for (var parameter : operation.getValue().path("parameters")) {
+                    assertThat(parameter.path("name").asText()).isNotIn("p", "principal", "header", "X-Account-Id");
+                }
+            }
+        }
         mvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
     }
 }

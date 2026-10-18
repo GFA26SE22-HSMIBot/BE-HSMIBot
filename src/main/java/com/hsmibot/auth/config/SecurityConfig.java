@@ -97,6 +97,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/alerts", "/api/alerts/**", "/api/notifications", "/api/media/**").authenticated()
                 .requestMatchers("/api/houses", "/api/houses/**").authenticated()
                 .requestMatchers("/api/maps/**").authenticated()
+                .requestMatchers("/api/missions/**").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/workflow-capabilities").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter))

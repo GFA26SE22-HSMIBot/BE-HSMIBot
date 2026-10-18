@@ -13,15 +13,17 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
+import java.time.Clock;
+import java.time.ZoneOffset;
 
 @Service
 public class MissionService {
     private final HouseAccess access; private final MissionRepository missions; private final RobotRepository robots;
     private final MissionEventRepository events; private final MissionStatusHistoryRepository history;
-    private final ZoneRepository zones; private final MissionStateMachine machine;
+    private final ZoneRepository zones; private final MissionStateMachine machine; private final Clock clock;
     public MissionService(HouseAccess access, MissionRepository missions, RobotRepository robots, MissionEventRepository events,
-                          MissionStatusHistoryRepository history, ZoneRepository zones, MissionStateMachine machine) {
-        this.access=access; this.missions=missions; this.robots=robots; this.events=events; this.history=history; this.zones=zones; this.machine=machine;
+                          MissionStatusHistoryRepository history, ZoneRepository zones, MissionStateMachine machine, Clock clock) {
+        this.access=access; this.missions=missions; this.robots=robots; this.events=events; this.history=history; this.zones=zones; this.machine=machine; this.clock=clock;
     }
     @Transactional
     public MissionDtos.View create(Long accountId, Long houseId, MissionDtos.Create req) {
@@ -39,6 +41,8 @@ public class MissionService {
     }
     @Transactional(readOnly=true)
     public Mission getAccessible(Long accountId, Long id) { var m=missions.findById(id).orElseThrow(()->notFound()); access.member(accountId,m.getRobot().getHouse().getHouseId()); return m; }
+    @Transactional(readOnly=true)
+    public MissionDtos.View get(Long accountId, Long id) { return view(getAccessible(accountId,id)); }
     @Transactional
     public MissionDtos.View transition(Long accountId, Long id, MissionStatus target, String reason) {
         var m=getAccessible(accountId,id); machine.require(m.getStatus(),target); var old=m.getStatus(); var t=now(); m.setStatus(target.name());
@@ -47,7 +51,11 @@ public class MissionService {
     }
     @Transactional
     public MissionDtos.EventView appendEvent(Long accountId, Long id, MissionDtos.Event req) {
-        var m=getAccessible(accountId,id); var existing=events.findByIdempotencyKey(req.idempotencyKey()); if(existing.isPresent()) return eventView(existing.get());
+        var m=getAccessible(accountId,id); var existing=events.findByIdempotencyKey(req.idempotencyKey()); if(existing.isPresent()) {
+            if(!existing.get().getMission().getMissionId().equals(id))
+                throw error(409,"MISSION_EVENT_KEY_CONFLICT","Khóa sự kiện đã được sử dụng cho Mission khác.");
+            return eventView(existing.get());
+        }
         if(req.zoneId()!=null){ var z=zones.findById(req.zoneId()).orElseThrow(()->notFound()); if(z.getMap()==null || z.getMap().getHouse()==null || !z.getMap().getHouse().getHouseId().equals(m.getRobot().getHouse().getHouseId())) throw notFound(); }
         var e=new MissionEvent(); e.setMission(m); e.setIdempotencyKey(req.idempotencyKey()); e.setEventType(req.eventType()); e.setSeverity(req.severity()); e.setSource(req.source()==null?"ROBOT":req.source());
         e.setTitle(req.title()); e.setDescription(req.description()); e.setDetectedPositionX(req.positionX()); e.setDetectedPositionY(req.positionY()); e.setOccurredAt(req.occurredAt()); e.setEventData(req.eventData());
@@ -62,6 +70,6 @@ public class MissionService {
     private MissionDtos.EventView eventView(MissionEvent e){return new MissionDtos.EventView(e.getMissionEventId(),e.getMission().getMissionId(),e.getMissionStep()==null?null:e.getMissionStep().getMissionStepId(),e.getEventType(),e.getSeverity(),e.getSource(),e.getTitle(),e.getDescription(),e.getDetectedPositionX(),e.getDetectedPositionY(),e.getDetectedZone()==null?null:e.getDetectedZone().getZoneId(),e.getOccurredAt(),e.getIdempotencyKey());}
     private void validateWindow(LocalDateTime from,LocalDateTime to){if(from!=null&&to!=null&&!from.isBefore(to))throw error(400,"INVALID_REQUEST","from phải trước to.");}
     private void validateStatus(String s){if(s!=null)try{MissionStatus.valueOf(s);}catch(Exception e){throw error(400,"INVALID_REQUEST","status không hợp lệ.");}}
-    private LocalDateTime now(){return LocalDateTime.now();} private ApiException notFound(){return error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission.");}
+    private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);} private ApiException notFound(){return error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission.");}
     private ApiException error(int s,String c,String m){return new ApiException(HttpStatus.valueOf(s),c,m);}
 }
