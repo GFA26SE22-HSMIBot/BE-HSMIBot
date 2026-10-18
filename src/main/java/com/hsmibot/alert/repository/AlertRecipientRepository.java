@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 
 public interface AlertRecipientRepository extends JpaRepository<AlertRecipient, Long> {
+    int countByAlertAlertId(Long alertId);
     Optional<AlertRecipient> findByAlertAlertIdAndHouseMemberAccountAccountId(Long alertId, Long accountId);
     @Query("select ar from AlertRecipient ar where ar.houseMember.account.accountId = :accountId " +
             "and (:status is null or ar.deliveryStatus = :status) " +
