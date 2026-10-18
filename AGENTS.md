@@ -399,3 +399,15 @@ Giữ /api/houses convention, Account không có role; không thay FE/Auth trans
   V9 fail-fast và partial unique ACTIVE; chưa chạy trên database thật nếu biến PG_AUTH_TEST_URL vắng.
 - Không có WorkflowContext, Mission API/executor, ROS connector, retry runtime hoặc Web/Mobile UI
   trong phase này. Phase 5C mới ánh xạ business key sang field snake_case của Robot Agent.
+
+### Mapping API theo Map ID — 2026-10-18
+
+- Giữ một Map/House; Zone, Endpoint và Group thuộc Map. Không đổi schema/Flyway.
+- Chỉ discovery `GET /api/houses/{houseId}/map` và import
+  `POST /api/houses/{houseId}/map/import` dùng House ID.
+- Metadata GET/PUT, image, export, zones, endpoints và endpoint-groups dùng
+  `/api/maps/{mapId}`. Đường dẫn tài nguyên theo House cũ và PUT Map theo House đã bỏ.
+- Service tìm Map bằng mapId, khóa House của Map rồi kiểm tra membership ACTIVE/OWNER.
+  Resource ID phải thuộc đúng Map; không suy ra Map từ House ID cho các thao tác này.
+- MapView.imageUrl trỏ `/api/maps/{mapId}/image`; vẫn cần Bearer, không public/static.
+- Snapshot Phase 4 ở trên là lịch sử; contract hiện tại xem mục này và README.

@@ -455,12 +455,18 @@ membership behavior is unchanged. No device provisioning, Agent auto-upload/relo
 deployments/ACK, WebSocket, SLAM or navigation is implemented in this phase.
 
 All routes use Bearer JWT and DB membership. OWNER writes/exports; ACTIVE MEMBER reads.
-Base: `/api/houses/{houseId}/map`.
+House discovery/import: `GET /api/houses/{houseId}/map` and
+`POST /api/houses/{houseId}/map/import`. Discovery returns `mapId`.
+All operations on an existing Map use `/api/maps/{mapId}`. Authorization resolves
+Map -> House -> ACTIVE HouseMember; OWNER writes/exports, MEMBER reads.
+The old house-scoped resource paths and `PUT /api/houses/{houseId}/map` have been removed.
+One Map per House and Zone -> Map database relationships are unchanged; no migration is needed.
 
-| Method | Suffix | Purpose |
+| Method | Path (relative resource paths start at `/api/maps/{mapId}`) | Purpose |
 | --- | --- | --- |
-| POST | /import | OWNER imports the complete robot bundle in one multipart request |
-| GET / PUT | (base) | Read metadata / rename only |
+| POST | `/api/houses/{houseId}/map/import` | OWNER imports the complete robot bundle |
+| GET | `/api/houses/{houseId}/map` | Discover the House's Map and its mapId |
+| GET / PUT | (base) | Read metadata / OWNER renames only |
 | GET | /image | Private PNG, Bearer required, Cache-Control no-store |
 | GET | /export | OWNER ZIP of current endpoints.yaml and zones.yaml |
 | GET / POST | /zones | List/create Zone |
@@ -472,7 +478,7 @@ Base: `/api/houses/{houseId}/map`.
 | PUT | /endpoint-groups/{groupId}/members | Replace ordered Endpoint IDs atomically |
 
 Swagger tag: Mapping. Login, Authorize with access token, create/use a House where you are OWNER,
-then POST /import using fields mapName, pgmFile, mapYamlFile, endpointsYamlFile, zonesYamlFile.
+then POST `/api/houses/{houseId}/map/import` using fields mapName, pgmFile, mapYamlFile, endpointsYamlFile, zonesYamlFile.
 Import is manual OWNER upload of robot-generated files, not autonomous HTTP from Robot Agent.
 File parts are required; empty configuration uses `endpoints: {}` / `zones: {}`, not empty files.
 PGM P2/P5 supports 8/16-bit samples, max 25 MiB (26,214,400 bytes), max 25 million pixels.
