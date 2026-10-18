@@ -29,6 +29,14 @@ public class AccountEligibilityFilter extends OncePerRequestFilter {
                 var account = accounts.findById(Long.valueOf(jwt.getSubject())).orElseThrow(() ->
                     new ApiException(org.springframework.http.HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Vui lòng đăng nhập lại."));
                 AuthService.requireEligible(account);
+                String path = request.getRequestURI().substring(request.getContextPath().length());
+                boolean adminPath = path.equals("/api/admin") || path.startsWith("/api/admin/");
+                boolean personal = path.equals("/api/accounts/me") || path.startsWith("/api/accounts/me/")
+                    || path.equals("/api/auth/logout-all") || path.equals("/api/auth/reauthenticate");
+                if(adminPath && account.getSystemRole()!=com.hsmibot.account.entity.SystemRole.ADMIN)
+                    throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN,"SYSTEM_ADMIN_REQUIRED","Chỉ quản trị hệ thống được truy cập.");
+                if(!adminPath && !personal && account.getSystemRole()==com.hsmibot.account.entity.SystemRole.ADMIN)
+                    throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN,"ADMIN_HOUSE_ACCESS_DENIED","ADMIN không được truy cập dữ liệu House.");
             } catch (ApiException failure) {
                 response.setStatus(failure.status().value()); response.setContentType("application/json;charset=UTF-8");
                 response.getWriter().write(json.writeValueAsString(new ApiError(failure.code(), failure.getMessage()))); return;

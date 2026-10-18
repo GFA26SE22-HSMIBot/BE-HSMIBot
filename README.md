@@ -595,3 +595,7 @@ Implementation references:
 [Google ID-token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token),
 [Spring Boot Mail](https://docs.spring.io/spring-boot/4.0/reference/io/email.html),
 [Google App Passwords](https://support.google.com/accounts/answer/185833).
+
+## Phân quyền ADMIN / OWNER / MEMBER
+
+Thiết kế, API, bootstrap ADMIN, migration và kiểm thử: [Phân quyền backend](docs/backend-authorization.md).

@@ -16,13 +16,15 @@ import java.time.LocalDateTime;
 @Service
 public class AlertDistributionService {
     private final AlertRepository alerts;
+    private final com.hsmibot.house.service.HouseAccess access;
+    private final com.hsmibot.house.service.HousePolicyService policies;
     private final AlertRecipientRepository recipients;
     private final HouseMemberRepository members;
     private final MissionEventRepository events;
 
     public AlertDistributionService(AlertRepository alerts, AlertRecipientRepository recipients,
-                                    HouseMemberRepository members, MissionEventRepository events) {
-        this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events;
+                                    HouseMemberRepository members, MissionEventRepository events, com.hsmibot.house.service.HouseAccess access, com.hsmibot.house.service.HousePolicyService policies) {
+        this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events;this.access=access;this.policies=policies;
     }
 
     @Transactional
@@ -31,6 +33,7 @@ public class AlertDistributionService {
         if (event.getMission() == null || event.getMission().getRobot() == null || event.getMission().getRobot().getHouse() == null)
             throw error(409, "ALERT_HOUSE_UNRESOLVED", "Mission Event chưa xác định được House của Robot.");
         var house = event.getMission().getRobot().getHouse();
+        access.lock(house.getHouseId());access.owner(accountId,house.getHouseId());
         boolean accessible = members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)
                 .stream().anyMatch(m -> m.getAccount() != null && m.getAccount().getAccountId().equals(accountId));
         if (!accessible) throw error(403, "HOUSE_ACCESS_DENIED", "Bạn không có quyền trong House của Robot.");
@@ -48,6 +51,8 @@ public class AlertDistributionService {
 
         int order = 0;
         for (var member : members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)) {
+            if(member.getAccount().getStatus()!=com.hsmibot.account.entity.AccountStatus.ACTIVE||member.getAccount().getEmailVerifiedAt()==null)continue;
+            if(member.getRole()==com.hsmibot.house.entity.MemberRole.MEMBER && !policies.get(member.getAccount().getAccountId(),house.getHouseId()).memberHistoryEnabled()) continue;
             var recipient = new AlertRecipient(); recipient.setAlert(alert); recipient.setHouseMember(member);
             recipient.setDeliveryChannel("IN_APP"); recipient.setDeliveryOrder(order++); recipient.setDeliveryStatus("PENDING");
             recipient.setLocationSnapshot(AlertLocationSnapshot.from(alert));

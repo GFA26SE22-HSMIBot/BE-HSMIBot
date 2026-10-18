@@ -20,7 +20,7 @@ Use controller annotations rather than centralized path switches that overwrite 
 - Web refresh is HttpOnly cookie based; mobile refresh uses JSON from native clients without
   Origin/Cookie. Swagger runs in web mode and uses {} for refresh/logout.
   Describe cookies, token rotation/reuse, expiry and logout/password-change effects.
-- Account never stores role. House permissions resolve accountId + houseId -> HouseMember.
+- Account stores only system_role USER/ADMIN. House permissions resolve accountId + houseId -> HouseMember; ADMIN cannot own/join any House or bypass House authorization.
   Document OWNER/MEMBER permissions for House endpoints and enforce them at runtime.
 - Expand documentation scanning for new modules; do not document endpoints that are not implemented.
 - Keep springdoc pinned to a version compatible with the project's Spring Boot major version.
@@ -66,7 +66,7 @@ giao diện, bảng/entity hoặc tên node ROS để khẳng định nghiệp v
   đã xác minh -> `ACTIVE`; chưa xác minh -> `PENDING_VERIFICATION`.
 - Helper vòng đời không phải API quản trị. Chưa có endpoint vô hiệu hóa/kích hoạt lại;
   việc sử dụng helper sau này phải nằm trong luồng có kiểm tra quyền.
-- `Account` và JWT không chứa role nhà. `House.owner_account_id` xác định chủ sở hữu;
+- `Account.system_role` chỉ chứa USER/ADMIN; JWT không chứa role nhà. `House.owner_account_id` xác định chủ sở hữu;
   quyền theo nhà phải tìm `HouseMember` bằng `accountId + houseId` rồi kiểm tra role.
 - Authorization theo House đã có: JWT -> Account đủ điều kiện -> membership ACTIVE -> OWNER/MEMBER.
   HouseMember còn đại diện người không có Account; account_id nullable, không cấp quyền đăng nhập.
@@ -439,3 +439,17 @@ Mục này cập nhật hiện trạng; các snapshot ở trên giữ lại theo
   gồm H2/unit và các suite PostgreSQL opt-in. Backend tạm tự migrate schema mới, validate thành công,
   HTTP/JWT Mission lifecycle/history/event/list và Swagger JSON/YAML qua; đã tắt app sau kiểm tra.
   Kết quả không chứng nhận rollout DB thật hoặc thực thi robot.
+
+
+## Phân quyền hai cấp — 2026-10-18
+
+- Thiết kế/triển khai: `docs/backend-authorization.md`, dựa trên ERD Conceptual/Logical người dùng cung cấp.
+- Account cũ/đăng ký mới là USER; OWNER/MEMBER chỉ thuộc HouseMember. ADMIN độc lập, không có membership.
+- Giữ House.owner_account_id đồng bộ với đúng một OWNER ACTIVE; chuyển quyền có xác thực lại và xác nhận người nhận.
+- ADMIN chỉ API hệ thống; không đọc FaceProfile/media/camera hoặc điều khiển robot. Khôi phục OWNER cần ADMIN khác phê duyệt.
+- MEMBER dùng chính sách House mặc định tắt cho history/media/live; Mission qua Binding được phép, chỉ điều khiển Mission tự tạo.
+- Workflow thư viện dùng bảng Definition/Version/Binding bổ sung; Binding materialize Workflow/Task/Step theo logical cũ.
+- Mission giữ workflow_id, thêm binding_id và execution_snapshot; dữ liệu cũ không tự đưa lên thư viện chung.
+- V17/V18 chỉ bổ sung schema, không tự chạy trên DB đang sử dụng. Chạy preflight và backup trước rollout.
+- Bootstrap/cấp/thu hồi ADMIN chỉ bằng AdminTool nội bộ; không hardcode secret hoặc mở API đăng ký ADMIN.
+- Luồng mới và cũ vẫn chưa kết nối robot thật; không mô tả cancel DB là xác nhận robot đã dừng.

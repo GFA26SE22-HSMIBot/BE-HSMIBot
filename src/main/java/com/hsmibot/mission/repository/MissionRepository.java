@@ -8,6 +8,11 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 
 public interface MissionRepository extends JpaRepository<Mission, Long>, JpaSpecificationExecutor<Mission> {
+    @Query("select m.robot.house.houseId from Mission m where m.missionId=:id")
+    Optional<Long> houseId(@Param("id") Long id);
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from Mission m where m.missionId=:id")
+    Optional<Mission> lock(@Param("id") Long id);
     @Query("select m from Mission m where m.missionId=:id and m.robot.house.houseId=:houseId")
     Optional<Mission> findInHouse(@Param("id") Long id, @Param("houseId") Long houseId);
     default Page<Mission> search(Long houseId, String status, Long robotId,

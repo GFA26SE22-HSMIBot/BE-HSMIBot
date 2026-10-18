@@ -7,6 +7,10 @@ import org.springframework.data.repository.query.Param;
 import java.util.Optional;
 
 public interface AccountRepository extends JpaRepository<Account, Long> {
+    long countBySystemRoleAndStatus(com.hsmibot.account.entity.SystemRole role,com.hsmibot.account.entity.AccountStatus status);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Account a where a.systemRole=com.hsmibot.account.entity.SystemRole.ADMIN order by a.accountId")
+    java.util.List<Account> lockAdmins();
     Optional<Account> findByEmail(String email);
     boolean existsByEmail(String email);
 

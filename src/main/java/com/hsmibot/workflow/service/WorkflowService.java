@@ -39,12 +39,12 @@ public class WorkflowService {
  @Transactional(readOnly=true) public PageView<WorkflowView> list(Long accountId,Long houseId,WorkflowStatus status,int page,int size){
    var member=access.member(accountId,houseId);var pageable=HouseAccess.page(page,size);
    if(member.getRole()!=MemberRole.OWNER){ if(status!=null&&status!=WorkflowStatus.ACTIVE) throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");status=WorkflowStatus.ACTIVE; }
-   Page<Workflow> result=status==null?workflows.findByHouseHouseId(houseId,pageable):workflows.findByHouseHouseIdAndStatus(houseId,status,pageable);
+   Page<Workflow> result=member.getRole()==MemberRole.MEMBER?workflows.memberVisible(houseId,pageable):status==null?workflows.findByHouseHouseId(houseId,pageable):workflows.findByHouseHouseIdAndStatus(houseId,status,pageable);
    var items=result.getContent().stream().map(w->view(w,false)).toList();return new PageView<>(items,page,size,result.getTotalElements(),result.getTotalPages());
  }
  @Transactional(readOnly=true) public WorkflowView get(Long accountId,Long houseId,Long workflowId){
    var member=access.member(accountId,houseId);var w=find(houseId,workflowId);
-   if(member.getRole()!=MemberRole.OWNER&&w.getStatus()!=WorkflowStatus.ACTIVE)throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");
+   if(member.getRole()!=MemberRole.OWNER&&(w.getStatus()!=WorkflowStatus.ACTIVE||!workflows.memberCanRead(houseId,workflowId)))throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");
    return view(w,true);
  }
  @Transactional public WorkflowView update(Long accountId,Long houseId,Long workflowId,WorkflowWrite body){

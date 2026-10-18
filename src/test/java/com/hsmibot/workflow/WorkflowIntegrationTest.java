@@ -110,7 +110,7 @@ class WorkflowIntegrationTest {
         var activeV2 = service.activate(ownerId, houseId, draftV2.workflowId());
         assertThat(activeV2.status()).isEqualTo(WorkflowStatus.ACTIVE);
         assertThat(service.get(ownerId, houseId, activeV1.workflowId()).status()).isEqualTo(WorkflowStatus.INACTIVE);
-        assertThat(service.list(memberId, houseId, null, 0, 20).items())
+        assertThat(service.list(ownerId, houseId, WorkflowStatus.ACTIVE, 0, 20).items())
             .extracting(v -> v.workflowId()).containsExactly(activeV2.workflowId());
         fails(() -> service.update(ownerId, houseId, activeV2.workflowId(), workflow("Không sửa được")), "WORKFLOW_NOT_EDITABLE");
     }

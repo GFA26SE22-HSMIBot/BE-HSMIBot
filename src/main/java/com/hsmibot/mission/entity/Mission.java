@@ -44,6 +44,10 @@ public class Mission {
     @JoinColumn(name = "workflow_id")
     private Workflow workflow;
 
+    @Column(name="binding_id") private Long bindingId;
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name="execution_snapshot",columnDefinition="jsonb") private java.util.Map<String,Object> executionSnapshot;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "schedule_id")
     private Schedule schedule;

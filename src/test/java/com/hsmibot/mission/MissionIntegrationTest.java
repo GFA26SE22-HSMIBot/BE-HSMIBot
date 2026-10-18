@@ -71,7 +71,7 @@ class MissionIntegrationTest {
         mvc.perform(get("/api/missions/{id}",id).header("Authorization","Bearer "+jwt.issue(owner)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.houseId").value(houseId));
         for (String action : new String[]{"start","pause","resume","cancel"}) {
-            mvc.perform(post("/api/missions/{id}/"+action,id).header("Authorization","Bearer "+jwt.issue(member)))
+            mvc.perform(post("/api/missions/{id}/"+action,id).header("Authorization","Bearer "+jwt.issue(owner)))
                 .andExpect(status().isOk());
         }
         mvc.perform(get("/api/missions/{id}/history",id).header("Authorization","Bearer "+jwt.issue(owner)))
@@ -105,8 +105,11 @@ class MissionIntegrationTest {
         mvc.perform(get("/api/houses/{id}/mission-events",houseId).header("Authorization","Bearer "+jwt.issue(outsider)))
             .andExpect(status().isForbidden());
     }
-    @Test void memberCanCreateButRobotMustBelongToHouseAndRemovedMembershipLosesAccess() throws Exception {
-        Long id = create(member);
+    @Test void memberNeedsBindingAndRobotMustBelongToHouseAndRemovedMembershipLosesAccess() throws Exception {
+        mvc.perform(post("/api/houses/{id}/missions",houseId).header("Authorization","Bearer "+jwt.issue(member))
+            .contentType(MediaType.APPLICATION_JSON).content("{\"robotId\":"+robotId+",\"name\":\"Manual\",\"type\":\"PATROL\"}"))
+            .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("BINDING_REQUIRED"));
+        Long id = create(owner);
         mvc.perform(post("/api/houses/{id}/missions",otherHouseId).header("Authorization","Bearer "+jwt.issue(outsider))
             .contentType(MediaType.APPLICATION_JSON).content("{\"robotId\":"+robotId+",\"name\":\"Wrong house\",\"type\":\"PATROL\"}"))
             .andExpect(status().isNotFound());
@@ -130,7 +133,7 @@ class MissionIntegrationTest {
     @Test void eventReplayIsIdempotentAndCannotLeakEventsFromOtherMissions() throws Exception {
         Long id = create(owner); String key = UUID.randomUUID().toString(); Long eventId = null;
         for (int i=0;i<2;i++) {
-            var response = mvc.perform(post("/api/missions/{id}/events",id).header("Authorization","Bearer "+jwt.issue(member))
+            var response = mvc.perform(post("/api/missions/{id}/events",id).header("Authorization","Bearer "+jwt.issue(owner))
                 .contentType(MediaType.APPLICATION_JSON).content(event(key))).andExpect(status().isCreated()).andReturn();
             long received = json.readTree(response.getResponse().getContentAsString()).path("data").path("id").asLong();
             if (eventId != null) assertThat(received).isEqualTo(eventId); eventId = received;
