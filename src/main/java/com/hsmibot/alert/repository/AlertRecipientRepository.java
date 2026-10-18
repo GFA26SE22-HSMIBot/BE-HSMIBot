@@ -14,10 +14,11 @@ import java.util.Optional;
 public interface AlertRecipientRepository extends JpaRepository<AlertRecipient, Long> {
     Optional<AlertRecipient> findByAlertAlertIdAndHouseMemberAccountAccountId(Long alertId, Long accountId);
     @Query("select ar from AlertRecipient ar where ar.houseMember.account.accountId = :accountId " +
+            "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
             "and (:status is null or ar.deliveryStatus = :status) " +
             "and (:from is null or coalesce(ar.sentAt, ar.alert.createdAt) >= :from) " +
             "and (:to is null or coalesce(ar.sentAt, ar.alert.createdAt) < :to)")
-    Page<AlertRecipient> findHistory(@Param("accountId") Long accountId, @Param("status") String status,
+    Page<AlertRecipient> findHistory(@Param("accountId") Long accountId, @Param("houseId") Long houseId, @Param("status") String status,
                                      @Param("from") LocalDateTime from, @Param("to") LocalDateTime to,
                                      Pageable pageable);
     @Modifying

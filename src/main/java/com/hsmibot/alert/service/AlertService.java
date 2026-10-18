@@ -15,10 +15,10 @@ public class AlertService {
     public AlertService(AlertRepository alerts, AlertRecipientRepository recipients) { this.alerts = alerts; this.recipients = recipients; }
 
     @Transactional(readOnly = true)
-    public Page<AlertResponse> list(Long accountId, String type, String severity, String status, LocalDateTime from, LocalDateTime to, Boolean unread, Pageable page) {
+    public Page<AlertResponse> list(Long accountId, Long houseId, String type, String severity, String status, LocalDateTime from, LocalDateTime to, Boolean unread, Pageable page) {
         if (from != null && to != null && !from.isBefore(to)) throw new IllegalArgumentException("from must be before to");
         if (type != null && type.isBlank() || severity != null && severity.isBlank() || status != null && status.isBlank()) throw new IllegalArgumentException("Filter values must not be blank");
-        return alerts.findForAccount(accountId, type, severity, status, from, to, unread, page)
+        return alerts.findForAccount(accountId, houseId, type, severity, status, from, to, unread, page)
                 .map(a -> AlertResponse.from(a, recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(a.getAlertId(), accountId).orElse(null)));
     }
     @Transactional(readOnly = true)
@@ -34,9 +34,9 @@ public class AlertService {
         return AlertResponse.from(r.getAlert(), r);
     }
     @Transactional(readOnly = true)
-    public Page<NotificationResponse> history(Long accountId, String status, LocalDateTime from, LocalDateTime to, Pageable page) {
+    public Page<NotificationResponse> history(Long accountId, Long houseId, String status, LocalDateTime from, LocalDateTime to, Pageable page) {
         if (from != null && to != null && !from.isBefore(to)) throw new IllegalArgumentException("from must be before to");
-        return recipients.findHistory(accountId, status, from, to, page).map(NotificationResponse::from);
+        return recipients.findHistory(accountId, houseId, status, from, to, page).map(NotificationResponse::from);
     }
     public static class ResourceNotFoundException extends RuntimeException { public ResourceNotFoundException(String m) { super(m); } }
 }
