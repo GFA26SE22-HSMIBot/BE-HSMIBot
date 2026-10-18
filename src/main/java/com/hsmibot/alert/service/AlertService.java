@@ -18,8 +18,22 @@ public class AlertService {
     public Page<AlertResponse> list(Long accountId, Long houseId, String type, String severity, String status, LocalDateTime from, LocalDateTime to, Boolean unread, Pageable page) {
         if (from != null && to != null && !from.isBefore(to)) throw new IllegalArgumentException("from must be before to");
         if (type != null && type.isBlank() || severity != null && severity.isBlank() || status != null && status.isBlank()) throw new IllegalArgumentException("Filter values must not be blank");
-        return alerts.findForAccount(accountId, houseId, type, severity, status, from, to, unread, page)
-                .map(a -> AlertResponse.from(a, recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(a.getAlertId(), accountId).orElse(null)));
+        Page<com.hsmibot.alert.entity.Alert> alertPage;
+        if (unread == null) {
+            alertPage = alerts.findForAccount(accountId, houseId, type, severity, status, from, to, page);
+        } else if (unread) {
+            alertPage = alerts.findUnreadForAccount(accountId, houseId, type, severity, status, from, to, page);
+        } else {
+            alertPage = alerts.findReadForAccount(accountId, houseId, type, severity, status, from, to, page);
+        }
+        var alertList = alertPage.getContent();
+        if (alertList.isEmpty()) {
+            return alertPage.map(a -> null);
+        }
+        var alertIds = alertList.stream().map(com.hsmibot.alert.entity.Alert::getAlertId).toList();
+        var recipientMap = recipients.findByAlertAlertIdInAndHouseMemberAccountAccountId(alertIds, accountId)
+                .stream().collect(java.util.stream.Collectors.toMap(r -> r.getAlert().getAlertId(), r -> r, (r1, r2) -> r1));
+        return alertPage.map(a -> AlertResponse.from(a, recipientMap.get(a.getAlertId())));
     }
     @Transactional(readOnly = true)
     public AlertResponse get(Long accountId, Long alertId) {
