@@ -33,7 +33,7 @@ class OpenApiIntegrationTest {
         mvc.perform(get("/api/accounts/me")).andExpect(status().isUnauthorized());
     }
 
-    @Test void eachOperationHasTypedSchemasExamplesAndExplicitSecurity() throws Exception {
+    @Test void eachOperationHasConciseSummaryTypedSchemasExamplesAndExplicitSecurity() throws Exception {
         var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
         var api = json.readTree(result.getResponse().getContentAsString());
         assertThat(api.path("info").path("title").asText()).isEqualTo("HSMIBot Backend API");
@@ -42,7 +42,6 @@ class OpenApiIntegrationTest {
                 var operation = method.getValue();
                 assertThat(operation.path("operationId").asText()).isNotBlank();
                 assertThat(operation.path("summary").asText()).isNotBlank();
-                assertThat(operation.path("description").asText()).isNotBlank();
                 assertThat(operation.path("tags").isEmpty()).isFalse();
                 boolean publicEndpoint = java.util.Set.of("/api/auth/register", "/api/auth/login",
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").contains(entry.getKey());

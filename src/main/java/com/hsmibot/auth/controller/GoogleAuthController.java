@@ -33,8 +33,7 @@ public class GoogleAuthController {
         this.verifier = verifier; this.google = google; this.auth = auth; this.limits = limits;
     }
 
-    @Operation(operationId = "loginWithGoogle", summary = "Đăng nhập bằng Google",
-        description = "Public. Client Google SDK gửi ID token JSON, không dùng redirect backend. Backend kiểm chứng RS256, issuer, allowed audience, expiry và email_verified=true từ token Google, không tin cờ do client gửi. Account mới ACTIVE, lưu emailVerifiedAt, không có mật khẩu, cấp phiên ngay và không gửi OTP HSMIBot. Account đã liên kết phải ACTIVE đã xác minh; không tự kích hoạt Account cũ. Email trùng Account chưa liên kết trả 409, không cấp token. JWT HSMIBot 15 phút/refresh 7 ngày: Web cookie HttpOnly, Mobile JSON. Tối đa 60 request/IP/giờ.")
+    @Operation(operationId = "loginWithGoogle", summary = "Đăng nhập bằng Google")
     @SecurityRequirements
     @Parameters(@Parameter(name = "X-Client-Type", in = ParameterIn.HEADER,
         description = "web mặc định: Origin thuộc allowlist; mobile: native/Postman không gửi Origin/Cookie. Không cấp quyền.",
@@ -59,8 +58,7 @@ public class GoogleAuthController {
         return ResponseEntity.ok(auth.deliver(tokens, http, response));
     }
 
-    @Operation(operationId = "linkGoogleIdentity", summary = "Liên kết Google với tài khoản hiện tại", tags = "Accounts",
-        description = "JWT HSMIBot xác định Account ACTIVE đã xác minh. Yêu cầu nhập lại mật khẩu và Google ID token mới; email phải trùng. Mỗi Account chỉ một Google identity; sub không thuộc Account khác. Liên kết cùng identity có tính idempotent. Không thay profile, không tạo phiên/House/role. Tối đa 5 lần/Account/15 phút và 30/IP/giờ. Account không có mật khẩu chưa hỗ trợ thao tác này.")
+    @Operation(operationId = "linkGoogleIdentity", summary = "Liên kết Google với tài khoản hiện tại", tags = "Accounts")
     @SecurityRequirement(name = "bearerAuth")
     @Parameters(@Parameter(name = "X-Client-Type", in = ParameterIn.HEADER,
         description = "web mặc định: Origin thuộc allowlist; mobile: native/Postman không gửi Origin/Cookie. Không cấp quyền.",

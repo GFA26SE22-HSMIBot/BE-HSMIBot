@@ -300,6 +300,39 @@ PostgresIdentityIntegrationTest repeats the identity suite in its own isolated s
 Migration tests verify legacy verification, refresh revocation, V4 lifecycle conversion and
 transactional rejection of inconsistent data without deleting accounts.
 
+## Phase 5A — Workflow Definition
+
+Phase 5A implements backend definition management only. It does not create or execute Missions,
+hold a runtime WorkflowContext, publish ROS commands, or apply timeout/retry behavior.
+
+- Workflow is owned by a House. OWNER can create/edit DRAFT definitions, reorder Task/Step,
+  validate, activate/deactivate/archive, and create immutable versions. MEMBER can read ACTIVE only.
+- Each version has a shared `workflowKey`, increasing `versionNo`, and optional previous version.
+  Activating a DRAFT atomically changes the old ACTIVE version in that lineage to INACTIVE.
+- NAVIGATE supports `MOVE_TO_POINT`, `PATROL_ZONE`, and `DOCK`. API contracts use business keys
+  (`endpointKey`, `zoneKey`, `dockEndpointKey`) and validate them against the House's READY Map.
+- `timeoutSeconds`, `retryCount`, and `retryDelaySeconds` are dedicated Step fields.
+  `variableContract`, `staticConfig`, `inputContract`, and `outputMapping` are definition JSON only.
+
+Main routes:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET / POST | `/api/houses/{houseId}/workflows` | List visible versions / create DRAFT v1 |
+| GET / PUT / DELETE | `/api/houses/{houseId}/workflows/{workflowId}` | Read tree / edit or delete eligible DRAFT |
+| POST | `/api/houses/{houseId}/workflows/{workflowId}/versions` | Deep-copy ACTIVE/INACTIVE into a new DRAFT |
+| POST | `/api/houses/{houseId}/workflows/{workflowId}/validate` | Validate definition without changing state |
+| POST | `/api/houses/{houseId}/workflows/{workflowId}/{activate,deactivate,archive}` | Lifecycle transition |
+| POST / PUT / DELETE | `/api/houses/{houseId}/workflows/{workflowId}/tasks[...]` | Task CRUD |
+| POST / PUT / DELETE | `/api/houses/{houseId}/workflows/{workflowId}/tasks/{taskId}/steps[...]` | Step CRUD |
+| PUT | `.../tasks/order` and `.../tasks/{taskId}/steps/order` | Atomic ordering with the complete ID set |
+| GET | `/api/workflow-capabilities` | Supported contract metadata |
+
+Migration V9 deliberately aborts if legacy Workflow rows exist because V1-V8 contain no reliable
+Workflow-to-House mapping. Resolve that data explicitly before migration; V9 never assigns the first
+House or silently deletes legacy definitions. It retains the old `version`, `param_in`, and `param_out`
+columns for a later verified cleanup.
+
 ## House, HouseMember and private FaceProfile APIs
 
 Implemented backend-only phase: no frontend integration, AI recognition, robot commands,

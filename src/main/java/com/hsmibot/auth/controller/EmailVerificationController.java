@@ -27,8 +27,7 @@ public class EmailVerificationController {
     private final EmailVerificationService verification;
     public EmailVerificationController(EmailVerificationService verification) { this.verification = verification; }
 
-    @Operation(operationId = "requestEmailOtp", summary = "Gửi hoặc gửi lại OTP",
-        description = "Public. Chỉ PENDING_VERIFICATION được gửi OTP; ACTIVE/INACTIVE nhận response chung nhưng không gửi mail. OTP 6 số mặc định sống 10 phút, cooldown 60 giây (cấu hình môi trường); 5 request/email/giờ và 30/IP/giờ. Response chung không tiết lộ email tồn tại. Trong cooldown trả 202 nhưng không gửi. Gửi lại thay mã cũ. SMTP chạy sau khi lưu OTP; lỗi gửi không xóa Account. X-Client-Type web/mobile như login.")
+    @Operation(operationId = "requestEmailOtp", summary = "Gửi hoặc gửi lại OTP")
     @SecurityRequirements
     @Parameters(@Parameter(name = "X-Client-Type", in = ParameterIn.HEADER,
         description = "web mặc định: Origin thuộc allowlist; mobile: native/Postman không gửi Origin/Cookie. Không cấp quyền.",
@@ -49,8 +48,7 @@ public class EmailVerificationController {
             "Nếu tài khoản đủ điều kiện, mã xác minh sẽ được gửi đến email.")));
     }
 
-    @Operation(operationId = "verifyAccountEmail", summary = "Xác minh email bằng OTP",
-        description = "Public. Chỉ PENDING_VERIFICATION được xác minh. OTP là chuỗi 6 số, chỉ dùng một lần. Tối đa 5 lần sai/mã, 10 request/email/giờ và 50/IP/giờ; gửi lại không reset giới hạn theo giờ. Thành công chuyển ACTIVE và lưu emailVerifiedAt, không cấp JWT/cookie: quay về login. Account cũ chưa xác minh cũng cần OTP; Account Google mới được xác minh trực tiếp từ Google ID token.")
+    @Operation(operationId = "verifyAccountEmail", summary = "Xác minh email bằng OTP")
     @SecurityRequirements
     @Parameters(@Parameter(name = "X-Client-Type", in = ParameterIn.HEADER,
         description = "web mặc định: Origin thuộc allowlist; mobile: native/Postman không gửi Origin/Cookie. Không cấp quyền.",

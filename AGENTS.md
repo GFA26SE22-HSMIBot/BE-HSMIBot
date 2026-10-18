@@ -5,8 +5,8 @@ Use controller annotations rather than centralized path switches that overwrite 
 
 - Every controller has a module @Tag. Use Authentication, Accounts, House Management,
   Mapping, Workflow & Mission, and Alert, Media & History as applicable.
-- Every operation has a stable unique operationId, concise Vietnamese summary and description
-  covering purpose, authentication, required permissions, input rules and side effects.
+- Every operation has a stable unique operationId and concise Vietnamese summary. Omit
+  `@Operation.description`; keep detailed rules in parameter/schema/response documentation.
 - Document public endpoints explicitly without Bearer security; protected endpoints use bearerAuth.
   Hide injected AuthenticationPrincipal and servlet objects from caller parameters.
 - Describe headers, path/query parameters, required/optional behavior, defaults and accepted values.
@@ -36,7 +36,7 @@ Use controller annotations rather than centralized path switches that overwrite 
 
 ## Luồng và tiến độ dự án hiện tại
 
-Cập nhật: **2026-10-14** (Asia/Ho_Chi_Minh). Đây là snapshot từ mã nguồn và các lần kiểm tra
+Cập nhật: **2026-10-15** (Asia/Ho_Chi_Minh). Đây là snapshot từ mã nguồn và các lần kiểm tra
 đã thực hiện, không phải cam kết mọi dịch vụ/phần cứng đang hoạt động. Khi thay đổi nghiệp vụ,
 cập nhật snapshot này cùng implementation, Swagger và test. Không ghi credentials, OTP,
 token hoặc thông tin cá nhân thật vào tài liệu.
@@ -45,7 +45,7 @@ token hoặc thông tin cá nhân thật vào tài liệu.
 
 | Thành phần | Hiện trạng | Chưa hoàn thành |
 | --- | --- | --- |
-| Backend `BE-HSMIBot` | Account/Auth, House/HouseMember, lời mời SMTP, cấu hình nhà, FaceProfile/ảnh riêng tư, Swagger và test | Robot/Mission, đồng bộ AI/ROS và FE |
+| Backend `BE-HSMIBot` | Account/Auth, House/HouseMember, lời mời SMTP, cấu hình nhà, FaceProfile/ảnh riêng tư, Mapping, Workflow Definition Phase 5A, Swagger và test | Robot/Mission runtime, đồng bộ AI/ROS và FE |
 | Frontend `../FE-HSMIBot/web` | React/TypeScript, giao diện và mô phỏng bằng state/localStorage | Tích hợp API backend, Google SDK và robot thật |
 | Robot `../HSMIBot` | ROS, driver, motor, SLAM, navigation, camera, node giọng nói/AI | Tích hợp Account/House/Mission của backend; xác nhận vận hành trên phần cứng |
 | Mobile | Backend có token transport dành cho native mobile | Chưa thấy source mobile trong repo FE tại thời điểm rà soát |
@@ -208,7 +208,7 @@ Chưa có password recovery hoặc đặt mật khẩu lần đầu cho Google-o
 | Nhà | Đã có API tạo nhà/OWNER, thành viên, lời mời, phân quyền, AwayMode/threshold | Chuyển OWNER/xóa nhà; danh mục cảm biến chờ xác nhận phần cứng |
 | Robot | Robot, Telemetry | Pair/claim robot, trạng thái online, nhận telemetry và gửi lệnh |
 | Mapping | Đã có import, metadata/PNG, CRUD Zone/Endpoint/Group và export | Agent tự upload/reload, realtime/ROS và thay Map |
-| Workflow | Workflow, WorkflowTask, TaskStep | CRUD API, validation cấu hình, executor các bước |
+| Workflow | CRUD/version/lifecycle Workflow Definition, Task/Step ordering, contract JSONB và validation NAVIGATE theo Map | Mission executor, runtime context, retry và Robot Agent |
 | Schedule | Schedule | Cron engine, liên kết vận hành với workflow, kích hoạt nhiệm vụ |
 | Mission | Mission, MissionTask, MissionStep, MissionEvent | Tạo/chạy/hủy nhiệm vụ, tiến độ, retry, kết quả từ ROS |
 | Cảnh báo/media | MissionEvent, Media, Alert, AlertRecipient | Nhận sự kiện, lưu media, phân phối thông báo theo HouseMember |
@@ -373,3 +373,29 @@ Giữ /api/houses convention, Account không có role; không thay FE/Auth trans
 - Kiểm chứng: `mvn test -q` với PostgreSQL opt-in chạy 150 tests, 0 failures/errors/skipped.
   Bao gồm upload/rollback/orphan cleanup, hình học Zone, phân quyền, Swagger và ràng buộc V8;
   các schema PostgreSQL test tạm được dọn sau kiểm thử, không migrate schema ứng dụng thật.
+
+### 12. Phase 5A Workflow Definition — 2026-10-15
+
+- Workflow thuộc House; Account chỉ dùng cho `created_by_account_id`/`updated_by_account_id`.
+  OWNER quản lý toàn bộ definition; MEMBER ACTIVE chỉ đọc version ACTIVE của House.
+- Mỗi hàng Workflow là một version bất biến sau activation. Các version dùng chung UUID
+  `workflow_key`; `version_no` tăng dần và `previous_workflow_id` giữ lineage. PostgreSQL có
+  partial unique index để mỗi lineage chỉ có một ACTIVE.
+- Lifecycle: DRAFT được sửa/xóa nếu chưa bị tham chiếu; ACTIVE, INACTIVE và ARCHIVED không sửa.
+  Tạo version copy toàn bộ Task/Step và remap `stepId`; activate version mới khóa lineage và
+  chuyển ACTIVE cũ sang INACTIVE trong cùng transaction.
+- Task/Step chạy tuần tự theo `sequence_no`; tên có thể trùng. Reorder dùng endpoint riêng,
+  yêu cầu đủ ID không trùng và cập nhật nguyên tử. `timeout_seconds`, retry count/delay là cột riêng.
+- JSONB: Workflow `variable_contract`; Step `static_config`, `input_contract`, `output_mapping`.
+  Backend giới hạn 32/16/32/16 KiB tương ứng, root object và schemaVersion 1 khi activate.
+- Phase 5A chỉ hỗ trợ Step type NAVIGATE với MOVE_TO_POINT, PATROL_ZONE và DOCK. Contract API
+  dùng `endpointKey`, `zoneKey`, `dockEndpointKey`; validate key ACTIVE trong Map READY của House,
+  maxSpeed <= 0.20 m/s, pathPattern và capability WALL_FOLLOWING. Chưa gửi lệnh Robot Agent.
+- V9 không sửa V1-V8 và cố ý fail-fast nếu có Workflow legacy vì schema hiện tại không có nguồn
+  ánh xạ Workflow -> House đáng tin cậy. Không tự gán House, không xóa cột `version`/`param_in`/`param_out`.
+- Bổ sung 19 operation (18 scoped theo House và một capability endpoint), đưa tổng backend lên 80.
+  OpenAPI có operationId, security, success/error examples; test H2 bao phủ ownership, immutable
+  version, active swap, deep copy ID, reorder và NAVIGATE validation. PostgreSQL opt-in kiểm tra
+  V9 fail-fast và partial unique ACTIVE; chưa chạy trên database thật nếu biến PG_AUTH_TEST_URL vắng.
+- Không có WorkflowContext, Mission API/executor, ROS connector, retry runtime hoặc Web/Mobile UI
+  trong phase này. Phase 5C mới ánh xạ business key sang field snake_case của Robot Agent.

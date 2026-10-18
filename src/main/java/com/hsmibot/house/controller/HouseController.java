@@ -23,7 +23,7 @@ public class HouseController {
  private final HouseService service;
  public HouseController(HouseService service){this.service=service;}
  private Long id(Jwt jwt){return Long.valueOf(jwt.getSubject());}
- @Operation(operationId="createHouse",summary="Tạo nhà",description="Tạo House, OWNER và AwayMode tắt trong cùng transaction. Account lấy từ JWT; không nhận owner/role từ client.")
+ @Operation(operationId="createHouse",summary="Tạo nhà")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"house\":{\"houseId\":10,\"houseName\":\"Nhà gia đình\",\"status\":\"ACTIVE\"},\"membership\":{\"houseMemberId\":100,\"accountId\":1,\"role\":\"OWNER\",\"status\":\"ACTIVE\"}}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="VALIDATION_FAILED, INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"houseName\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -33,7 +33,7 @@ public class HouseController {
  })
  @PostMapping()
  public ResponseEntity<ApiResponse<Detail>> createHouse(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody HouseWrite body) { return ResponseEntity.status(201).body(ApiResponse.of(service.create(id(jwt),body))); }
- @Operation(operationId="listMyHouses",summary="Danh sách nhà của tôi",description="Chỉ trả nhà có membership ACTIVE; hỗ trợ nhiều nhà.")
+ @Operation(operationId="listMyHouses",summary="Danh sách nhà của tôi")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"items\":[],\"page\":0,\"size\":20,\"totalElements\":0,\"totalPages\":0}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -42,7 +42,7 @@ public class HouseController {
  })
  @GetMapping()
  public ApiResponse<PageView<Detail>> listMyHouses(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="Trang từ 0") @RequestParam(defaultValue="0") int page, @Parameter(description="1–100 bản ghi/trang") @RequestParam(defaultValue="20") int size) { return ApiResponse.of(service.mine(id(jwt),page,size)); }
- @Operation(operationId="getHouse",summary="Xem nhà",description="OWNER/MEMBER đang hoạt động. Trả membership của người gọi.")
+ @Operation(operationId="getHouse",summary="Xem nhà")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"house\":{\"houseId\":10,\"houseName\":\"Nhà gia đình\",\"status\":\"ACTIVE\"},\"membership\":{\"houseMemberId\":100,\"role\":\"OWNER\",\"status\":\"ACTIVE\"}}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -52,7 +52,7 @@ public class HouseController {
  })
  @GetMapping(value="/{houseId}")
  public ApiResponse<Detail> getHouse(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId) { return ApiResponse.of(service.get(id(jwt),houseId)); }
- @Operation(operationId="updateHouse",summary="Cập nhật nhà",description="Chỉ OWNER. PUT thay thế houseName/address/description; null xóa field tùy chọn. Không chuyển chủ hoặc sửa status.")
+ @Operation(operationId="updateHouse",summary="Cập nhật nhà")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"houseId\":10,\"houseName\":\"Nhà gia đình\",\"status\":\"ACTIVE\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="VALIDATION_FAILED, INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"houseName\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -63,7 +63,7 @@ public class HouseController {
  })
  @PutMapping(value="/{houseId}")
  public ApiResponse<HouseView> updateHouse(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Valid @RequestBody HouseWrite body) { return ApiResponse.of(service.update(id(jwt),houseId,body)); }
- @Operation(operationId="listHouseMembers",summary="Danh sách thành viên",description="MEMBER chỉ thấy ACTIVE; OWNER có thể lọc ACTIVE/LEFT/REMOVED hoặc xem tất cả. Không trả FaceProfile/ảnh.")
+ @Operation(operationId="listHouseMembers",summary="Danh sách thành viên")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"items\":[],\"page\":0,\"size\":20,\"totalElements\":0,\"totalPages\":0}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -73,7 +73,7 @@ public class HouseController {
  })
  @GetMapping(value="/{houseId}/members")
  public ApiResponse<PageView<MemberView>> listHouseMembers(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="Trạng thái membership; OWNER được xem lịch sử") @RequestParam(required=false) MemberStatus status, @Parameter(description="Trang từ 0") @RequestParam(defaultValue="0") int page, @Parameter(description="1–100 bản ghi/trang") @RequestParam(defaultValue="20") int size) { return ApiResponse.of(service.members(id(jwt),houseId,status,page,size)); }
- @Operation(operationId="getHouseMember",summary="Xem thành viên",description="OWNER/MEMBER xem thành viên ACTIVE; lịch sử chỉ OWNER.")
+ @Operation(operationId="getHouseMember",summary="Xem thành viên")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"houseMemberId\":100,\"accountId\":null,\"displayName\":\"Bé An\",\"role\":\"MEMBER\",\"status\":\"ACTIVE\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -83,7 +83,7 @@ public class HouseController {
  })
  @GetMapping(value="/{houseId}/members/{memberId}")
  public ApiResponse<MemberView> getHouseMember(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId) { return ApiResponse.of(service.member(id(jwt),houseId,memberId)); }
- @Operation(operationId="createHouseMember",summary="Tạo thành viên chưa có Account",description="Chỉ OWNER; accountId=null, role MEMBER, status ACTIVE. Liên kết Account chỉ qua lời mời được chấp nhận.")
+ @Operation(operationId="createHouseMember",summary="Tạo thành viên chưa có Account")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"houseMemberId\":101,\"accountId\":null,\"displayName\":\"Bé An\",\"role\":\"MEMBER\",\"status\":\"ACTIVE\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="VALIDATION_FAILED, INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"displayName\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -94,7 +94,7 @@ public class HouseController {
  })
  @PostMapping(value="/{houseId}/members")
  public ResponseEntity<ApiResponse<MemberView>> createHouseMember(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Valid @RequestBody MemberWrite body) { return ResponseEntity.status(201).body(ApiResponse.of(service.add(id(jwt),houseId,body))); }
- @Operation(operationId="renameHouseMember",summary="Sửa tên thành viên",description="OWNER sửa mọi thành viên ACTIVE; MEMBER chỉ bản thân. Không sửa role/account/status.")
+ @Operation(operationId="renameHouseMember",summary="Sửa tên thành viên")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"houseMemberId\":101,\"displayName\":\"Bé An\",\"role\":\"MEMBER\",\"status\":\"ACTIVE\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="VALIDATION_FAILED, INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"displayName\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -106,7 +106,7 @@ public class HouseController {
  })
  @PutMapping(value="/{houseId}/members/{memberId}")
  public ApiResponse<MemberView> renameHouseMember(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId, @Valid @RequestBody MemberWrite body) { return ApiResponse.of(service.rename(id(jwt),houseId,memberId,body)); }
- @Operation(operationId="leaveHouse",summary="Rời nhà",description="MEMBER chuyển LEFT, vô hiệu hóa face và thu hồi lời mời tới hồ sơ; OWNER không được rời. Body không cần.")
+ @Operation(operationId="leaveHouse",summary="Rời nhà")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"houseMemberId\":101,\"role\":\"MEMBER\",\"status\":\"LEFT\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -117,7 +117,7 @@ public class HouseController {
  })
  @PostMapping(value="/{houseId}/members/me/leave")
  public ApiResponse<MemberView> leaveHouse(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId) { return ApiResponse.of(service.leave(id(jwt),houseId)); }
- @Operation(operationId="removeHouseMember",summary="Loại thành viên",description="Chỉ OWNER; không loại OWNER. Xóa mềm REMOVED, giữ lịch sử và ảnh, vô hiệu hóa face. Lặp lại không xóa dữ liệu.")
+ @Operation(operationId="removeHouseMember",summary="Loại thành viên")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"houseMemberId\":101,\"role\":\"MEMBER\",\"status\":\"REMOVED\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -128,7 +128,7 @@ public class HouseController {
  })
  @DeleteMapping(value="/{houseId}/members/{memberId}")
  public ApiResponse<MemberView> removeHouseMember(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId) { return ApiResponse.of(service.remove(id(jwt),houseId,memberId)); }
- @Operation(operationId="getAwayMode",summary="Xem AwayMode",description="OWNER/MEMBER; chỉ cấu hình, không phải trạng thái robot.")
+ @Operation(operationId="getAwayMode",summary="Xem AwayMode")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"awayModeId\":1,\"configuration\":{\"enabled\":false,\"startTime\":null,\"endTime\":null,\"timezone\":\"Asia/Ho_Chi_Minh\",\"movementDetectionEnabled\":false,\"intrusionDetectionEnabled\":false,\"fireDetectionEnabled\":false,\"notificationEnabled\":false}}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -138,7 +138,7 @@ public class HouseController {
  })
  @GetMapping(value="/{houseId}/away-mode")
  public ApiResponse<AwayView> getAwayMode(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId) { return ApiResponse.of(service.away(id(jwt),houseId)); }
- @Operation(operationId="updateAwayMode",summary="Cập nhật AwayMode",description="Chỉ OWNER. Giờ cùng null hoặc cùng có và khác nhau; hỗ trợ qua đêm, timezone hợp lệ. Không gửi lệnh robot.")
+ @Operation(operationId="updateAwayMode",summary="Cập nhật AwayMode")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"awayModeId\":1,\"configuration\":{\"enabled\":false,\"timezone\":\"Asia/Ho_Chi_Minh\"}}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="VALIDATION_FAILED, INVALID_REQUEST, INVALID_TIME_RANGE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"timezone\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_TIME_RANGE",value="{\"code\":\"INVALID_TIME_RANGE\",\"message\":\"Múi giờ không hợp lệ.\",\"fieldErrors\":{}}")})),
@@ -149,7 +149,7 @@ public class HouseController {
  })
  @PutMapping(value="/{houseId}/away-mode")
  public ApiResponse<AwayView> updateAwayMode(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Valid @RequestBody AwayWrite body) { return ApiResponse.of(service.away(id(jwt),houseId,body)); }
- @Operation(operationId="getSensorMetrics",summary="Danh mục cảm biến",description="OWNER/MEMBER. Danh mục để trống khi chưa xác nhận phần cứng; không mặc định khói là ppm.")
+ @Operation(operationId="getSensorMetrics",summary="Danh mục cảm biến")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -159,7 +159,7 @@ public class HouseController {
  })
  @GetMapping(value="/{houseId}/sensor-metrics")
  public ApiResponse<Map<String,SensorCatalog.Metric>> getSensorMetrics(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId) { return ApiResponse.of(service.metrics(id(jwt),houseId)); }
- @Operation(operationId="getSensorThresholds",summary="Xem ngưỡng cảm biến",description="OWNER/MEMBER; không có ngưỡng mặc định.")
+ @Operation(operationId="getSensorThresholds",summary="Xem ngưỡng cảm biến")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":[]}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -169,7 +169,7 @@ public class HouseController {
  })
  @GetMapping(value="/{houseId}/sensor-thresholds")
  public ApiResponse<List<ThresholdView>> getSensorThresholds(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId) { return ApiResponse.of(service.thresholds(id(jwt),houseId)); }
- @Operation(operationId="updateSensorThreshold",summary="Lưu ngưỡng cảm biến",description="Chỉ OWNER. Chỉ số phải có unit/min/max xác nhận trong config. Critical lớn hơn warning, trong khoảng đo; chưa cấu hình trả 409. Không gửi robot.")
+ @Operation(operationId="updateSensorThreshold",summary="Lưu ngưỡng cảm biến")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"thresholdId\":1,\"metricType\":\"TEMPERATURE\",\"configuration\":{\"warningThreshold\":45,\"criticalThreshold\":60,\"unit\":\"CELSIUS\",\"enabled\":true}}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="VALIDATION_FAILED, INVALID_REQUEST, INVALID_SENSOR_THRESHOLD",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"unit\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_SENSOR_THRESHOLD",value="{\"code\":\"INVALID_SENSOR_THRESHOLD\",\"message\":\"Ngưỡng/đơn vị không phù hợp thông số cảm biến.\",\"fieldErrors\":{}}")})),

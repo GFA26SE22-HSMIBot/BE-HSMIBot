@@ -21,7 +21,7 @@ public class MappingController {
  private final MappingService service;
  public MappingController(MappingService service){this.service=service;}
  private Long id(Jwt jwt){return Long.valueOf(jwt.getSubject());}
- @Operation(operationId="importHouseMap",summary="Import bản đồ",description="Chỉ OWNER. Multipart một bước: mapName, pgmFile, mapYamlFile, endpointsYamlFile, zonesYamlFile. PGM P2/P5 <=25 MiB, YAML <=64 KiB, <=25 triệu pixel. map_id/frame phải khớp; Zone không chung diện tích. Nhà đã có Map trả 409; giữ file gốc, tạo PNG, không điều khiển robot.")
+ @Operation(operationId="importHouseMap",summary="Import bản đồ")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"mapId\":101,\"houseId\":10,\"mapName\":\"Lớp học\",\"robotMapKey\":\"map_classroom_2\",\"frameId\":\"map\",\"status\":\"READY\",\"resolution\":0.05,\"originX\":-5,\"originY\":-5,\"originYaw\":0,\"width\":200,\"height\":200,\"imageUrl\":\"/api/houses/10/map/image\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, INVALID_MAP_FILE, INVALID_MAP_METADATA, INVALID_POLYGON, ZONE_OVERLAP, ZONE_NOT_CONVEX, COORDINATE_OUT_OF_BOUNDS",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_MAP_FILE",value="{\"code\":\"INVALID_MAP_FILE\",\"message\":\"PGM sai header, pixel, kích thước hoặc độ dài.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_MAP_METADATA",value="{\"code\":\"INVALID_MAP_METADATA\",\"message\":\"Frame không khớp Map.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_POLYGON",value="{\"code\":\"INVALID_POLYGON\",\"message\":\"Polygon tự cắt hoặc không có diện tích.\",\"fieldErrors\":{}}"),@ExampleObject(name="ZONE_OVERLAP",value="{\"code\":\"ZONE_OVERLAP\",\"message\":\"Zone không được có diện tích chung.\",\"fieldErrors\":{}}"),@ExampleObject(name="ZONE_NOT_CONVEX",value="{\"code\":\"ZONE_NOT_CONVEX\",\"message\":\"Zone WALL_FOLLOWING phải convex.\",\"fieldErrors\":{}}"),@ExampleObject(name="COORDINATE_OUT_OF_BOUNDS",value="{\"code\":\"COORDINATE_OUT_OF_BOUNDS\",\"message\":\"Tọa độ nằm ngoài Map.\",\"fieldErrors\":{}}")})),
@@ -34,7 +34,7 @@ public class MappingController {
  })
  @PostMapping(value="/import", consumes="multipart/form-data")
  public ResponseEntity<ApiResponse<MapView>> importHouseMap(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="Tên hiển thị 1–255 ký tự") @RequestParam String mapName, @Parameter(description="PGM P2/P5") @RequestPart MultipartFile pgmFile, @Parameter(description="YAML resolution/origin/occupancy") @RequestPart MultipartFile mapYamlFile, @Parameter(description="YAML map_id và endpoints; có thể rỗng") @RequestPart MultipartFile endpointsYamlFile, @Parameter(description="YAML map_id và zones; có thể rỗng") @RequestPart MultipartFile zonesYamlFile) {return ResponseEntity.status(201).body(ApiResponse.of(service.importMap(id(jwt),houseId,mapName,pgmFile,mapYamlFile,endpointsYamlFile,zonesYamlFile)));}
- @Operation(operationId="getHouseMap",summary="Xem Map",description="OWNER/MEMBER ACTIVE trong nhà. Metadata và URL API ảnh cần Bearer; không có file path/storage key công khai.")
+ @Operation(operationId="getHouseMap",summary="Xem Map")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"mapId\":101,\"houseId\":10,\"mapName\":\"Lớp học\",\"robotMapKey\":\"map_classroom_2\",\"frameId\":\"map\",\"status\":\"READY\",\"resolution\":0.05,\"originX\":-5,\"originY\":-5,\"originYaw\":0,\"width\":200,\"height\":200,\"imageUrl\":\"/api/houses/10/map/image\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -44,7 +44,7 @@ public class MappingController {
  })
  @GetMapping()
  public ApiResponse<MapView> getHouseMap(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId) {return ApiResponse.of(service.get(id(jwt),houseId));}
- @Operation(operationId="renameHouseMap",summary="Đổi tên Map",description="Chỉ OWNER. Chỉ đổi mapName, không thay file/resolution/origin/frame/robotMapKey hoặc tạo revision.")
+ @Operation(operationId="renameHouseMap",summary="Đổi tên Map")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"mapId\":101,\"mapName\":\"Lớp học\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, VALIDATION_FAILED",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"mapName\":\"Tên không được để trống.\"}}")})),
@@ -56,7 +56,7 @@ public class MappingController {
  })
  @PutMapping()
  public ApiResponse<MapView> renameHouseMap(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Valid @RequestBody MapWrite body) {return ApiResponse.of(service.rename(id(jwt),houseId,body));}
- @Operation(operationId="getHouseMapImage",summary="Ảnh PNG riêng tư",description="OWNER/MEMBER. PNG từ PGM, Cache-Control no-store; không phải occupancy realtime.")
+ @Operation(operationId="getHouseMapImage",summary="Ảnh PNG riêng tư")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="File riêng tư",content=@Content(mediaType="image/png",schema=@Schema(type="string",format="binary"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -67,7 +67,7 @@ public class MappingController {
  })
  @GetMapping(value="/image", produces="image/png")
  public ResponseEntity<byte[]> getHouseMapImage(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId) {return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).header("Cache-Control","no-store").header("X-Content-Type-Options","nosniff").body(service.image(id(jwt),houseId));}
- @Operation(operationId="exportHouseMapConfiguration",summary="Export cấu hình robot",description="Chỉ OWNER. ZIP endpoints.yaml/zones.yaml từ cấu hình hiện tại, cùng map_id. Không thay file import gốc, không gửi robot hoặc xác nhận đã áp dụng; Group chưa export vì chưa có contract robot.")
+ @Operation(operationId="exportHouseMapConfiguration",summary="Export cấu hình robot")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="File riêng tư",content=@Content(mediaType="application/zip",schema=@Schema(type="string",format="binary"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -78,7 +78,7 @@ public class MappingController {
  })
  @GetMapping(value="/export", produces="application/zip")
  public ResponseEntity<byte[]> exportHouseMapConfiguration(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId) {return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/zip")).header("Cache-Control","no-store").header("Content-Disposition","attachment; filename=map-configuration.zip").body(service.export(id(jwt),houseId));}
- @Operation(operationId="listMapZones",summary="Danh sách Zone",description="OWNER/MEMBER. Danh sách cấu hình cùng Map, không điều khiển robot.")
+ @Operation(operationId="listMapZones",summary="Danh sách Zone")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":[]}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -88,7 +88,7 @@ public class MappingController {
  })
  @GetMapping(value="/zones")
  public ApiResponse<List<ZoneView>> listMapZones(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId) {return ApiResponse.of(service.zones(id(jwt),houseId));}
- @Operation(operationId="getMapZone",summary="Xem Zone",description="OWNER/MEMBER; từ chối ID khác Map/House.")
+ @Operation(operationId="getMapZone",summary="Xem Zone")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"zoneId\":301,\"zoneKey\":\"ZONE_A\",\"name\":\"Vùng A\",\"frameId\":\"map\",\"wallFollowingEnabled\":false,\"polygon\":[{\"x\":0,\"y\":0},{\"x\":1,\"y\":0},{\"x\":0,\"y\":1}]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -98,7 +98,7 @@ public class MappingController {
  })
  @GetMapping(value="/zones/{zoneId}")
  public ApiResponse<ZoneView> getMapZone(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Zone phải thuộc Map nhà này") @PathVariable Long zoneId) {return ApiResponse.of(service.zone(id(jwt),houseId,zoneId));}
- @Operation(operationId="createMapZone",summary="Tạo Zone",description="Chỉ OWNER. Key Zone/Endpoint duy nhất và ổn định trong Map; Group mới rỗng. Zone tách biệt/tiếp giáp, không chung diện tích; WALL_FOLLOWING cần convex.")
+ @Operation(operationId="createMapZone",summary="Tạo Zone")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"zoneId\":301,\"zoneKey\":\"ZONE_A\",\"name\":\"Vùng A\",\"frameId\":\"map\",\"wallFollowingEnabled\":false,\"polygon\":[{\"x\":0,\"y\":0},{\"x\":1,\"y\":0},{\"x\":0,\"y\":1}]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, VALIDATION_FAILED, INVALID_MAP_METADATA, INVALID_POLYGON, ZONE_OVERLAP, ZONE_NOT_CONVEX, COORDINATE_OUT_OF_BOUNDS",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"name\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_MAP_METADATA",value="{\"code\":\"INVALID_MAP_METADATA\",\"message\":\"Frame không khớp Map.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_POLYGON",value="{\"code\":\"INVALID_POLYGON\",\"message\":\"Polygon tự cắt hoặc không có diện tích.\",\"fieldErrors\":{}}"),@ExampleObject(name="ZONE_OVERLAP",value="{\"code\":\"ZONE_OVERLAP\",\"message\":\"Zone không được có diện tích chung.\",\"fieldErrors\":{}}"),@ExampleObject(name="ZONE_NOT_CONVEX",value="{\"code\":\"ZONE_NOT_CONVEX\",\"message\":\"Zone WALL_FOLLOWING phải convex.\",\"fieldErrors\":{}}"),@ExampleObject(name="COORDINATE_OUT_OF_BOUNDS",value="{\"code\":\"COORDINATE_OUT_OF_BOUNDS\",\"message\":\"Tọa độ nằm ngoài Map.\",\"fieldErrors\":{}}")})),
@@ -110,7 +110,7 @@ public class MappingController {
  })
  @PostMapping(value="/zones")
  public ResponseEntity<ApiResponse<ZoneView>> createMapZone(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Valid @RequestBody ZoneCreate body) {return ResponseEntity.status(201).body(ApiResponse.of(service.addZone(id(jwt),houseId,body)));}
- @Operation(operationId="updateMapZone",summary="Cập nhật Zone",description="Chỉ OWNER; thay field editable, không đổi key hay Map; giữ file import gốc. Chưa đồng bộ với robot.")
+ @Operation(operationId="updateMapZone",summary="Cập nhật Zone")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"zoneId\":301,\"zoneKey\":\"ZONE_A\",\"name\":\"Vùng A\",\"frameId\":\"map\",\"wallFollowingEnabled\":false,\"polygon\":[{\"x\":0,\"y\":0},{\"x\":1,\"y\":0},{\"x\":0,\"y\":1}]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, VALIDATION_FAILED, INVALID_MAP_METADATA, INVALID_POLYGON, ZONE_OVERLAP, ZONE_NOT_CONVEX, COORDINATE_OUT_OF_BOUNDS",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_MAP_METADATA",value="{\"code\":\"INVALID_MAP_METADATA\",\"message\":\"Frame không khớp Map.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_POLYGON",value="{\"code\":\"INVALID_POLYGON\",\"message\":\"Polygon tự cắt hoặc không có diện tích.\",\"fieldErrors\":{}}"),@ExampleObject(name="ZONE_OVERLAP",value="{\"code\":\"ZONE_OVERLAP\",\"message\":\"Zone không được có diện tích chung.\",\"fieldErrors\":{}}"),@ExampleObject(name="ZONE_NOT_CONVEX",value="{\"code\":\"ZONE_NOT_CONVEX\",\"message\":\"Zone WALL_FOLLOWING phải convex.\",\"fieldErrors\":{}}"),@ExampleObject(name="COORDINATE_OUT_OF_BOUNDS",value="{\"code\":\"COORDINATE_OUT_OF_BOUNDS\",\"message\":\"Tọa độ nằm ngoài Map.\",\"fieldErrors\":{}}")})),
@@ -122,7 +122,7 @@ public class MappingController {
  })
  @PutMapping(value="/zones/{zoneId}")
  public ApiResponse<ZoneView> updateMapZone(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Zone phải thuộc Map nhà này") @PathVariable Long zoneId, @Valid @RequestBody ZoneWrite body) {return ApiResponse.of(service.updateZone(id(jwt),houseId,zoneId,body));}
- @Operation(operationId="deleteMapZone",summary="Xóa Zone",description="Chỉ OWNER; chặn khi Robot/MissionEvent tham chiếu.")
+ @Operation(operationId="deleteMapZone",summary="Xóa Zone")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"id\":201}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -133,7 +133,7 @@ public class MappingController {
  })
  @DeleteMapping(value="/zones/{zoneId}")
  public ApiResponse<Deleted> deleteMapZone(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Zone phải thuộc Map nhà này") @PathVariable Long zoneId) {return ApiResponse.of(service.deleteZone(id(jwt),houseId,zoneId));}
- @Operation(operationId="listMapEndpoints",summary="Danh sách Endpoint",description="OWNER/MEMBER. Danh sách cấu hình cùng Map, không điều khiển robot.")
+ @Operation(operationId="listMapEndpoints",summary="Danh sách Endpoint")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":[]}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -143,7 +143,7 @@ public class MappingController {
  })
  @GetMapping(value="/endpoints")
  public ApiResponse<List<EndpointView>> listMapEndpoints(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId) {return ApiResponse.of(service.endpoints(id(jwt),houseId));}
- @Operation(operationId="getMapEndpoint",summary="Xem Endpoint",description="OWNER/MEMBER; từ chối ID khác Map/House.")
+ @Operation(operationId="getMapEndpoint",summary="Xem Endpoint")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"endpointId\":201,\"endpointKey\":\"EP_START\",\"name\":\"Điểm bắt đầu\",\"frameId\":\"map\",\"x\":-2.056,\"y\":-1.79,\"yaw\":2.757}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -153,7 +153,7 @@ public class MappingController {
  })
  @GetMapping(value="/endpoints/{endpointId}")
  public ApiResponse<EndpointView> getMapEndpoint(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Endpoint phải thuộc Map nhà này") @PathVariable Long endpointId) {return ApiResponse.of(service.endpoint(id(jwt),houseId,endpointId));}
- @Operation(operationId="createMapEndpoint",summary="Tạo Endpoint",description="Chỉ OWNER. Key Zone/Endpoint duy nhất và ổn định trong Map; Group mới rỗng. Zone tách biệt/tiếp giáp, không chung diện tích; WALL_FOLLOWING cần convex.")
+ @Operation(operationId="createMapEndpoint",summary="Tạo Endpoint")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"endpointId\":201,\"endpointKey\":\"EP_START\",\"name\":\"Điểm bắt đầu\",\"frameId\":\"map\",\"x\":-2.056,\"y\":-1.79,\"yaw\":2.757}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, VALIDATION_FAILED, INVALID_MAP_METADATA, COORDINATE_OUT_OF_BOUNDS",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"name\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_MAP_METADATA",value="{\"code\":\"INVALID_MAP_METADATA\",\"message\":\"Frame không khớp Map.\",\"fieldErrors\":{}}"),@ExampleObject(name="COORDINATE_OUT_OF_BOUNDS",value="{\"code\":\"COORDINATE_OUT_OF_BOUNDS\",\"message\":\"Tọa độ nằm ngoài Map.\",\"fieldErrors\":{}}")})),
@@ -165,7 +165,7 @@ public class MappingController {
  })
  @PostMapping(value="/endpoints")
  public ResponseEntity<ApiResponse<EndpointView>> createMapEndpoint(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Valid @RequestBody EndpointCreate body) {return ResponseEntity.status(201).body(ApiResponse.of(service.addEndpoint(id(jwt),houseId,body)));}
- @Operation(operationId="updateMapEndpoint",summary="Cập nhật Endpoint",description="Chỉ OWNER; thay field editable, không đổi key hay Map; giữ file import gốc. Chưa đồng bộ với robot.")
+ @Operation(operationId="updateMapEndpoint",summary="Cập nhật Endpoint")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"endpointId\":201,\"endpointKey\":\"EP_START\",\"name\":\"Điểm bắt đầu\",\"frameId\":\"map\",\"x\":-2.056,\"y\":-1.79,\"yaw\":2.757}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, VALIDATION_FAILED, INVALID_MAP_METADATA, COORDINATE_OUT_OF_BOUNDS",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{}}"),@ExampleObject(name="INVALID_MAP_METADATA",value="{\"code\":\"INVALID_MAP_METADATA\",\"message\":\"Frame không khớp Map.\",\"fieldErrors\":{}}"),@ExampleObject(name="COORDINATE_OUT_OF_BOUNDS",value="{\"code\":\"COORDINATE_OUT_OF_BOUNDS\",\"message\":\"Tọa độ nằm ngoài Map.\",\"fieldErrors\":{}}")})),
@@ -177,7 +177,7 @@ public class MappingController {
  })
  @PutMapping(value="/endpoints/{endpointId}")
  public ApiResponse<EndpointView> updateMapEndpoint(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Endpoint phải thuộc Map nhà này") @PathVariable Long endpointId, @Valid @RequestBody EndpointWrite body) {return ApiResponse.of(service.updateEndpoint(id(jwt),houseId,endpointId,body));}
- @Operation(operationId="deleteMapEndpoint",summary="Xóa Endpoint",description="Chỉ OWNER; chặn Endpoint đang thuộc Group.")
+ @Operation(operationId="deleteMapEndpoint",summary="Xóa Endpoint")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"id\":201}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -188,7 +188,7 @@ public class MappingController {
  })
  @DeleteMapping(value="/endpoints/{endpointId}")
  public ApiResponse<Deleted> deleteMapEndpoint(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Endpoint phải thuộc Map nhà này") @PathVariable Long endpointId) {return ApiResponse.of(service.deleteEndpoint(id(jwt),houseId,endpointId));}
- @Operation(operationId="listMapGroups",summary="Danh sách Group",description="OWNER/MEMBER. Danh sách cấu hình cùng Map, không điều khiển robot.")
+ @Operation(operationId="listMapGroups",summary="Danh sách Group")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":[]}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -198,7 +198,7 @@ public class MappingController {
  })
  @GetMapping(value="/endpoint-groups")
  public ApiResponse<List<GroupView>> listMapGroups(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId) {return ApiResponse.of(service.groups(id(jwt),houseId));}
- @Operation(operationId="getMapGroup",summary="Xem Group",description="OWNER/MEMBER; từ chối ID khác Map/House.")
+ @Operation(operationId="getMapGroup",summary="Xem Group")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"groupId\":401,\"name\":\"Nhóm điểm\",\"description\":null,\"endpointIds\":[]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -208,7 +208,7 @@ public class MappingController {
  })
  @GetMapping(value="/endpoint-groups/{groupId}")
  public ApiResponse<GroupView> getMapGroup(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Group phải thuộc Map nhà này") @PathVariable Long groupId) {return ApiResponse.of(service.group(id(jwt),houseId,groupId));}
- @Operation(operationId="createMapGroup",summary="Tạo Group",description="Chỉ OWNER. Key Zone/Endpoint duy nhất và ổn định trong Map; Group mới rỗng. Zone tách biệt/tiếp giáp, không chung diện tích; WALL_FOLLOWING cần convex.")
+ @Operation(operationId="createMapGroup",summary="Tạo Group")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"groupId\":401,\"name\":\"Nhóm điểm\",\"description\":null,\"endpointIds\":[]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, VALIDATION_FAILED",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"name\":\"Không được để trống.\"}}")})),
@@ -220,7 +220,7 @@ public class MappingController {
  })
  @PostMapping(value="/endpoint-groups")
  public ResponseEntity<ApiResponse<GroupView>> createMapGroup(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Valid @RequestBody GroupWrite body) {return ResponseEntity.status(201).body(ApiResponse.of(service.addGroup(id(jwt),houseId,body)));}
- @Operation(operationId="updateMapGroup",summary="Cập nhật Group",description="Chỉ OWNER; thay field editable, không đổi key hay Map; giữ file import gốc. Chưa đồng bộ với robot.")
+ @Operation(operationId="updateMapGroup",summary="Cập nhật Group")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"groupId\":401,\"name\":\"Nhóm điểm\",\"description\":null,\"endpointIds\":[]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, VALIDATION_FAILED",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"name\":\"Không được để trống.\"}}")})),
@@ -232,7 +232,7 @@ public class MappingController {
  })
  @PutMapping(value="/endpoint-groups/{groupId}")
  public ApiResponse<GroupView> updateMapGroup(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Group phải thuộc Map nhà này") @PathVariable Long groupId, @Valid @RequestBody GroupWrite body) {return ApiResponse.of(service.updateGroup(id(jwt),houseId,groupId,body));}
- @Operation(operationId="deleteMapGroup",summary="Xóa Group",description="Chỉ OWNER; xóa liên kết Group, không xóa Endpoint.")
+ @Operation(operationId="deleteMapGroup",summary="Xóa Group")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"id\":201}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -243,7 +243,7 @@ public class MappingController {
  })
  @DeleteMapping(value="/endpoint-groups/{groupId}")
  public ApiResponse<Deleted> deleteMapGroup(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; Account/membership lấy từ JWT và DB",example="10") @PathVariable Long houseId, @Parameter(description="ID Group phải thuộc Map nhà này") @PathVariable Long groupId) {return ApiResponse.of(service.deleteGroup(id(jwt),houseId,groupId));}
- @Operation(operationId="setMapGroupMembers",summary="Cập nhật điểm trong Group",description="Chỉ OWNER. ID cùng Map, không lặp, <=1000; thứ tự mảng là sequence. Cho phép rỗng; transaction toàn bộ, không tạo workflow.")
+ @Operation(operationId="setMapGroupMembers",summary="Cập nhật điểm trong Group")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"groupId\":401,\"name\":\"Nhóm điểm\",\"description\":null,\"endpointIds\":[201,202]}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST, VALIDATION_FAILED",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}"),@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"endpointIds\":\"Không được để trống.\"}}")})),
