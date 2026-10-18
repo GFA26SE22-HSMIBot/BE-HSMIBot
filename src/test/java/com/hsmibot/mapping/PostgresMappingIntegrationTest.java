@@ -27,9 +27,9 @@ class PostgresMappingIntegrationTest extends MappingIntegrationTest {
    p.add("logging.level.root",()->"WARN");p.add("debug",()->false);
  }
  @Test void databaseRejectsCrossMapGroupMembers()throws Exception{
-   var m=imported();var g=service.addGroup(owner,hid,new com.hsmibot.mapping.dto.MappingDtos.GroupWrite("G",null));
+   var m=imported();var g=service.addGroup(owner,mapId(hid),new com.hsmibot.mapping.dto.MappingDtos.GroupWrite("G",null));
    var other=houses.create(outsider,new com.hsmibot.house.dto.HouseDtos.HouseWrite("Other",null,null)).house().houseId();
-   service.importMap(outsider,other,"Other",pgm(),yaml(),eps(),zs());var e=service.endpoints(outsider,other).getFirst();
+   service.importMap(outsider,other,"Other",pgm(),yaml(),eps(),zs());var e=service.endpoints(outsider,mapId(other)).getFirst();
    try(var c=connect();var s=c.createStatement()){
      c.setSchema(SCHEMA);
      assertThatThrownBy(()->s.execute("INSERT INTO endpoint_group_member(endpoint_group_id,endpoint_id,map_id,sequence_no) VALUES ("+
