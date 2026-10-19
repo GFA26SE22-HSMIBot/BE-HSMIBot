@@ -599,3 +599,11 @@ Implementation references:
 ## Phân quyền ADMIN / OWNER / MEMBER
 
 Thiết kế, API, bootstrap ADMIN, migration và kiểm thử: [Phân quyền backend](docs/backend-authorization.md).
+
+### Workflow Backend execution (phase 1)
+
+Backend has an execution port and durable runtime for `NAVIGATE/MOVE_TO_POINT`,
+with robot reservation, dispatch/results, cancellation and restart reconciliation.
+The default adapter is unavailable (503); no real robot connector or simulation
+is enabled in production. See [execution contract and rollout limits](docs/workflow-execution.md)
+for APIs, V19 migration, state semantics and dedicated database tests.

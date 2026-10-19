@@ -39,6 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest @AutoConfigureMockMvc @ActiveProfiles("test")
 class RoleAuthorizationIntegrationTest {
+    @org.springframework.test.context.bean.override.mockito.MockitoBean com.hsmibot.mission.execution.RobotExecutionPort executionPort;
     @Autowired org.springframework.context.ConfigurableApplicationContext context;
     @org.springframework.test.context.bean.override.mockito.MockitoBean GoogleTokenVerifier google;
     @Autowired com.hsmibot.auth.repository.AccountIdentityRepository identities;
@@ -71,6 +72,7 @@ class RoleAuthorizationIntegrationTest {
     Long owner,member,other,admin,admin2,hid,mid,robotId;
     static final String PASSWORD="Test-password-2026";
     @BeforeEach void setup(){
+        org.mockito.Mockito.when(executionPort.available(org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
         owner=account(SystemRole.USER);member=account(SystemRole.USER);other=account(SystemRole.USER);
         admin=account(SystemRole.ADMIN);admin2=account(SystemRole.ADMIN);
         hid=houses.create(owner,new HouseWrite("Role test",null,null)).house().houseId();

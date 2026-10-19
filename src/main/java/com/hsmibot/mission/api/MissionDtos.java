@@ -7,7 +7,7 @@ import java.time.LocalDateTime;
 
 public final class MissionDtos {
     private MissionDtos() {}
-    @Schema(description="Tạo Mission QUEUED và lịch sử; chưa có Workflow Executor hoặc gửi lệnh robot")
+    @Schema(description="Tạo Mission; Binding tạo snapshot và reservation thực thi. Thiếu adapter trả 503; Mission legacy không Binding không được Executor chạy")
     public record Create(@NotNull @Schema(description="Robot thuộc House trên đường dẫn", example="7", requiredMode=Schema.RequiredMode.REQUIRED) Long robotId,
                          @NotBlank @Size(max=255) @Schema(description="Tên Mission, tối đa 255 ký tự", example="Tuần tra tầng một", requiredMode=Schema.RequiredMode.REQUIRED) String name,
                          @NotBlank @Size(max=64) @Schema(description="Loại Mission, tối đa 64 ký tự", example="PATROL", requiredMode=Schema.RequiredMode.REQUIRED) String type,

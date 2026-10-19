@@ -91,6 +91,10 @@ public class Mission {
     @Column(name = "cancelled_at")
     private LocalDateTime cancelledAt;
 
+    @Column(name="execution_run_id",length=36,unique=true) private String executionRunId;
+    @Column(name="request_key",length=128) private String requestKey;
+    @Column(name="request_fingerprint",length=64) private String requestFingerprint;
+
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 }

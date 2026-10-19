@@ -5,5 +5,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.Optional;
 
 public interface RobotRepository extends JpaRepository<Robot, Long> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select r from Robot r where r.robotId=:id")
+    Optional<Robot> lock(@org.springframework.data.repository.query.Param("id") Long id);
     Optional<Robot> findByRobotIdAndHouseHouseId(Long robotId, Long houseId);
 }

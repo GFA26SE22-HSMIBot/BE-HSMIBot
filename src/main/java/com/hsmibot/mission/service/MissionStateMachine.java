@@ -8,17 +8,18 @@ import org.springframework.stereotype.Component;
 @Component
 public class MissionStateMachine {
     public void require(String current, MissionStatus target) {
-        if (current == null) throw conflict("Mission chưa có trạng thái");
         MissionStatus from;
-        try { from = MissionStatus.valueOf(current); } catch (IllegalArgumentException e) { throw conflict("Trạng thái Mission không hợp lệ"); }
-        boolean ok = switch (target) {
-            case RUNNING -> from == MissionStatus.QUEUED || from == MissionStatus.PAUSED;
-            case PAUSED -> from == MissionStatus.RUNNING;
-            case COMPLETED, FAILED -> from == MissionStatus.RUNNING;
-            case CANCELLED -> from == MissionStatus.QUEUED || from == MissionStatus.RUNNING || from == MissionStatus.PAUSED;
-            case QUEUED -> false;
+        try { from=MissionStatus.valueOf(current); }
+        catch(RuntimeException e) { throw conflict("Trạng thái Mission không hợp lệ"); }
+        boolean allowed=switch(target) {
+            case RUNNING -> from==MissionStatus.QUEUED || from==MissionStatus.RECONCILING;
+            case CANCEL_REQUESTED -> from==MissionStatus.RUNNING || from==MissionStatus.RECONCILING;
+            case RECONCILING -> from==MissionStatus.RUNNING || from==MissionStatus.CANCEL_REQUESTED;
+            case COMPLETED, FAILED -> from==MissionStatus.RUNNING || from==MissionStatus.CANCEL_REQUESTED || from==MissionStatus.RECONCILING;
+            case CANCELLED -> from==MissionStatus.QUEUED || from==MissionStatus.RUNNING || from==MissionStatus.CANCEL_REQUESTED || from==MissionStatus.RECONCILING;
+            case QUEUED, PAUSED -> false;
         };
-        if (!ok) throw conflict("Không thể chuyển Mission từ " + from + " sang " + target);
+        if(!allowed)throw conflict("Không thể chuyển Mission từ "+from+" sang "+target);
     }
-    private ApiException conflict(String message) { return new ApiException(HttpStatus.CONFLICT, "MISSION_INVALID_TRANSITION", message); }
+    private ApiException conflict(String message){return new ApiException(HttpStatus.CONFLICT,"MISSION_INVALID_TRANSITION",message);}
 }

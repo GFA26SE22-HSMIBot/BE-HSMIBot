@@ -66,7 +66,7 @@ class OpenApiIntegrationTest {
                     for (var example : media.path("examples").properties()) values.add(example.getValue().path("value"));
                     for (var value : values) {
                         if (response.getKey().startsWith("2")) {
-                            boolean rawMissionPage = java.util.Set.of("listMissions", "listMissionHistory", "listMissionEvents")
+                            boolean rawMissionPage = java.util.Set.of("listMissions", "listMissionHistory", "listMissionEvents", "listMissionExecutionHistory")
                                 .contains(operation.path("operationId").asText());
                             assertThat(value.has(rawMissionPage ? "content" : "data")).isTrue();
                         }

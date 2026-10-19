@@ -23,12 +23,13 @@ public class WorkflowService {
  private static final Set<String> TYPES=Set.of("STRING","INTEGER","NUMBER","BOOLEAN","OBJECT");
  private static final Set<String> SOURCES=Set.of("STATIC_CONFIG","GLOBAL","PREVIOUS_STEP_OUTPUT");
  private static final Set<String> SCOPES=Set.of("GLOBAL","TASK_LOCAL");
+ private final StepCapabilityRegistry capabilities;
  private final HouseAccess access; private final WorkflowRepository workflows; private final WorkflowTaskRepository tasks;
  private final TaskStepRepository steps; private final MapRepository maps; private final EndpointRepository endpoints;
  private final ZoneRepository zones; private final JsonMapper json; private final Clock clock; private final JdbcTemplate jdbc;
  public WorkflowService(HouseAccess access,WorkflowRepository workflows,WorkflowTaskRepository tasks,
    TaskStepRepository steps,MapRepository maps,EndpointRepository endpoints,ZoneRepository zones,
-   JsonMapper json,Clock clock,JdbcTemplate jdbc){this.access=access;this.workflows=workflows;this.tasks=tasks;this.steps=steps;
+   JsonMapper json,Clock clock,JdbcTemplate jdbc,StepCapabilityRegistry capabilities){this.capabilities=capabilities;this.access=access;this.workflows=workflows;this.tasks=tasks;this.steps=steps;
    this.maps=maps;this.endpoints=endpoints;this.zones=zones;this.json=json;this.clock=clock;this.jdbc=jdbc;}
 
  @Transactional public WorkflowView create(Long accountId,Long houseId,WorkflowWrite body){
@@ -106,7 +107,7 @@ public class WorkflowService {
  }
  @Transactional public WorkflowView deactivate(Long accountId,Long houseId,Long workflowId){access.owner(accountId,houseId);var w=workflows.lock(houseId,workflowId).orElseThrow(()->notFound());if(w.getStatus()!=WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ ACTIVE được vô hiệu hóa.");w.setStatus(WorkflowStatus.INACTIVE);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
  @Transactional public WorkflowView archive(Long accountId,Long houseId,Long workflowId){access.owner(accountId,houseId);var w=workflows.lock(houseId,workflowId).orElseThrow(()->notFound());if(w.getStatus()!=WorkflowStatus.INACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ INACTIVE được lưu trữ.");w.setStatus(WorkflowStatus.ARCHIVED);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
- public Capabilities capabilities(){return new Capabilities(Map.of("stepType","NAVIGATE","actions",List.of("MOVE_TO_POINT","PATROL_ZONE","DOCK"),"pathPatterns",List.of("ZIGZAG","WALL_FOLLOWING"),"maxSpeedMps",0.20),List.copyOf(TYPES),List.copyOf(SOURCES),List.copyOf(SCOPES));}
+ public Capabilities capabilities(){return new Capabilities(Map.of("stepType","NAVIGATE","actions",List.of("MOVE_TO_POINT","PATROL_ZONE","DOCK"),"pathPatterns",List.of("ZIGZAG","WALL_FOLLOWING"),"maxSpeedMps",0.20),List.copyOf(TYPES),List.copyOf(SOURCES),List.copyOf(SCOPES),"1",capabilities.catalog());}
 
  private ValidationView validation(Workflow w){var issues=new ArrayList<ValidationIssue>();RobotMap map=maps.findByHouseHouseId(w.getHouse().getHouseId()).orElse(null);if(map==null||!"READY".equals(map.getStatus()))issues.add(issue("map","WORKFLOW_MAP_NOT_FOUND","Nhà cần có Map READY."));
    var ts=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(w.getWorkflowId());if(ts.stream().noneMatch(t->t.getStatus()==DefinitionStatus.ENABLED))issues.add(issue("tasks","WORKFLOW_VALIDATION_FAILED","Workflow cần ít nhất một Task ENABLED."));checkSequence(ts.stream().map(WorkflowTask::getSequenceNo).toList(),"tasks",issues);

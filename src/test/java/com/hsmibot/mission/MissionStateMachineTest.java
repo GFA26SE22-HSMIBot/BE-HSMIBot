@@ -9,8 +9,8 @@ class MissionStateMachineTest {
     private final MissionStateMachine machine = new MissionStateMachine();
     @Test void acceptsNormalLifecycle() {
         assertDoesNotThrow(() -> machine.require("QUEUED", MissionStatus.RUNNING));
-        assertDoesNotThrow(() -> machine.require("RUNNING", MissionStatus.PAUSED));
-        assertDoesNotThrow(() -> machine.require("PAUSED", MissionStatus.RUNNING));
+        assertDoesNotThrow(() -> machine.require("RUNNING", MissionStatus.RECONCILING));
+        assertDoesNotThrow(() -> machine.require("RECONCILING", MissionStatus.RUNNING));
         assertDoesNotThrow(() -> machine.require("RUNNING", MissionStatus.COMPLETED));
     }
     @Test void rejectsTerminalAndBackwardTransitions() {

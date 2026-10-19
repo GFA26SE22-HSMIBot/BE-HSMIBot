@@ -43,6 +43,8 @@ public class MissionStep {
     @Column(name = "step_type")
     private String stepType;
 
+    @Column(name="action") private String action;
+
     @Column(name = "status")
     private String status;
 

@@ -453,3 +453,27 @@ Mục này cập nhật hiện trạng; các snapshot ở trên giữ lại theo
 - V17/V18 chỉ bổ sung schema, không tự chạy trên DB đang sử dụng. Chạy preflight và backup trước rollout.
 - Bootstrap/cấp/thu hồi ADMIN chỉ bằng AdminTool nội bộ; không hardcode secret hoặc mở API đăng ký ADMIN.
 - Luồng mới và cũ vẫn chưa kết nối robot thật; không mô tả cancel DB là xác nhận robot đã dừng.
+
+## Workflow Backend execution phase 1 — 2026-10-18
+
+- Baseline and limits: `docs/workflow-execution.md`, GFA 2026-10-16. Backend only.
+- Retain Definition/Version/Binding; runtime supports only NAVIGATE/MOVE_TO_POINT.
+  Catalog lists six types/twelve actions but does not imply runtime/robot support.
+- Bound Mission admission validates all enabled steps and local adapter availability,
+  reserves robot transactionally, snapshots config and creates runtime Task/Step.
+  No adapter returns 503; no production simulation. Legacy unbound Mission cannot start.
+- Executor sends via RobotExecutionPort outside DB transactions. Reservation and
+  dispatch journal persist; no blind retry, no queue, no forced release endpoint.
+- Timeout/restart/ambiguous delivery means RECONCILING and retains robot. Cancel
+  acceptance means CANCEL_REQUESTED, not terminal; physical result determines outcome.
+  Pause/resume return unsupported. DB history is not physical confirmation.
+- Context RAM is reconstructed from persisted step input/output; no context table.
+  Nonempty variable/input/output mappings and navigation retries are rejected in v1.
+- V19 is additive and not applied to application DB by this work. Flyway remains
+  opt-in. Dedicated PostgreSQL schemas test constraints and concurrency.
+- Recovery startup assumes one executor instance. No real Gateway/ROS/FE or hardware
+  changes; NOTIFY/CONDITION/other handlers await subsequent Backend phases.
+- Verification for this phase: full BE regression with dedicated PostgreSQL 18.6
+  test cluster passed 293 tests; final seven affected suites rerun passed 86 tests
+  (overlapping counts), no failures/errors/skips. Temporary cluster stopped.
+  Application DB and `.env` unchanged; hardware E2E remains unverified.

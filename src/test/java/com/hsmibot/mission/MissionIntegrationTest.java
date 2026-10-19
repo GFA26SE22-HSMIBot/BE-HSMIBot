@@ -70,15 +70,16 @@ class MissionIntegrationTest {
         Long id = create(owner);
         mvc.perform(get("/api/missions/{id}",id).header("Authorization","Bearer "+jwt.issue(owner)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.houseId").value(houseId));
-        for (String action : new String[]{"start","pause","resume","cancel"}) {
-            mvc.perform(post("/api/missions/{id}/"+action,id).header("Authorization","Bearer "+jwt.issue(owner)))
-                .andExpect(status().isOk());
-        }
-        mvc.perform(get("/api/missions/{id}/history",id).header("Authorization","Bearer "+jwt.issue(owner)))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(5));
         mvc.perform(post("/api/missions/{id}/start",id).header("Authorization","Bearer "+jwt.issue(owner)))
-            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MISSION_INVALID_TRANSITION"));
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MISSION_EXECUTION_SOURCE_REQUIRED"));
+        for(String action:new String[]{"pause","resume"})mvc.perform(post("/api/missions/{id}/"+action,id).header("Authorization","Bearer "+jwt.issue(owner)))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MISSION_PAUSE_UNSUPPORTED"));
+        mvc.perform(post("/api/missions/{id}/cancel",id).header("Authorization","Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
+        mvc.perform(get("/api/missions/{id}/history",id).header("Authorization","Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2));
     }
+
     @Test void anonymousAndHeaderOnlyRequestsCannotAccessAnyMissionRoute() throws Exception {
         for (String suffix : new String[]{"", "/history"}) {
             mvc.perform(get("/api/missions/1"+suffix).header("X-Account-Id", owner)).andExpect(status().isUnauthorized());
