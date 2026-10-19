@@ -6,6 +6,7 @@ import org.springframework.data.domain.*;
 import jakarta.persistence.LockModeType;
 import java.util.*;
 public interface HouseMemberRepository extends JpaRepository<HouseMember,Long> {
+boolean existsByAccountAccountId(Long accountId);
 List<HouseMember> findByHouseHouseIdAndStatusAndAccountIsNotNull(Long house, MemberStatus status);
 Optional<HouseMember> findByHouseHouseIdAndAccountAccountId(Long house, Long account);
 Optional<HouseMember> findByHouseHouseIdAndAccountEmail(Long house, String email);

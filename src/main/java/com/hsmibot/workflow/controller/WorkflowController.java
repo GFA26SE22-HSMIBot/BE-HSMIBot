@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping(value="/api/houses/{houseId}/workflows",produces="application/json")
-@Tag(name="Workflow & Mission",description="Định nghĩa Workflow theo House; chưa thực thi Mission hoặc gửi lệnh robot.")
+@Tag(name="Workflow & Mission",description="Định nghĩa Workflow theo House; khả năng thực thi được công bố riêng theo handler và adapter.")
 @SecurityRequirement(name="bearerAuth")
 @ApiResponses({
  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="Request hoặc JSON contract không hợp lệ",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"INVALID_REQUEST\",\"message\":\"Nội dung yêu cầu không hợp lệ.\",\"fieldErrors\":{}}"))),

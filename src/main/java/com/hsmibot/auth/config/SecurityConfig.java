@@ -80,10 +80,11 @@ public class SecurityConfig {
         source.registerCorsConfiguration("/api/**", cors);
         return source;
     }
-    @Bean SecurityFilterChain security(HttpSecurity http, AuthProperties properties, JsonMapper json,
+    @Bean @org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication(type=org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication.Type.SERVLET)
+    SecurityFilterChain security(HttpSecurity http, AuthProperties properties, JsonMapper json,
         com.hsmibot.account.repository.AccountRepository accounts) throws Exception {
         var converter = new JwtAuthenticationConverter();
-        // Account has no role; never turn JWT claims into house authorities.
+        // System role is checked against the database. Never turn JWT claims into House authorities.
         converter.setJwtGrantedAuthoritiesConverter(jwt -> List.of());
         http.cors(cors -> {}).csrf(csrf -> csrf.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -94,9 +95,11 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").permitAll()
                 .requestMatchers("/api/accounts/me", "/api/accounts/me/password", "/api/auth/logout-all", "/api/accounts/me/identities/google").authenticated()
-                .requestMatchers("/api/alerts", "/api/alerts/**", "/api/notifications", "/api/media/**").authenticated()
+                .requestMatchers("/api/alerts", "/api/alerts/**", "/api/notifications", "/api/media/**", "/api/mission-events/**").authenticated()
+                .requestMatchers("/api/admin/**", "/api/auth/reauthenticate", "/api/workflow-library", "/api/workflow-library/**").authenticated()
                 .requestMatchers("/api/houses", "/api/houses/**").authenticated()
                 .requestMatchers("/api/maps/**").authenticated()
+                .requestMatchers("/api/missions/**").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/workflow-capabilities").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter))

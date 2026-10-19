@@ -110,7 +110,7 @@ class WorkflowIntegrationTest {
         var activeV2 = service.activate(ownerId, houseId, draftV2.workflowId());
         assertThat(activeV2.status()).isEqualTo(WorkflowStatus.ACTIVE);
         assertThat(service.get(ownerId, houseId, activeV1.workflowId()).status()).isEqualTo(WorkflowStatus.INACTIVE);
-        assertThat(service.list(memberId, houseId, null, 0, 20).items())
+        assertThat(service.list(ownerId, houseId, WorkflowStatus.ACTIVE, 0, 20).items())
             .extracting(v -> v.workflowId()).containsExactly(activeV2.workflowId());
         fails(() -> service.update(ownerId, houseId, activeV2.workflowId(), workflow("Không sửa được")), "WORKFLOW_NOT_EDITABLE");
     }
@@ -215,6 +215,9 @@ class WorkflowIntegrationTest {
         endpoint.setEndpointName("Start");
         endpoint.setFrameId("map");
         endpoint.setStatus("ACTIVE");
+        endpoint.setPositionX(BigDecimal.ONE);
+        endpoint.setPositionY(BigDecimal.ONE);
+        endpoint.setOrientation(BigDecimal.ZERO);
         endpoint.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         endpoints.saveAndFlush(endpoint);
 
@@ -225,6 +228,7 @@ class WorkflowIntegrationTest {
         zone.setFrameId("map");
         zone.setStatus("ACTIVE");
         zone.setWallFollowingEnabled(false);
+        zone.setBoundaryData("[{\"x\":0,\"y\":0},{\"x\":5,\"y\":0},{\"x\":5,\"y\":5},{\"x\":0,\"y\":5}]");
         zone.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         zones.saveAndFlush(zone);
     }

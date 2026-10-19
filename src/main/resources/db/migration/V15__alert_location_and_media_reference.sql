@@ -4,10 +4,10 @@
 ALTER TABLE alert ADD COLUMN IF NOT EXISTS zone_id bigint;
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_alert_zone') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_alert_zone' AND conrelid = 'alert'::regclass) THEN
         ALTER TABLE alert ADD CONSTRAINT fk_alert_zone FOREIGN KEY (zone_id) REFERENCES zone(zone_id);
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_alert_location_reference') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_alert_location_reference' AND conrelid = 'alert'::regclass) THEN
         ALTER TABLE alert ADD CONSTRAINT ck_alert_location_reference
             CHECK (zone_id IS NOT NULL OR mission_event_id IS NOT NULL);
     END IF;
@@ -16,7 +16,7 @@ END $$;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS alert_id bigint;
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_media_alert') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_media_alert' AND conrelid = 'media'::regclass) THEN
         ALTER TABLE media ADD CONSTRAINT fk_media_alert FOREIGN KEY (alert_id) REFERENCES alert(alert_id);
     END IF;
 END $$;

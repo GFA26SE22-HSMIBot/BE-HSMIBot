@@ -44,6 +44,10 @@ public class Mission {
     @JoinColumn(name = "workflow_id")
     private Workflow workflow;
 
+    @Column(name="binding_id") private Long bindingId;
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name="execution_snapshot",columnDefinition="jsonb") private java.util.Map<String,Object> executionSnapshot;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "schedule_id")
     private Schedule schedule;
@@ -86,6 +90,10 @@ public class Mission {
 
     @Column(name = "cancelled_at")
     private LocalDateTime cancelledAt;
+
+    @Column(name="execution_run_id",length=36,unique=true) private String executionRunId;
+    @Column(name="request_key",length=128) private String requestKey;
+    @Column(name="request_fingerprint",length=64) private String requestFingerprint;
 
     @Column(name = "created_at")
     private LocalDateTime createdAt;

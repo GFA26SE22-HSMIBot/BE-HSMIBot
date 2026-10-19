@@ -19,13 +19,13 @@ class AlertDistributionServiceTest {
     @Test void distributesOnlyActiveAccountMembersOfRobotHouse() {
         var alerts=mock(AlertRepository.class); var recipients=mock(AlertRecipientRepository.class);
         var members=mock(HouseMemberRepository.class); var events=mock(MissionEventRepository.class);
-        var service=new AlertDistributionService(alerts,recipients,members,events);
+        var service=new AlertDistributionService(alerts,recipients,members,events,mock(com.hsmibot.house.service.HouseAccess.class),mock(com.hsmibot.house.service.HousePolicyService.class));
         var house=new House(); house.setHouseId(10L);
         var robot=new Robot(); robot.setRobotId(7L); robot.setHouse(house);
         var mission=new Mission(); mission.setRobot(robot);
         var event=new MissionEvent(); event.setMissionEventId(5L); event.setMission(mission); event.setEventType("SMOKE"); event.setOccurredAt(java.time.LocalDateTime.now());
-        var account=new Account(); account.setAccountId(1L);
-        var active=new HouseMember(); active.setHouse(house); active.setAccount(account); active.setStatus(MemberStatus.ACTIVE);
+        var account=new Account(); account.setAccountId(1L);account.setStatus(com.hsmibot.account.entity.AccountStatus.ACTIVE);account.setEmailVerifiedAt(java.time.Instant.now());
+        var active=new HouseMember(); active.setHouse(house); active.setAccount(account); active.setStatus(MemberStatus.ACTIVE);active.setRole(MemberRole.OWNER);
         when(events.findById(5L)).thenReturn(Optional.of(event));
         when(members.findByHouseHouseIdAndStatusAndAccountIsNotNull(10L,MemberStatus.ACTIVE)).thenReturn(List.of(active));
         when(alerts.findByMissionEventMissionEventId(5L)).thenReturn(Optional.empty());

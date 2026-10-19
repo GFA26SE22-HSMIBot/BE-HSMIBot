@@ -56,7 +56,7 @@ public final class WorkflowDtos {
    LocalDateTime createdAt,LocalDateTime updatedAt,List<TaskView> tasks) {}
  public record PageView<T>(List<T> items,int page,int size,long totalElements,int totalPages) {}
  public record Deleted(Long id) {}
- public record Capabilities(Map<String,Object> navigate,List<String> variableTypes,List<String> inputSources,List<String> outputScopes) {}
+ public record Capabilities(Map<String,Object> navigate,List<String> variableTypes,List<String> inputSources,List<String> outputScopes, String executionContractVersion, List<com.hsmibot.workflow.service.StepCapabilityRegistry.Capability> actions) {}
  private static String trim(String s){return s==null?null:s.strip();}
  private static String upper(String s){return s==null?null:s.strip().toUpperCase(Locale.ROOT);}
 }

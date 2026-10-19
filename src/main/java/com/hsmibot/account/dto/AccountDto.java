@@ -8,7 +8,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 
 public final class AccountDto {
     private AccountDto() {}
-    @Schema(name = "AccountProfile", description = "Thông tin Account; không có password hash hoặc role. Thời gian biểu diễn theo UTC.")
+    @Schema(name = "AccountProfile", description = "Thông tin Account; không có password hash; systemRole không phải quyền House. Thời gian biểu diễn theo UTC.")
     public record Profile(
         @Schema(description = "Định danh Account.", example = "1", requiredMode = Schema.RequiredMode.REQUIRED) Long accountId,
         @Schema(description = "Email đã chuẩn hóa, chưa cho phép thay đổi.", example = "user@example.com", format = "email", requiredMode = Schema.RequiredMode.REQUIRED) String email,
@@ -19,12 +19,13 @@ public final class AccountDto {
         @Schema(description = "Email đã xác minh; bắt buộc trước khi đăng nhập.", example = "true", requiredMode = Schema.RequiredMode.REQUIRED) boolean emailVerified,
         @Schema(description = "Thời điểm xác minh email theo UTC.", format = "date-time", nullable = true) java.time.Instant emailVerifiedAt,
         @Schema(description = "Account có mật khẩu; Account chỉ dùng Google có giá trị false.", example = "true", requiredMode = Schema.RequiredMode.REQUIRED) boolean hasPassword,
+        @Schema(description="Vai trò hệ thống; quyền House lấy từ HouseMember", allowableValues={"USER","ADMIN"}, example="USER") com.hsmibot.account.entity.SystemRole systemRole,
         @Schema(description = "Thời điểm tạo theo UTC, không chứa offset trong JSON.", example = "2026-10-10T04:00:00") LocalDateTime createdAt,
         @Schema(description = "Thời điểm cập nhật theo UTC.", example = "2026-10-10T04:00:00") LocalDateTime updatedAt) {
         public static Profile from(Account a) {
             return new Profile(a.getAccountId(), a.getEmail(), a.getFullName(), a.getPhone(),
                 a.getAvatarUrl(), a.getStatus(), a.getEmailVerifiedAt() != null, a.getEmailVerifiedAt(),
-                a.getPasswordHash() != null, a.getCreatedAt(), a.getUpdatedAt());
+                a.getPasswordHash() != null, a.getSystemRole(), a.getCreatedAt(), a.getUpdatedAt());
         }
     }
     @Schema(name = "UpdateProfileRequest", description = "PUT thay thế các field editable; bỏ qua/null phone hoặc avatarUrl sẽ xóa giá trị.")
