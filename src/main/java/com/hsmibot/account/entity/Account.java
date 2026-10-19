@@ -47,6 +47,10 @@ public class Account extends AuditableEntity {
     @Enumerated(EnumType.STRING)
     private AccountStatus status;
 
+    @Column(name = "system_role", nullable = false)
+    @Enumerated(EnumType.STRING)
+    private SystemRole systemRole = SystemRole.USER;
+
     /** Used by an authorized lifecycle service, not exposed through profile updates. */
     public void deactivate() {
         status = AccountStatus.INACTIVE;

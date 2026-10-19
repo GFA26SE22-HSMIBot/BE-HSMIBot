@@ -29,8 +29,7 @@ public class AccountController {
     private final AuthController auth;
     public AccountController(AuthService service, AuthController auth) { this.service = service; this.auth = auth; }
 
-    @Operation(operationId = "getCurrentAccount", summary = "Lấy thông tin tài khoản hiện tại",
-        description = "Yêu cầu JWT của Account ACTIVE đã xác minh email. Account xác định từ sub của JWT, không nhận accountId từ client. Không cần membership/role trong House. Không trả password hash hoặc role.")
+    @Operation(operationId = "getCurrentAccount", summary = "Lấy thông tin tài khoản hiện tại")
     @ApiResponses({
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Thông tin account", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json", examples = @ExampleObject(value = ApiExamples.PROFILE))),
@@ -45,7 +44,6 @@ public class AccountController {
         return ApiResponse.of(service.me(Long.valueOf(jwt.getSubject())));
     }
     @Operation(operationId = "updateCurrentAccount", summary = "Cập nhật profile",
-        description = "Yêu cầu JWT của Account ACTIVE đã xác minh email. PUT thay thế fullName, phone, avatarUrl. phone/avatarUrl bỏ qua hoặc null sẽ bị xóa. Không cho sửa email/status/password/role; chưa upload ảnh.",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json",
             examples = @ExampleObject(name = "web", value = "{\"fullName\":\"Nguyễn An\",\"phone\":\"0901234567\",\"avatarUrl\":\"https://example.com/avatar.png\"}"))))
     @ApiResponses({
@@ -68,7 +66,6 @@ public class AccountController {
         return ApiResponse.of(service.update(Long.valueOf(jwt.getSubject()), request));
     }
     @Operation(operationId = "changeCurrentPassword", summary = "Đổi mật khẩu",
-        description = "Yêu cầu JWT của Account ACTIVE đã xác minh và có mật khẩu hiện tại đúng. Account chỉ dùng Google trả PASSWORD_NOT_SET; chưa hỗ trợ đặt mật khẩu lần đầu. Mật khẩu mới tối thiểu 8 ký tự Unicode, tối đa 72 byte UTF-8. Hash BCrypt, thu hồi toàn bộ refresh session, xóa cookie và yêu cầu login lại. Access JWT cũ còn hiệu lực tối đa 15 phút.",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json",
             examples = @ExampleObject(name = "web", value = "{\"currentPassword\":\"password123\",\"newPassword\":\"newpassword123\"}"))))
     @ApiResponses({

@@ -5,8 +5,8 @@ Use controller annotations rather than centralized path switches that overwrite 
 
 - Every controller has a module @Tag. Use Authentication, Accounts, House Management,
   Mapping, Workflow & Mission, and Alert, Media & History as applicable.
-- Every operation has a stable unique operationId, concise Vietnamese summary and description
-  covering purpose, authentication, required permissions, input rules and side effects.
+- Every operation has a stable unique operationId and concise Vietnamese summary. Omit
+  `@Operation.description`; keep detailed rules in parameter/schema/response documentation.
 - Document public endpoints explicitly without Bearer security; protected endpoints use bearerAuth.
   Hide injected AuthenticationPrincipal and servlet objects from caller parameters.
 - Describe headers, path/query parameters, required/optional behavior, defaults and accepted values.
@@ -20,7 +20,7 @@ Use controller annotations rather than centralized path switches that overwrite 
 - Web refresh is HttpOnly cookie based; mobile refresh uses JSON from native clients without
   Origin/Cookie. Swagger runs in web mode and uses {} for refresh/logout.
   Describe cookies, token rotation/reuse, expiry and logout/password-change effects.
-- Account never stores role. House permissions resolve accountId + houseId -> HouseMember.
+- Account stores only system_role USER/ADMIN. House permissions resolve accountId + houseId -> HouseMember; ADMIN cannot own/join any House or bypass House authorization.
   Document OWNER/MEMBER permissions for House endpoints and enforce them at runtime.
 - Expand documentation scanning for new modules; do not document endpoints that are not implemented.
 - Keep springdoc pinned to a version compatible with the project's Spring Boot major version.
@@ -36,7 +36,7 @@ Use controller annotations rather than centralized path switches that overwrite 
 
 ## Luồng và tiến độ dự án hiện tại
 
-Cập nhật: **2026-10-14** (Asia/Ho_Chi_Minh). Đây là snapshot từ mã nguồn và các lần kiểm tra
+Cập nhật: **2026-10-15** (Asia/Ho_Chi_Minh). Đây là snapshot từ mã nguồn và các lần kiểm tra
 đã thực hiện, không phải cam kết mọi dịch vụ/phần cứng đang hoạt động. Khi thay đổi nghiệp vụ,
 cập nhật snapshot này cùng implementation, Swagger và test. Không ghi credentials, OTP,
 token hoặc thông tin cá nhân thật vào tài liệu.
@@ -45,7 +45,7 @@ token hoặc thông tin cá nhân thật vào tài liệu.
 
 | Thành phần | Hiện trạng | Chưa hoàn thành |
 | --- | --- | --- |
-| Backend `BE-HSMIBot` | Account/Auth, House/HouseMember, lời mời SMTP, cấu hình nhà, FaceProfile/ảnh riêng tư, Swagger và test | Robot/Mission, đồng bộ AI/ROS và FE |
+| Backend `BE-HSMIBot` | Account/Auth, House/HouseMember, lời mời SMTP, cấu hình nhà, FaceProfile/ảnh riêng tư, Mapping, Workflow Definition Phase 5A, Swagger và test | Robot/Mission runtime, đồng bộ AI/ROS và FE |
 | Frontend `../FE-HSMIBot/web` | React/TypeScript, giao diện và mô phỏng bằng state/localStorage | Tích hợp API backend, Google SDK và robot thật |
 | Robot `../HSMIBot` | ROS, driver, motor, SLAM, navigation, camera, node giọng nói/AI | Tích hợp Account/House/Mission của backend; xác nhận vận hành trên phần cứng |
 | Mobile | Backend có token transport dành cho native mobile | Chưa thấy source mobile trong repo FE tại thời điểm rà soát |
@@ -66,7 +66,7 @@ giao diện, bảng/entity hoặc tên node ROS để khẳng định nghiệp v
   đã xác minh -> `ACTIVE`; chưa xác minh -> `PENDING_VERIFICATION`.
 - Helper vòng đời không phải API quản trị. Chưa có endpoint vô hiệu hóa/kích hoạt lại;
   việc sử dụng helper sau này phải nằm trong luồng có kiểm tra quyền.
-- `Account` và JWT không chứa role nhà. `House.owner_account_id` xác định chủ sở hữu;
+- `Account.system_role` chỉ chứa USER/ADMIN; JWT không chứa role nhà. `House.owner_account_id` xác định chủ sở hữu;
   quyền theo nhà phải tìm `HouseMember` bằng `accountId + houseId` rồi kiểm tra role.
 - Authorization theo House đã có: JWT -> Account đủ điều kiện -> membership ACTIVE -> OWNER/MEMBER.
   HouseMember còn đại diện người không có Account; account_id nullable, không cấp quyền đăng nhập.
@@ -208,7 +208,7 @@ Chưa có password recovery hoặc đặt mật khẩu lần đầu cho Google-o
 | Nhà | Đã có API tạo nhà/OWNER, thành viên, lời mời, phân quyền, AwayMode/threshold | Chuyển OWNER/xóa nhà; danh mục cảm biến chờ xác nhận phần cứng |
 | Robot | Robot, Telemetry | Pair/claim robot, trạng thái online, nhận telemetry và gửi lệnh |
 | Mapping | Đã có import, metadata/PNG, CRUD Zone/Endpoint/Group và export | Agent tự upload/reload, realtime/ROS và thay Map |
-| Workflow | Workflow, WorkflowTask, TaskStep | CRUD API, validation cấu hình, executor các bước |
+| Workflow | CRUD/version/lifecycle Workflow Definition, Task/Step ordering, contract JSONB và validation NAVIGATE theo Map | Mission executor, runtime context, retry và Robot Agent |
 | Schedule | Schedule | Cron engine, liên kết vận hành với workflow, kích hoạt nhiệm vụ |
 | Mission | Mission, MissionTask, MissionStep, MissionEvent | Tạo/chạy/hủy nhiệm vụ, tiến độ, retry, kết quả từ ROS |
 | Cảnh báo/media | MissionEvent, Media, Alert, AlertRecipient | Nhận sự kiện, lưu media, phân phối thông báo theo HouseMember |
@@ -373,3 +373,107 @@ Giữ /api/houses convention, Account không có role; không thay FE/Auth trans
 - Kiểm chứng: `mvn test -q` với PostgreSQL opt-in chạy 150 tests, 0 failures/errors/skipped.
   Bao gồm upload/rollback/orphan cleanup, hình học Zone, phân quyền, Swagger và ràng buộc V8;
   các schema PostgreSQL test tạm được dọn sau kiểm thử, không migrate schema ứng dụng thật.
+
+### 12. Phase 5A Workflow Definition — 2026-10-15
+
+- Workflow thuộc House; Account chỉ dùng cho `created_by_account_id`/`updated_by_account_id`.
+  OWNER quản lý toàn bộ definition; MEMBER ACTIVE chỉ đọc version ACTIVE của House.
+- Mỗi hàng Workflow là một version bất biến sau activation. Các version dùng chung UUID
+  `workflow_key`; `version_no` tăng dần và `previous_workflow_id` giữ lineage. PostgreSQL có
+  partial unique index để mỗi lineage chỉ có một ACTIVE.
+- Lifecycle: DRAFT được sửa/xóa nếu chưa bị tham chiếu; ACTIVE, INACTIVE và ARCHIVED không sửa.
+  Tạo version copy toàn bộ Task/Step và remap `stepId`; activate version mới khóa lineage và
+  chuyển ACTIVE cũ sang INACTIVE trong cùng transaction.
+- Task/Step chạy tuần tự theo `sequence_no`; tên có thể trùng. Reorder dùng endpoint riêng,
+  yêu cầu đủ ID không trùng và cập nhật nguyên tử. `timeout_seconds`, retry count/delay là cột riêng.
+- JSONB: Workflow `variable_contract`; Step `static_config`, `input_contract`, `output_mapping`.
+  Backend giới hạn 32/16/32/16 KiB tương ứng, root object và schemaVersion 1 khi activate.
+- Phase 5A chỉ hỗ trợ Step type NAVIGATE với MOVE_TO_POINT, PATROL_ZONE và DOCK. Contract API
+  dùng `endpointKey`, `zoneKey`, `dockEndpointKey`; validate key ACTIVE trong Map READY của House,
+  maxSpeed <= 0.20 m/s, pathPattern và capability WALL_FOLLOWING. Chưa gửi lệnh Robot Agent.
+- V9 không sửa V1-V8 và cố ý fail-fast nếu có Workflow legacy vì schema hiện tại không có nguồn
+  ánh xạ Workflow -> House đáng tin cậy. Không tự gán House, không xóa cột `version`/`param_in`/`param_out`.
+- Bổ sung 19 operation (18 scoped theo House và một capability endpoint), đưa tổng backend lên 80.
+  OpenAPI có operationId, security, success/error examples; test H2 bao phủ ownership, immutable
+  version, active swap, deep copy ID, reorder và NAVIGATE validation. PostgreSQL opt-in kiểm tra
+  V9 fail-fast và partial unique ACTIVE; chưa chạy trên database thật nếu biến PG_AUTH_TEST_URL vắng.
+- Không có WorkflowContext, Mission API/executor, ROS connector, retry runtime hoặc Web/Mobile UI
+  trong phase này. Phase 5C mới ánh xạ business key sang field snake_case của Robot Agent.
+
+### Mapping API theo Map ID — 2026-10-18
+
+- Giữ một Map/House; Zone, Endpoint và Group thuộc Map. Không đổi schema/Flyway.
+- Chỉ discovery `GET /api/houses/{houseId}/map` và import
+  `POST /api/houses/{houseId}/map/import` dùng House ID.
+- Metadata GET/PUT, image, export, zones, endpoints và endpoint-groups dùng
+  `/api/maps/{mapId}`. Đường dẫn tài nguyên theo House cũ và PUT Map theo House đã bỏ.
+- Service tìm Map bằng mapId, khóa House của Map rồi kiểm tra membership ACTIVE/OWNER.
+  Resource ID phải thuộc đúng Map; không suy ra Map từ House ID cho các thao tác này.
+- MapView.imageUrl trỏ `/api/maps/{mapId}/image`; vẫn cần Bearer, không public/static.
+- Snapshot Phase 4 ở trên là lịch sử; contract hiện tại xem mục này và README.
+
+
+### Phase 1 — Ổn định Backend, 2026-10-18
+
+Mục này cập nhật hiện trạng; các snapshot ở trên giữ lại theo lịch sử.
+
+- Security cho phép `/api/missions/**` với Bearer; service vẫn kiểm tra Account/House/membership ACTIVE.
+  OWNER/MEMBER có quyền Mission hiện có; chưa có executor hoặc điều khiển robot.
+- GET Mission dựng DTO trong transaction để tương thích open-in-view=false. Timestamp phát sinh dùng UTC.
+- Query Mission/Event dùng Specification, chỉ thêm filter có giá trị, tránh lỗi PostgreSQL với null timestamp.
+- Event idempotency key của Mission khác trả 409 MISSION_EVENT_KEY_CONFLICT, không trả dữ liệu event khác.
+  Gửi lại cùng Mission vẫn trả event cũ; giới hạn reason hủy là 500 ký tự.
+- Giữ nguyên JSON runtime: detail/create/action/event có data; ba list Mission/history/event trả Page trực tiếp.
+  Swagger có schema tương ứng, ẩn Principal/X-Account-Id và ghi rõ action hiện chỉ đổi trạng thái DB.
+- V9 Workflow giữ nguyên; V9 Alert/Media chuyển thành V15, V16 bổ sung alert.updated_at.
+  Không sửa nội dung V1–V14 còn lại. Clean build loại resource V9 cũ trong target/classes.
+- DB_* có ưu tiên trên SUPABASE_DB_*; FLYWAY_ENABLED mặc định false, ddl-auto vẫn validate.
+  Không bật Flyway tự động trên DB hiện tại chỉ vì test PostgreSQL qua.
+- Audit DB cấu hình chỉ đọc ngày 2026-10-18: history Flyway rỗng; 400 cột nghiệp vụ khớp định nghĩa
+  schema migration, thiếu riêng account.username legacy không được entity ánh xạ. Thiếu named CHECK
+  ck_account_status/ck_account_verification_state; chưa chứng nhận mọi constraint tương đương.
+  Cần backup/clone staging và reconciliation có kiểm thử trước baseline/rollout; không baseline V1/V16 tùy tiện.
+- scripts/audit-schema.sql đọc inventory/history/constraint/index trong transaction read-only.
+- Không thay .env, schema/history DB thật, FE/ROS hoặc phần cứng trong phase này.
+- Nghiệm thu: clean test với PostgreSQL 18.6 localhost riêng: 193 tests, 0 failures/errors/skipped;
+  gồm H2/unit và các suite PostgreSQL opt-in. Backend tạm tự migrate schema mới, validate thành công,
+  HTTP/JWT Mission lifecycle/history/event/list và Swagger JSON/YAML qua; đã tắt app sau kiểm tra.
+  Kết quả không chứng nhận rollout DB thật hoặc thực thi robot.
+
+
+## Phân quyền hai cấp — 2026-10-18
+
+- Thiết kế/triển khai: `docs/backend-authorization.md`, dựa trên ERD Conceptual/Logical người dùng cung cấp.
+- Account cũ/đăng ký mới là USER; OWNER/MEMBER chỉ thuộc HouseMember. ADMIN độc lập, không có membership.
+- Giữ House.owner_account_id đồng bộ với đúng một OWNER ACTIVE; chuyển quyền có xác thực lại và xác nhận người nhận.
+- ADMIN chỉ API hệ thống; không đọc FaceProfile/media/camera hoặc điều khiển robot. Khôi phục OWNER cần ADMIN khác phê duyệt.
+- MEMBER dùng chính sách House mặc định tắt cho history/media/live; Mission qua Binding được phép, chỉ điều khiển Mission tự tạo.
+- Workflow thư viện dùng bảng Definition/Version/Binding bổ sung; Binding materialize Workflow/Task/Step theo logical cũ.
+- Mission giữ workflow_id, thêm binding_id và execution_snapshot; dữ liệu cũ không tự đưa lên thư viện chung.
+- V17/V18 chỉ bổ sung schema, không tự chạy trên DB đang sử dụng. Chạy preflight và backup trước rollout.
+- Bootstrap/cấp/thu hồi ADMIN chỉ bằng AdminTool nội bộ; không hardcode secret hoặc mở API đăng ký ADMIN.
+- Luồng mới và cũ vẫn chưa kết nối robot thật; không mô tả cancel DB là xác nhận robot đã dừng.
+
+## Workflow Backend execution phase 1 — 2026-10-18
+
+- Baseline and limits: `docs/workflow-execution.md`, GFA 2026-10-16. Backend only.
+- Retain Definition/Version/Binding; runtime supports only NAVIGATE/MOVE_TO_POINT.
+  Catalog lists six types/twelve actions but does not imply runtime/robot support.
+- Bound Mission admission validates all enabled steps and local adapter availability,
+  reserves robot transactionally, snapshots config and creates runtime Task/Step.
+  No adapter returns 503; no production simulation. Legacy unbound Mission cannot start.
+- Executor sends via RobotExecutionPort outside DB transactions. Reservation and
+  dispatch journal persist; no blind retry, no queue, no forced release endpoint.
+- Timeout/restart/ambiguous delivery means RECONCILING and retains robot. Cancel
+  acceptance means CANCEL_REQUESTED, not terminal; physical result determines outcome.
+  Pause/resume return unsupported. DB history is not physical confirmation.
+- Context RAM is reconstructed from persisted step input/output; no context table.
+  Nonempty variable/input/output mappings and navigation retries are rejected in v1.
+- V19 is additive and not applied to application DB by this work. Flyway remains
+  opt-in. Dedicated PostgreSQL schemas test constraints and concurrency.
+- Recovery startup assumes one executor instance. No real Gateway/ROS/FE or hardware
+  changes; NOTIFY/CONDITION/other handlers await subsequent Backend phases.
+- Verification for this phase: full BE regression with dedicated PostgreSQL 18.6
+  test cluster passed 293 tests; final seven affected suites rerun passed 86 tests
+  (overlapping counts), no failures/errors/skips. Temporary cluster stopped.
+  Application DB and `.env` unchanged; hardware E2E remains unverified.

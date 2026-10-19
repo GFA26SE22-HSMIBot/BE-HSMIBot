@@ -26,6 +26,11 @@ public class GlobalExceptionHandler {
         return ResponseEntity.badRequest().body(new ApiError("INVALID_REQUEST", "Nội dung yêu cầu không hợp lệ."));
     }
 
+    @ExceptionHandler(org.springframework.orm.ObjectOptimisticLockingFailureException.class)
+    ResponseEntity<ApiError> stale(Exception e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiError("REVISION_CONFLICT", "Dữ liệu đã thay đổi; vui lòng tải lại."));
+    }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     ResponseEntity<ApiError> conflict(DataIntegrityViolationException e) {
         return ResponseEntity.status(HttpStatus.CONFLICT)

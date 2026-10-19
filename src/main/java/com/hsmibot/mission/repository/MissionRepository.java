@@ -7,9 +7,26 @@ import org.springframework.data.repository.query.Param;
 import java.time.LocalDateTime;
 import java.util.Optional;
 
-public interface MissionRepository extends JpaRepository<Mission, Long> {
+public interface MissionRepository extends JpaRepository<Mission, Long>, JpaSpecificationExecutor<Mission> {
+    Optional<Mission> findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(Long robotId,Long accountId,String requestKey);
+    boolean existsByRobotRobotIdAndStatusIn(Long robotId,java.util.Collection<String> statuses);
+    @Query("select m.robot.house.houseId from Mission m where m.missionId=:id")
+    Optional<Long> houseId(@Param("id") Long id);
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from Mission m where m.missionId=:id")
+    Optional<Mission> lock(@Param("id") Long id);
     @Query("select m from Mission m where m.missionId=:id and m.robot.house.houseId=:houseId")
     Optional<Mission> findInHouse(@Param("id") Long id, @Param("houseId") Long houseId);
-    @Query("select m from Mission m where m.robot.house.houseId=:houseId and (:status is null or m.status=:status) and (:robotId is null or m.robot.robotId=:robotId) and (:from is null or m.createdAt>=:from) and (:to is null or m.createdAt<:to)")
-    Page<Mission> search(@Param("houseId") Long houseId, @Param("status") String status, @Param("robotId") Long robotId, @Param("from") LocalDateTime from, @Param("to") LocalDateTime to, Pageable page);
+    default Page<Mission> search(Long houseId, String status, Long robotId,
+                                 LocalDateTime from, LocalDateTime to, Pageable page) {
+        return findAll((root, query, cb) -> {
+            var predicates = new java.util.ArrayList<jakarta.persistence.criteria.Predicate>();
+            predicates.add(cb.equal(root.get("robot").get("house").get("houseId"), houseId));
+            if (status != null) predicates.add(cb.equal(root.get("status"), status));
+            if (robotId != null) predicates.add(cb.equal(root.get("robot").get("robotId"), robotId));
+            if (from != null) predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), from));
+            if (to != null) predicates.add(cb.lessThan(root.get("createdAt"), to));
+            return cb.and(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
+        }, page);
+    }
 }

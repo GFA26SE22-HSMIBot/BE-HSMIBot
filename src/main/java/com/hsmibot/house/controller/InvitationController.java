@@ -23,7 +23,7 @@ public class InvitationController {
  private final InvitationService service;
  public InvitationController(InvitationService service){this.service=service;}
  private Long id(Jwt jwt){return Long.valueOf(jwt.getSubject());}
- @Operation(operationId="inviteHouseMember",summary="Mời thành viên",description="Chỉ OWNER; email chuẩn hóa, target tùy chọn là MEMBER ACTIVE chưa có Account cùng nhà. Hạn 7 ngày. Commit trước SMTP; mail lỗi vẫn 201 với FAILED. Không trả token mời.")
+ @Operation(operationId="inviteHouseMember",summary="Mời thành viên")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"invitationId\":500,\"houseId\":10,\"invitedEmail\":\"member@example.com\",\"status\":\"PENDING\",\"emailDeliveryStatus\":\"FAILED\",\"expiresAt\":\"2026-10-19T08:00:00Z\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="VALIDATION_FAILED, INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="VALIDATION_FAILED",value="{\"code\":\"VALIDATION_FAILED\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{\"email\":\"Không được để trống.\"}}"),@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -35,7 +35,7 @@ public class InvitationController {
  })
  @PostMapping(value="/{houseId}/invitations")
  public ResponseEntity<ApiResponse<InvitationView>> inviteHouseMember(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Valid @RequestBody InviteWrite body) { return ResponseEntity.status(201).body(ApiResponse.of(service.create(id(jwt),houseId,body))); }
- @Operation(operationId="listHouseInvitations",summary="Lời mời của nhà",description="Chỉ OWNER; trạng thái EXPIRED được cập nhật theo giờ server.")
+ @Operation(operationId="listHouseInvitations",summary="Lời mời của nhà")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"items\":[],\"page\":0,\"size\":20,\"totalElements\":0,\"totalPages\":0}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -45,7 +45,7 @@ public class InvitationController {
  })
  @GetMapping(value="/{houseId}/invitations")
  public ApiResponse<PageView<InvitationView>> listHouseInvitations(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="Trạng thái lời mời") @RequestParam(required=false) InvitationStatus status, @Parameter(description="Trang từ 0") @RequestParam(defaultValue="0") int page, @Parameter(description="1–100 bản ghi/trang") @RequestParam(defaultValue="20") int size) { return ApiResponse.of(service.ownerList(id(jwt),houseId,status,page,size)); }
- @Operation(operationId="listMyHouseInvitations",summary="Lời mời dành cho tôi",description="Không cần membership; lọc bằng email Account ACTIVE đã xác minh từ DB, không nhận email từ client.")
+ @Operation(operationId="listMyHouseInvitations",summary="Lời mời dành cho tôi")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"items\":[],\"page\":0,\"size\":20,\"totalElements\":0,\"totalPages\":0}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -54,7 +54,7 @@ public class InvitationController {
  })
  @GetMapping(value="/invitations/me")
  public ApiResponse<PageView<InvitationView>> listMyHouseInvitations(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="Trạng thái lời mời") @RequestParam(required=false) InvitationStatus status, @Parameter(description="Trang từ 0") @RequestParam(defaultValue="0") int page, @Parameter(description="1–100 bản ghi/trang") @RequestParam(defaultValue="20") int size) { return ApiResponse.of(service.mine(id(jwt),status,page,size)); }
- @Operation(operationId="acceptHouseInvitation",summary="Chấp nhận lời mời",description="Account/email lấy từ DB. Chỉ email khớp, PENDING còn hạn. Link target giữ face/ảnh; nếu không target tạo hoặc khôi phục membership cũ. Không tự bật face khi tham gia lại. Body không cần.")
+ @Operation(operationId="acceptHouseInvitation",summary="Chấp nhận lời mời")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"invitation\":{\"invitationId\":500,\"status\":\"ACCEPTED\"},\"membership\":{\"houseMemberId\":101,\"role\":\"MEMBER\",\"status\":\"ACTIVE\"}}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -65,7 +65,7 @@ public class InvitationController {
  })
  @PostMapping(value="/invitations/{invitationId}/accept")
  public ApiResponse<Accepted> acceptHouseInvitation(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID lời mời; không tự cấp quyền",example="500") @PathVariable Long invitationId) { return ApiResponse.of(service.accept(id(jwt),invitationId)); }
- @Operation(operationId="rejectHouseInvitation",summary="Từ chối lời mời",description="Chỉ Account có email khớp; PENDING còn hạn, một lần. Không tạo membership.")
+ @Operation(operationId="rejectHouseInvitation",summary="Từ chối lời mời")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"invitationId\":500,\"status\":\"REJECTED\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -76,7 +76,7 @@ public class InvitationController {
  })
  @PostMapping(value="/invitations/{invitationId}/reject")
  public ApiResponse<InvitationView> rejectHouseInvitation(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID lời mời; không tự cấp quyền",example="500") @PathVariable Long invitationId) { return ApiResponse.of(service.reject(id(jwt),invitationId)); }
- @Operation(operationId="revokeHouseInvitation",summary="Thu hồi lời mời",description="Chỉ OWNER; lời mời phải thuộc nhà, PENDING còn hạn.")
+ @Operation(operationId="revokeHouseInvitation",summary="Thu hồi lời mời")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"invitationId\":500,\"status\":\"REVOKED\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
@@ -87,7 +87,7 @@ public class InvitationController {
  })
  @PostMapping(value="/{houseId}/invitations/{invitationId}/revoke")
  public ApiResponse<InvitationView> revokeHouseInvitation(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID lời mời; không tự cấp quyền",example="500") @PathVariable Long invitationId) { return ApiResponse.of(service.revoke(id(jwt),houseId,invitationId)); }
- @Operation(operationId="resendInvitationEmail",summary="Gửi lại email mời",description="Chỉ OWNER, lời mời PENDING còn hạn. Cooldown 60s, 5/lời mời/giờ, 30/OWNER/giờ. Không gia hạn 7 ngày. SMTP lỗi 503 nhưng lời mời giữ nguyên.")
+ @Operation(operationId="resendInvitationEmail",summary="Gửi lại email mời")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"invitationId\":500,\"status\":\"PENDING\",\"emailDeliveryStatus\":\"SENT\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),

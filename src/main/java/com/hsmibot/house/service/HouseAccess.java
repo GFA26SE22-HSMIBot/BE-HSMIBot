@@ -21,7 +21,10 @@ public class HouseAccess {
     }
     public Account account(Long id) {
         var a=accounts.findById(id).orElseThrow(() -> error(401,"UNAUTHORIZED","Vui lòng đăng nhập lại."));
-        AuthService.requireEligible(a); return a;
+        AuthService.requireEligible(a);
+        if(a.getSystemRole()!=com.hsmibot.account.entity.SystemRole.USER)
+            throw error(403,"ADMIN_HOUSE_ACCESS_DENIED","ADMIN không được tham gia hoặc truy cập House.");
+        return a;
     }
     public House lock(Long id) {
         if(id==null || id<=0) throw error(400,"INVALID_REQUEST","ID phải là số dương.");

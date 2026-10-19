@@ -1,14 +1,16 @@
 # HSMIBot Backend
 
 Spring Boot 4.1.1, Java 21, PostgreSQL. Authentication is independent of House membership.
-Account has no role. House authorization will resolve accountId + houseId through HouseMember
-(OWNER/MEMBER) when House APIs are implemented. JWT has no role/permission claims.
+Account has no role. House authorization resolves accountId + houseId through an ACTIVE HouseMember
+(OWNER/MEMBER). JWT has no role/permission claims.
 
 ## Configuration and startup
 
 Set DB_URL, DB_USERNAME, DB_PASSWORD and JWT_SECRET through environment variables,
 or copy [.env.example](.env.example) to .env in the backend working directory.
 Spring imports that file as properties; use unquoted values without shell export statements.
+Existing SUPABASE_DB_URL/SUPABASE_DB_USERNAME/SUPABASE_DB_PASSWORD are supported as fallbacks;
+DB_* takes precedence. This allows the documented local configuration to override Supabase explicitly.
 The .env file is ignored by Git. Environment variables override its values.
 Generate a JWT signing secret using `openssl rand -base64 32`; do not commit the result.
 JWT_SECRET must decode to at least 32 random bytes. All backend instances must use the same secret.
@@ -24,46 +26,66 @@ OTP defaults to 10 minutes and a 60-second resend cooldown. Missing Google/OTP c
 does not prevent startup, but the corresponding endpoint returns 503; there is no insecure fallback.
 Never publish OTPs, ID tokens, SMTP credentials or signing keys in logs or Git.
 
-**Before starting this version against an existing database:** back up and review V3.
-Startup automatically applies pending Flyway migrations. V3 marks every legacy Account as
-unverified and revokes existing refresh sessions. This is intentional: users must verify and
-log in again. The code change itself does not apply V3 to your running database.
+### Database migration policy (2026-10-18)
 
-For a **new empty database**, migrations run automatically:
+Hibernate always uses `ddl-auto=validate`; it does not create/update the application schema.
+Flyway defaults to **disabled**, controlled by `FLYWAY_ENABLED=false`. This protects the existing
+configured database until its schema and migration history have been reconciled. Starting the
+application does not apply migrations unless explicitly enabled.
 
-```bash
-./mvnw spring-boot:run
-```
-
-For an **existing Hibernate-created database**, first back up and review its schema against V1.
-Do not apply V1 directly to existing tables or enable baseline-on-migrate globally.
-The database inspected on 2026-10-10 had 24 business tables, an empty flyway_schema_history,
-and zero accounts before the local database fix.
-The local database was subsequently baselined at V1 and migrated to V2 on 2026-10-10;
-its original empty history table was archived. Do not repeat baseline on this migrated database.
-After verifying the target DB_URL and schema, explicitly mark its existing schema as V1:
-
-If flyway_schema_history already exists but is empty (as in the inspected database),
-first run [scripts/prepare-legacy-baseline.sql](scripts/prepare-legacy-baseline.sql)
-using psql with `-v ON_ERROR_STOP=1`. It verifies the history is empty and renames
-that table and its indexes to archive them. Flyway refuses baseline over an existing empty
-history table. The script stops if real migration history exists.
+For a **new empty database**, supply DB_* for that database, JWT_SECRET and enable migrations:
 
 ```bash
-./mvnw flyway:baseline
-./mvnw flyway:info
-./mvnw spring-boot:run
+FLYWAY_ENABLED=true ./mvnw spring-boot:run
 ```
 
-Baseline writes only Flyway metadata; startup then applies pending V2/V3/V4 and Hibernate validates all entities.
-The Flyway Maven commands require all three DB_* environment variables (the plugin does not
-load Spring's .env import). Use baseline only on a reviewed
-legacy schema matching V1, never to bypass migration errors.
-V2 rejects null/blank emails, missing names/password hashes, unsupported account status
-and duplicate normalized emails before altering data. It normalizes emails, adds constraints
-and creates refresh_token. The unused legacy username column is deliberately retained;
-it is not mapped to Account and is never accepted/returned by these APIs.
-Legacy data problems require explicit remediation; do not delete accounts to make migrations pass.
+V1–V16 then run before Hibernate validation. Keep baseline-on-migrate disabled.
+Migration V9 is the existing Workflow definition migration; the conflicting Alert/Media migration
+has moved to V15. V16 adds the missing `alert.updated_at` audit timestamp without rewriting records.
+V1–V14 SQL content, including V9 Workflow, is unchanged by phase 1.
+A renamed resource can linger in target/classes: use `./mvnw clean test` after this change.
+
+For an **existing database**, inspect its exact target/schema read-only before migration:
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -f scripts/audit-schema.sql
+```
+
+Supply connection details securely through your usual PostgreSQL environment, and set the intended
+search_path if it is not public. The script reads history, column types/nullability, constraints and
+indexes, never business rows. Compare against a disposable database migrated from these sources.
+Do not baseline V1, baseline V16, repair checksums or replay V3/V4 solely to bypass an error.
+V3 intentionally resets legacy verification/revokes sessions; V8/V9 and V11–V13 reject some populated
+legacy tables because their conversion cannot be inferred safely.
+
+The configured database inspected read-only on 2026-10-18 has an **empty** flyway_schema_history,
+although current application columns already exist. Its 400 business columns match the migrated
+reference's definitions; the reference additionally retains the unmapped legacy account.username.
+Named Account CHECK constraints from V4 are absent; other equivalent constraints have not been
+fully established. Presence of columns does not certify the complete migration state.
+Keep Flyway disabled there. Back up, clone to staging, review data/constraints/triggers/indexes,
+implement and test an explicit reconciliation, then approve a baseline/rollout for that exact schema.
+No live schema or migration history was modified during phase 1.
+
+The Maven Flyway plugin uses exported DB_URL/DB_USERNAME/DB_PASSWORD and does not import .env.
+The historical [V1 baseline preparation script](scripts/prepare-legacy-baseline.sql) applies only to
+a reviewed schema matching V1; it is not the procedure for the current configured database.
+
+### Mission API stabilization
+
+`/api/missions/**` now requires Bearer authentication and passes through ACTIVE Account/House
+membership checks. OWNER and MEMBER have the existing Mission permissions; X-Account-Id cannot
+replace authentication or override JWT identity. Reading Mission details builds the DTO inside the
+transaction with open-in-view disabled. Optional date filters work on PostgreSQL without untyped
+null parameters. Event keys remain globally unique; replay on the same Mission returns the existing
+event, whereas using another Mission's key returns 409 MISSION_EVENT_KEY_CONFLICT without exposing it.
+Mission-generated timestamps use UTC; cancel reasons are limited to the history column's 500 characters.
+
+Success responses for detail/create/transitions/events use `{ "data": ... }`. The existing list,
+history and event-list responses remain direct Spring Page JSON (`content`, `totalElements`, etc.).
+Swagger documents their separate schemas and hides internal identity parameters.
+Start/pause/resume/cancel currently update database state only; they do not execute or stop robot actions.
+The Workflow Executor and Gateway server remain later phases.
 
 ## API contract
 
@@ -272,6 +294,16 @@ accepts an HSMIBot JWT and does not open Google login itself.
 
 ## Verification
 
+Phase 1 acceptance on 2026-10-18: `./mvnw clean test -q` with PG_AUTH_TEST_* pointing to a
+fresh localhost PostgreSQL 18.6 instance: **193 tests, 0 failures, 0 errors, 0 skipped**.
+This includes H2/unit tests and all opt-in PostgreSQL suites with Flyway + Hibernate validate.
+A separate temporary application on localhost:18089 migrated a new schema and passed actual
+HTTP/JWT checks for Mission create/get/lifecycle/history/events/lists, outsider denial,
+idempotent replay, invalid transition and public OpenAPI JSON/YAML. It was stopped afterwards.
+The configured live database was inspected read-only; these results do not certify a live migration
+or any Robot/Gateway execution. Surefire reports are generated under target/surefire-reports.
+
+
 ```bash
 ./mvnw test
 ```
@@ -280,15 +312,20 @@ Default tests use isolated H2, no external database, and do not run PostgreSQL m
 To verify real migrations, Hibernate validate and the same API/concurrency tests on PostgreSQL:
 
 ```bash
-export PG_AUTH_TEST_URL='jdbc:postgresql://localhost:5432/hsmibot-db'
+export PG_AUTH_TEST_URL='jdbc:postgresql://localhost:5432/hsmibot_test'
 export PG_AUTH_TEST_USERNAME='postgres'
 # Export PG_AUTH_TEST_PASSWORD securely.
 ./mvnw test
 ```
 
-The opt-in PostgreSQL tests create unique auth_test_* schemas and drop only those test schemas
+Use a dedicated disposable PostgreSQL database. The opt-in PostgreSQL tests create unique
+auth_test_*, identity_test_*, house_test_*, mapping_test_*, workflow_test_* and mission_test_* schemas
+and drop only those test schemas
 after the run. They never migrate public or write real account data.
-Tests cover normalization, duplicates, BCrypt, Unicode limits, JWT tampering/expiry/issuer,
+Mockito is loaded as a test JVM agent through Surefire, avoiding runtime self-attachment on JDK 21.
+Mission tests exercise HTTP handlers with signed JWTs on H2 and PostgreSQL: house access, lifecycle,
+history, optional filters, event replay/cross-Mission key conflicts and validation.
+Tests also cover normalization, duplicates, BCrypt, Unicode limits, JWT tampering/expiry/issuer,
 profile scope, password changes, refresh expiry/rotation/reuse, device-scoped logout,
 logout-all, inactive accounts, concurrent refresh and web/mobile CSRF boundaries.
 Legacy migration tests also verify baseline with preserved data and transactional rejection of duplicate emails.
@@ -299,6 +336,39 @@ signature/audience/issuer/expiry checks without calling Google. Email tests neve
 PostgresIdentityIntegrationTest repeats the identity suite in its own isolated schema;
 Migration tests verify legacy verification, refresh revocation, V4 lifecycle conversion and
 transactional rejection of inconsistent data without deleting accounts.
+
+## Phase 5A — Workflow Definition
+
+Phase 5A implements backend definition management only. It does not create or execute Missions,
+hold a runtime WorkflowContext, publish ROS commands, or apply timeout/retry behavior.
+
+- Workflow is owned by a House. OWNER can create/edit DRAFT definitions, reorder Task/Step,
+  validate, activate/deactivate/archive, and create immutable versions. MEMBER can read ACTIVE only.
+- Each version has a shared `workflowKey`, increasing `versionNo`, and optional previous version.
+  Activating a DRAFT atomically changes the old ACTIVE version in that lineage to INACTIVE.
+- NAVIGATE supports `MOVE_TO_POINT`, `PATROL_ZONE`, and `DOCK`. API contracts use business keys
+  (`endpointKey`, `zoneKey`, `dockEndpointKey`) and validate them against the House's READY Map.
+- `timeoutSeconds`, `retryCount`, and `retryDelaySeconds` are dedicated Step fields.
+  `variableContract`, `staticConfig`, `inputContract`, and `outputMapping` are definition JSON only.
+
+Main routes:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET / POST | `/api/houses/{houseId}/workflows` | List visible versions / create DRAFT v1 |
+| GET / PUT / DELETE | `/api/houses/{houseId}/workflows/{workflowId}` | Read tree / edit or delete eligible DRAFT |
+| POST | `/api/houses/{houseId}/workflows/{workflowId}/versions` | Deep-copy ACTIVE/INACTIVE into a new DRAFT |
+| POST | `/api/houses/{houseId}/workflows/{workflowId}/validate` | Validate definition without changing state |
+| POST | `/api/houses/{houseId}/workflows/{workflowId}/{activate,deactivate,archive}` | Lifecycle transition |
+| POST / PUT / DELETE | `/api/houses/{houseId}/workflows/{workflowId}/tasks[...]` | Task CRUD |
+| POST / PUT / DELETE | `/api/houses/{houseId}/workflows/{workflowId}/tasks/{taskId}/steps[...]` | Step CRUD |
+| PUT | `.../tasks/order` and `.../tasks/{taskId}/steps/order` | Atomic ordering with the complete ID set |
+| GET | `/api/workflow-capabilities` | Supported contract metadata |
+
+Migration V9 deliberately aborts if legacy Workflow rows exist because V1-V8 contain no reliable
+Workflow-to-House mapping. Resolve that data explicitly before migration; V9 never assigns the first
+House or silently deletes legacy definitions. It retains the old `version`, `param_in`, and `param_out`
+columns for a later verified cleanup.
 
 ## House, HouseMember and private FaceProfile APIs
 
@@ -422,12 +492,18 @@ membership behavior is unchanged. No device provisioning, Agent auto-upload/relo
 deployments/ACK, WebSocket, SLAM or navigation is implemented in this phase.
 
 All routes use Bearer JWT and DB membership. OWNER writes/exports; ACTIVE MEMBER reads.
-Base: `/api/houses/{houseId}/map`.
+House discovery/import: `GET /api/houses/{houseId}/map` and
+`POST /api/houses/{houseId}/map/import`. Discovery returns `mapId`.
+All operations on an existing Map use `/api/maps/{mapId}`. Authorization resolves
+Map -> House -> ACTIVE HouseMember; OWNER writes/exports, MEMBER reads.
+The old house-scoped resource paths and `PUT /api/houses/{houseId}/map` have been removed.
+One Map per House and Zone -> Map database relationships are unchanged; no migration is needed.
 
-| Method | Suffix | Purpose |
+| Method | Path (relative resource paths start at `/api/maps/{mapId}`) | Purpose |
 | --- | --- | --- |
-| POST | /import | OWNER imports the complete robot bundle in one multipart request |
-| GET / PUT | (base) | Read metadata / rename only |
+| POST | `/api/houses/{houseId}/map/import` | OWNER imports the complete robot bundle |
+| GET | `/api/houses/{houseId}/map` | Discover the House's Map and its mapId |
+| GET / PUT | (base) | Read metadata / OWNER renames only |
 | GET | /image | Private PNG, Bearer required, Cache-Control no-store |
 | GET | /export | OWNER ZIP of current endpoints.yaml and zones.yaml |
 | GET / POST | /zones | List/create Zone |
@@ -439,7 +515,7 @@ Base: `/api/houses/{houseId}/map`.
 | PUT | /endpoint-groups/{groupId}/members | Replace ordered Endpoint IDs atomically |
 
 Swagger tag: Mapping. Login, Authorize with access token, create/use a House where you are OWNER,
-then POST /import using fields mapName, pgmFile, mapYamlFile, endpointsYamlFile, zonesYamlFile.
+then POST `/api/houses/{houseId}/map/import` using fields mapName, pgmFile, mapYamlFile, endpointsYamlFile, zonesYamlFile.
 Import is manual OWNER upload of robot-generated files, not autonomous HTTP from Robot Agent.
 File parts are required; empty configuration uses `endpoints: {}` / `zones: {}`, not empty files.
 PGM P2/P5 supports 8/16-bit samples, max 25 MiB (26,214,400 bytes), max 25 million pixels.
@@ -519,3 +595,15 @@ Implementation references:
 [Google ID-token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token),
 [Spring Boot Mail](https://docs.spring.io/spring-boot/4.0/reference/io/email.html),
 [Google App Passwords](https://support.google.com/accounts/answer/185833).
+
+## Phân quyền ADMIN / OWNER / MEMBER
+
+Thiết kế, API, bootstrap ADMIN, migration và kiểm thử: [Phân quyền backend](docs/backend-authorization.md).
+
+### Workflow Backend execution (phase 1)
+
+Backend has an execution port and durable runtime for `NAVIGATE/MOVE_TO_POINT`,
+with robot reservation, dispatch/results, cancellation and restart reconciliation.
+The default adapter is unavailable (503); no real robot connector or simulation
+is enabled in production. See [execution contract and rollout limits](docs/workflow-execution.md)
+for APIs, V19 migration, state semantics and dedicated database tests.

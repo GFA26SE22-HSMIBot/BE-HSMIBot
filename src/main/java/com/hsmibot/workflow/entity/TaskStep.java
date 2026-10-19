@@ -10,6 +10,11 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import java.util.Map;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -36,8 +41,15 @@ public class TaskStep extends AuditableEntity {
     @Column(name = "step_type")
     private String stepType;
 
-    @Column(name = "action")
+    @Column(name = "action", nullable=false)
     private String action;
+
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name="static_config",columnDefinition="jsonb",nullable=false)
+    private Map<String,Object> staticConfig;
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name="input_contract",columnDefinition="jsonb",nullable=false)
+    private Map<String,Object> inputContract;
+    @JdbcTypeCode(SqlTypes.JSON) @Column(name="output_mapping",columnDefinition="jsonb",nullable=false)
+    private Map<String,Object> outputMapping;
 
     @Column(name = "description", columnDefinition = "text")
     private String description;
@@ -63,6 +75,6 @@ public class TaskStep extends AuditableEntity {
     @Column(name = "condition_expression")
     private String conditionExpression;
 
-    @Column(name = "status")
-    private String status;
+    @Column(name = "status") @Enumerated(EnumType.STRING)
+    private DefinitionStatus status;
 }

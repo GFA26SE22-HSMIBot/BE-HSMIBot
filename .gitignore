@@ -40,3 +40,6 @@ build/
 # Private face files must never enter Git.
 var/private-faces/
 var/private-maps/
+
+# Database backups contain private application data.
+var/backups/

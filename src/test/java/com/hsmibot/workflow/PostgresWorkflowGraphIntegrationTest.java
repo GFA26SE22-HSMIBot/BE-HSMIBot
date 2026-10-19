@@ -64,8 +64,8 @@ class PostgresWorkflowGraphIntegrationTest {
         House house = new House(); house.setOwnerAccount(account); house.setHouseName("Workflow House"); house.setStatus("ACTIVE"); house=houses.save(house);
         HouseMember member = new HouseMember(); member.setHouse(house); member.setAccount(account); member.setRole(MemberRole.OWNER); member.setStatus(MemberStatus.ACTIVE); member.setDisplayName(account.getFullName()); member.setJoinedAt(LocalDateTime.now()); members.save(member);
         Robot robot = new Robot(); robot.setHouse(house); robot.setRobotName("Gateway Robot"); robot.setStatus("ONLINE"); robot=robots.save(robot);
-        Workflow workflow = new Workflow(); workflow.setWorkflowName("Gateway graph"); workflow.setStatus("ACTIVE"); workflow.setVersion("1"); workflow=workflows.save(workflow);
-        WorkflowTask task = new WorkflowTask(); task.setWorkflow(workflow); task.setTaskName("One task"); task.setSequenceNo(1); task.setRequired(true); task.setStatus("ACTIVE"); task=tasks.save(task);
+        Workflow workflow = new Workflow(); workflow.setWorkflowName("Gateway graph"); workflow.setStatus(WorkflowStatus.ACTIVE); workflow.setVersion("1"); workflow=workflows.save(workflow);
+        WorkflowTask task = new WorkflowTask(); task.setWorkflow(workflow); task.setTaskName("One task"); task.setSequenceNo(1); task.setRequired(true); task.setStatus(DefinitionStatus.ENABLED); task=tasks.save(task);
         TaskStep robotStep = new TaskStep(); robotStep.setWorkflowTask(task); robotStep.setStepName("receive"); robotStep.setStepType("COMMUNICATE"); robotStep.setAction("RECEIVE_COMMAND"); robotStep.setSequenceNo(1); robotStep.setParamIn("{\"input_type\":\"TEXT\"}"); robotStep.setTimeoutSeconds(60); robotStep=steps.save(robotStep);
         TaskStep backendStep = new TaskStep(); backendStep.setWorkflowTask(task); backendStep.setStepName("log"); backendStep.setStepType("NOTIFY"); backendStep.setAction("LOG_EVENT"); backendStep.setSequenceNo(2); backendStep.setParamIn("{\"event_type\":\"ROBOT_ACKED\",\"severity\":\"INFO\",\"description\":\"Gateway result received\"}"); backendStep.setTimeoutSeconds(60); backendStep=steps.save(backendStep);
 

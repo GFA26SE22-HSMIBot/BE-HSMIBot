@@ -33,14 +33,17 @@ public class MappingService {
    tx=new TransactionTemplate(manager);tx.setTimeout(60);
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
- private RobotMap map(Long id,Long hid,boolean owner){
-   access.lock(hid);if(owner)access.owner(id,hid);else access.member(id,hid);
-   return maps.findByHouseHouseId(hid).orElseThrow(()->error(404,"MAP_NOT_FOUND","Nhà chưa có Map."));
+ private RobotMap map(Long id,Long mapId,boolean owner){
+   positive(mapId);
+   var m=maps.findById(mapId).orElseThrow(()->error(404,"MAP_NOT_FOUND","Không tìm thấy Map."));
+   Long houseId=m.getHouse().getHouseId();
+   access.lock(houseId);if(owner)access.owner(id,houseId);else access.member(id,houseId);
+   return m;
  }
  private MapView view(RobotMap m) {
    return new MapView(m.getMapId(),m.getHouse().getHouseId(),m.getMapName(),m.getRobotMapKey(),m.getFrameId(),
      m.getStatus(),m.getResolution(),m.getOriginX(),m.getOriginY(),m.getOriginYaw(),m.getWidth(),m.getHeight(),
-     "/api/houses/"+m.getHouse().getHouseId()+"/map/image");
+     "/api/maps/"+m.getMapId()+"/image");
  }
  public synchronized MapView importMap(Long id,Long hid,String name,MultipartFile pgm,MultipartFile yaml,MultipartFile ep,MultipartFile zone) {
    if(name==null||name.isBlank()||name.strip().length()>255)throw error(400,"INVALID_REQUEST","Tên Map cần 1–255 ký tự.");
@@ -63,9 +66,13 @@ public class MappingService {
      throw failed;
    }
  }
- @Transactional public MapView get(Long id,Long hid){return view(map(id,hid,false));}
- @Transactional public MapView rename(Long id,Long hid,MapWrite b){var m=map(id,hid,true);m.setMapName(b.mapName());m.setUpdatedAt(now());return view(maps.save(m));}
- @Transactional public byte[] image(Long id,Long hid){return storage.read(map(id,hid,false).getBundleKey(),"map.png");}
+ @Transactional public MapView getByHouse(Long id,Long hid){
+   access.lock(hid);access.member(id,hid);
+   return view(maps.findByHouseHouseId(hid).orElseThrow(()->error(404,"MAP_NOT_FOUND","Nhà chưa có Map.")));
+ }
+ @Transactional public MapView get(Long id,Long mapId){return view(map(id,mapId,false));}
+ @Transactional public MapView rename(Long id,Long mapId,MapWrite b){var m=map(id,mapId,true);m.setMapName(b.mapName());m.setUpdatedAt(now());return view(maps.save(m));}
+ @Transactional public byte[] image(Long id,Long mapId){return storage.read(map(id,mapId,false).getBundleKey(),"map.png");}
  private Zone zone(RobotMap m,Long zid){
    positive(zid);return zones.findByMapMapIdAndZoneId(m.getMapId(),zid).orElseThrow(()->error(404,"ZONE_NOT_FOUND","Zone không thuộc Map."));
  }
@@ -104,38 +111,38 @@ public class MappingService {
    var e=new Endpoint();e.setMap(m);e.setEndpointKey(b.endpointKey());e.setStatus("ACTIVE");e.setCreatedAt(now());write(e,body);return endpoints.saveAndFlush(e);
  }
  private void write(Endpoint e,EndpointWrite b){e.setEndpointName(b.name());e.setFrameId(b.frameId());e.setPositionX(b.x());e.setPositionY(b.y());e.setOrientation(b.yaw());e.setUpdatedAt(now());}
- @Transactional public List<ZoneView> zones(Long id,Long hid){var m=map(id,hid,false);return zones.findByMapMapIdOrderByZoneId(m.getMapId()).stream().map(this::view).toList();}
- @Transactional public ZoneView zone(Long id,Long hid,Long zid){return view(zone(map(id,hid,false),zid));}
- @Transactional public ZoneView addZone(Long id,Long hid,ZoneCreate b){return view(insertZone(map(id,hid,true),b));}
- @Transactional public ZoneView updateZone(Long id,Long hid,Long zid,ZoneWrite b){
-   var m=map(id,hid,true);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);return view(zones.saveAndFlush(z));}
- @Transactional public Deleted deleteZone(Long id,Long hid,Long zid){
-   var z=zone(map(id,hid,true),zid);
+ @Transactional public List<ZoneView> zones(Long id,Long mapId){var m=map(id,mapId,false);return zones.findByMapMapIdOrderByZoneId(m.getMapId()).stream().map(this::view).toList();}
+ @Transactional public ZoneView zone(Long id,Long mapId,Long zid){return view(zone(map(id,mapId,false),zid));}
+ @Transactional public ZoneView addZone(Long id,Long mapId,ZoneCreate b){return view(insertZone(map(id,mapId,true),b));}
+ @Transactional public ZoneView updateZone(Long id,Long mapId,Long zid,ZoneWrite b){
+   var m=map(id,mapId,true);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);return view(zones.saveAndFlush(z));}
+ @Transactional public Deleted deleteZone(Long id,Long mapId,Long zid){
+   var z=zone(map(id,mapId,true),zid);
    if(jdbc.queryForObject("select count(*) from robot where current_zone_id=?",Long.class,zid)>0||
      jdbc.queryForObject("select count(*) from mission_event where detected_zone_id=?",Long.class,zid)>0)
      throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");
    zones.delete(z);zones.flush();return new Deleted(zid);
  }
- @Transactional public List<EndpointView> endpoints(Long id,Long hid){var m=map(id,hid,false);return endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()).stream().map(this::view).toList();}
- @Transactional public EndpointView endpoint(Long id,Long hid,Long eid){return view(endpoint(map(id,hid,false),eid));}
- @Transactional public EndpointView addEndpoint(Long id,Long hid,EndpointCreate b){return view(insertEndpoint(map(id,hid,true),b));}
- @Transactional public EndpointView updateEndpoint(Long id,Long hid,Long eid,EndpointWrite b){
-   var m=map(id,hid,true);var e=endpoint(m,eid);validateEndpoint(m,b);write(e,b);return view(endpoints.saveAndFlush(e));}
- @Transactional public Deleted deleteEndpoint(Long id,Long hid,Long eid){
-   var e=endpoint(map(id,hid,true),eid);if(members.existsByEndpointEndpointId(eid))throw error(409,"RESOURCE_IN_USE","Endpoint đang nằm trong Group.");
+ @Transactional public List<EndpointView> endpoints(Long id,Long mapId){var m=map(id,mapId,false);return endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()).stream().map(this::view).toList();}
+ @Transactional public EndpointView endpoint(Long id,Long mapId,Long eid){return view(endpoint(map(id,mapId,false),eid));}
+ @Transactional public EndpointView addEndpoint(Long id,Long mapId,EndpointCreate b){return view(insertEndpoint(map(id,mapId,true),b));}
+ @Transactional public EndpointView updateEndpoint(Long id,Long mapId,Long eid,EndpointWrite b){
+   var m=map(id,mapId,true);var e=endpoint(m,eid);validateEndpoint(m,b);write(e,b);return view(endpoints.saveAndFlush(e));}
+ @Transactional public Deleted deleteEndpoint(Long id,Long mapId,Long eid){
+   var e=endpoint(map(id,mapId,true),eid);if(members.existsByEndpointEndpointId(eid))throw error(409,"RESOURCE_IN_USE","Endpoint đang nằm trong Group.");
    endpoints.delete(e);endpoints.flush();return new Deleted(eid);
  }
- @Transactional public List<GroupView> groups(Long id,Long hid){var m=map(id,hid,false);return groups.findByMapMapIdOrderByEndpointGroupId(m.getMapId()).stream().map(this::view).toList();}
- @Transactional public GroupView group(Long id,Long hid,Long gid){return view(group(map(id,hid,false),gid));}
- @Transactional public GroupView addGroup(Long id,Long hid,GroupWrite b){
-   var m=map(id,hid,true);var g=new EndpointGroup();g.setMap(m);g.setGroupName(b.name());g.setDescription(b.description());
+ @Transactional public List<GroupView> groups(Long id,Long mapId){var m=map(id,mapId,false);return groups.findByMapMapIdOrderByEndpointGroupId(m.getMapId()).stream().map(this::view).toList();}
+ @Transactional public GroupView group(Long id,Long mapId,Long gid){return view(group(map(id,mapId,false),gid));}
+ @Transactional public GroupView addGroup(Long id,Long mapId,GroupWrite b){
+   var m=map(id,mapId,true);var g=new EndpointGroup();g.setMap(m);g.setGroupName(b.name());g.setDescription(b.description());
    g.setStatus("ACTIVE");g.setCreatedAt(now());g.setUpdatedAt(now());return view(groups.saveAndFlush(g));
  }
- @Transactional public GroupView updateGroup(Long id,Long hid,Long gid,GroupWrite b){
-   var g=group(map(id,hid,true),gid);g.setGroupName(b.name());g.setDescription(b.description());g.setUpdatedAt(now());return view(groups.saveAndFlush(g));
+ @Transactional public GroupView updateGroup(Long id,Long mapId,Long gid,GroupWrite b){
+   var g=group(map(id,mapId,true),gid);g.setGroupName(b.name());g.setDescription(b.description());g.setUpdatedAt(now());return view(groups.saveAndFlush(g));
  }
- @Transactional public GroupView groupMembers(Long id,Long hid,Long gid,GroupMembers b){
-   var m=map(id,hid,true);var g=group(m,gid);
+ @Transactional public GroupView groupMembers(Long id,Long mapId,Long gid,GroupMembers b){
+   var m=map(id,mapId,true);var g=group(m,gid);
    if(new HashSet<>(b.endpointIds()).size()!=b.endpointIds().size())throw error(400,"INVALID_REQUEST","Endpoint không được lặp trong Group.");
    var selected=b.endpointIds().stream().map(eid->endpoint(m,eid)).toList();
    members.deleteAll(members.findByEndpointGroupEndpointGroupIdOrderBySequenceNo(gid));members.flush();
@@ -143,11 +150,11 @@ public class MappingService {
      v.setEndpointGroup(g);v.setEndpoint(selected.get(i));v.setMapId(m.getMapId());v.setSequenceNo(i);v.setRequired(true);members.save(v);}
    members.flush();return view(g);
  }
- @Transactional public Deleted deleteGroup(Long id,Long hid,Long gid){
-   var g=group(map(id,hid,true),gid);members.deleteAll(members.findByEndpointGroupEndpointGroupIdOrderBySequenceNo(gid));members.flush();groups.delete(g);groups.flush();return new Deleted(gid);
+ @Transactional public Deleted deleteGroup(Long id,Long mapId,Long gid){
+   var g=group(map(id,mapId,true),gid);members.deleteAll(members.findByEndpointGroupEndpointGroupIdOrderBySequenceNo(gid));members.flush();groups.delete(g);groups.flush();return new Deleted(gid);
  }
- @Transactional public byte[] export(Long id,Long hid){
-   var m=map(id,hid,true);var ep=new LinkedHashMap<String,Object>();var zs=new LinkedHashMap<String,Object>();
+ @Transactional public byte[] export(Long id,Long mapId){
+   var m=map(id,mapId,true);var ep=new LinkedHashMap<String,Object>();var zs=new LinkedHashMap<String,Object>();
    for(var e:endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()))
      ep.put(e.getEndpointKey(),Map.of("x",e.getPositionX().doubleValue(),"y",e.getPositionY().doubleValue(),"yaw",e.getOrientation().doubleValue(),"frame_id",e.getFrameId()));
    for(var z:zones.findByMapMapIdOrderByZoneId(m.getMapId())){
