@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Optional;
 
 public interface AlertRecipientRepository extends JpaRepository<AlertRecipient, Long> {
+    @Query("select count(ar) from AlertRecipient ar where ar.houseMember.account.accountId = :accountId and ar.readAt is null")
+    long countUnreadForAccount(@Param("accountId") Long accountId);
     int countByAlertAlertId(Long alertId);
     Optional<AlertRecipient> findByAlertAlertIdAndHouseMemberAccountAccountId(Long alertId, Long accountId);
     List<AlertRecipient> findByAlertAlertIdInAndHouseMemberAccountAccountId(Collection<Long> alertIds, Long accountId);

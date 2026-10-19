@@ -1,0 +1,4 @@
+package com.hsmibot.workflow.entity;
+import com.hsmibot.robot.entity.Robot; import jakarta.persistence.*; import lombok.*; import java.time.LocalDateTime;
+@Entity @Table(name="gateway_command") @Getter @Setter @NoArgsConstructor
+public class GatewayCommand { @Id @GeneratedValue(strategy=GenerationType.IDENTITY) @Column(name="command_id") Long commandId; @ManyToOne(fetch=FetchType.LAZY) @JoinColumn(name="robot_id") Robot robot; @OneToOne(fetch=FetchType.LAZY) @JoinColumn(name="step_run_id") StepRun stepRun; @Column(name="command_key",unique=true) String commandKey; String action; @Column(columnDefinition="text") String payload; String status; @Column(name="expires_at") LocalDateTime expiresAt; @Column(name="delivered_at") LocalDateTime deliveredAt; @Column(name="acked_at") LocalDateTime ackedAt; int attempts; @Column(name="created_at") LocalDateTime createdAt; }

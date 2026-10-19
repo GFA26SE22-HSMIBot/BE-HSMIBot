@@ -7,4 +7,5 @@ public interface WorkflowTaskRepository extends JpaRepository<WorkflowTask,Long>
  Optional<WorkflowTask> findByWorkflowWorkflowIdAndWorkflowTaskId(Long workflowId,Long taskId);
  long countByWorkflowWorkflowId(Long workflowId);
  void deleteByWorkflowWorkflowId(Long workflowId);
+ List<WorkflowTask> findByWorkflowWorkflowIdOrderBySequenceNoAsc(Long workflowId);
 }

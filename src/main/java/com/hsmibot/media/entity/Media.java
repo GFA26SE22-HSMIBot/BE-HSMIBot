@@ -28,4 +28,11 @@ public class Media {
     @Column(name = "duration") private Integer duration;
     @Column(name = "captured_at") private LocalDateTime capturedAt;
     @Column(name = "created_at") private LocalDateTime createdAt;
+    @Column(name = "upload_status") private String uploadStatus;
+    @Column(name = "upload_error", columnDefinition = "text") private String uploadError;
+    @Column(name = "uploaded_at") private LocalDateTime uploadedAt;
+    @Column(name = "object_key", length = 512) private String objectKey;
+    @Column(name = "storage_url", columnDefinition = "text") private String storageUrl;
+    @Column(name = "upload_attempt") private Integer uploadAttempt;
+    @Column(name = "last_upload_attempt_at") private LocalDateTime lastUploadAttemptAt;
 }

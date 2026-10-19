@@ -42,7 +42,10 @@ public class AlertController {
             @RequestParam(required=false) Boolean unread, @PageableDefault(sort="createdAt", direction=Sort.Direction.DESC) Pageable page) {
         return service.list(accounts.resolve(p, header), houseId, type, severity, status, from, to, unread, page);
     }
-    @Operation(operationId = "getAlert", summary = "Xem chi tiết cảnh báo")
+    @Operation(operationId="countUnreadAlerts",summary="Đếm cảnh báo chưa đọc",description="Yêu cầu Bearer JWT. Đếm chỉ các ALERT_RECIPIENT thuộc account hiện tại, không đếm cảnh báo của House khác.")
+    @ApiResponse(responseCode="200",description="Số lượng chưa đọc",content=@Content(mediaType="application/json",schema=@Schema(implementation=UnreadCountResponse.class),examples=@ExampleObject(value="{\"data\":{\"unreadCount\":3}}")))
+    @GetMapping("/alerts/unread-count") public UnreadCountResponse unreadCount(Principal p,@RequestHeader(value="X-Account-Id",required=false) Long header){return new UnreadCountResponse(service.unreadCount(accounts.resolve(p,header)));}
+    @Operation(operationId = "getAlert", summary = "Xem chi tiết cảnh báo", description = "Yêu cầu Bearer JWT và quyền nhận cảnh báo. Không tiết lộ cảnh báo thuộc account khác.")
     @ApiResponses({@ApiResponse(responseCode="200", description="Chi tiết cảnh báo", content=@Content(mediaType="application/json", schema=@Schema(implementation=AlertResponse.class), examples=@ExampleObject(value="{\"data\":{\"id\":1,\"title\":\"Smoke detected\"}}"))), @ApiResponse(responseCode="404", description="Không tìm thấy hoặc không có quyền", content=@Content(mediaType="application/json", schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class), examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Alert not found\",\"fieldErrors\":{}}")))})
     @GetMapping("/alerts/{id}") public AlertResponse get(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p, @io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id", required=false) Long header, @PathVariable Long id) { return service.get(accounts.resolve(p, header), id); }
     @Operation(operationId = "markAlertRead", summary = "Đánh dấu cảnh báo đã đọc")

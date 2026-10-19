@@ -1,0 +1,3 @@
+package com.hsmibot.workflow.repository;
+import com.hsmibot.workflow.entity.GatewayCommand; import org.springframework.data.jpa.repository.*; import org.springframework.data.repository.query.Param; import java.time.LocalDateTime; import java.util.*;
+public interface GatewayCommandRepository extends JpaRepository<GatewayCommand,Long>{Optional<GatewayCommand> findByStepRunStepRunId(Long id); @Query("select c from GatewayCommand c where c.robot.robotId=:robot and c.status='QUEUED' and c.expiresAt>:now order by c.commandId") List<GatewayCommand> poll(@Param("robot")Long robot,@Param("now")LocalDateTime now,org.springframework.data.domain.Pageable page);}

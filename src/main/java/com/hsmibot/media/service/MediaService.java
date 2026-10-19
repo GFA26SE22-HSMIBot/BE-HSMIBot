@@ -38,7 +38,7 @@ public class MediaService {
         access.account(accountId);
         if (!TYPES.contains(req.mediaType().toUpperCase())) throw new IllegalArgumentException("mediaType must be IMAGE or VIDEO");
         if ((req.alertId() == null) == (req.missionEventId() == null)) throw new IllegalArgumentException("Exactly one alertId or missionEventId is required");
-        Media m = new Media(); m.setMediaType(req.mediaType().toUpperCase()); m.setFileName(req.fileName()); m.setMimeType(req.mimeType()); m.setFileSize(req.fileSize()); m.setFilePath(req.filePath()); m.setThumbnailPath(req.thumbnailPath()); m.setDuration(req.duration()); m.setCreatedAt(LocalDateTime.now());
+        Media m = new Media(); m.setMediaType(req.mediaType().toUpperCase()); m.setFileName(req.fileName()); m.setMimeType(req.mimeType()); m.setFileSize(req.fileSize()); m.setFilePath(req.filePath()); m.setThumbnailPath(req.thumbnailPath()); m.setDuration(req.duration()); m.setCreatedAt(LocalDateTime.now()); m.setUploadStatus("PENDING");
         if (req.alertId() != null) {
             access.owner(accountId,alertHouse(req.alertId()));
             var a = alerts.findById(req.alertId()).orElseThrow();
@@ -55,6 +55,10 @@ public class MediaService {
     @Transactional public void delete(Long accountId, Long id) {
         Media m=media.findById(id).orElseThrow(()->new ResourceNotFoundException("Media not found"));
         Long hid=m.getMissionEvent()!=null?house(m.getMissionEvent().getMissionEventId()):alertHouse(m.getAlert().getAlertId());
-        access.owner(accountId,hid);media.delete(m);
+        access.owner(accountId,hid); media.delete(m);
+    }
+    @Transactional public MediaResponse uploadStatus(Long accountId, Long id, MediaUploadStatusRequest req) {
+        Media m=media.findById(id).orElseThrow(()->new ResourceNotFoundException("Media not found")); boolean allowed=m.getAlert()!=null&&alerts.findAccessible(m.getAlert().getAlertId(),accountId).isPresent(); if(m.getMissionEvent()!=null) allowed|=events.existsAccessible(m.getMissionEvent().getMissionEventId(),accountId); if(!allowed) throw new ResourceNotFoundException("Media not found");
+        String next=req.status().toUpperCase(); if(!java.util.Set.of("PENDING","UPLOADING","AVAILABLE","FAILED","DELETED").contains(next)) throw new IllegalArgumentException("Invalid upload status"); if("AVAILABLE".equals(next)&&m.getObjectKey()==null) throw new IllegalArgumentException("AVAILABLE requires a stored object"); String current=m.getUploadStatus()==null?"PENDING":m.getUploadStatus(); if(!java.util.Set.of(current,"PENDING").contains(next)&&!("UPLOADING".equals(current)&&java.util.Set.of("AVAILABLE","FAILED").contains(next))) throw new IllegalArgumentException("Invalid upload status transition"); m.setUploadStatus(next); m.setUploadError(req.error()); m.setUploadedAt("AVAILABLE".equals(next)?LocalDateTime.now():m.getUploadedAt()); return MediaResponse.from(media.save(m));
     }
 }

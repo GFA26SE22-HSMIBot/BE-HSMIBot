@@ -59,6 +59,8 @@ public class AlertService {
         return AlertResponse.from(r.getAlert(), r);
     }
     @Transactional(readOnly = true)
+    public long unreadCount(Long accountId) { return recipients.countUnreadForAccount(accountId); }
+    @Transactional(readOnly = true)
     public Page<NotificationResponse> history(Long accountId, Long houseId, String status, LocalDateTime from, LocalDateTime to, Pageable page) {
         access.user(accountId);
         if(houseId!=null)policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);
