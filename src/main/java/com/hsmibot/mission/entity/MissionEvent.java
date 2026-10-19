@@ -1,6 +1,7 @@
 package com.hsmibot.mission.entity;
 
 import com.hsmibot.mapping.entity.Zone;
+import com.hsmibot.robot.entity.Robot;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -36,6 +37,10 @@ public class MissionEvent {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "mission_step_id")
     private MissionStep missionStep;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "robot_id")
+    private Robot robot;
 
     @Column(name = "event_type")
     private String eventType;

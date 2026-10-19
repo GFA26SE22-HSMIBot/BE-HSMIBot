@@ -20,6 +20,10 @@ public class Alert extends AuditableEntity {
     @Column(name = "alert_id") private Long alertId;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "mission_event_id") private MissionEvent missionEvent;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "zone_id") private Zone zone;
+    @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "house_id") private com.hsmibot.house.entity.House house;
+    @Column(name = "dedupe_key", unique = true) private String dedupeKey;
+    @Column(name = "cooldown_key") private String cooldownKey;
+    @Column(name = "cooldown_until") private LocalDateTime cooldownUntil;
     @Column(name = "alert_type") private String alertType;
     @Column(name = "severity") private String severity;
     @Column(name = "title") private String title;

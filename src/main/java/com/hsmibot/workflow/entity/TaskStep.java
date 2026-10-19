@@ -36,6 +36,9 @@ public class TaskStep extends AuditableEntity {
     @Column(name = "step_type")
     private String stepType;
 
+    @Column(name = "action")
+    private String action;
+
     @Column(name = "description", columnDefinition = "text")
     private String description;
 

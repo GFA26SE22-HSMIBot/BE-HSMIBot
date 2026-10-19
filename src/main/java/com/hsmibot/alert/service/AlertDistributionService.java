@@ -12,6 +12,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.hsmibot.push.service.WebPushService;
 
 @Service
 public class AlertDistributionService {
@@ -19,10 +23,22 @@ public class AlertDistributionService {
     private final AlertRecipientRepository recipients;
     private final HouseMemberRepository members;
     private final MissionEventRepository events;
+    private final WebPushService webPush;
 
+    private final Duration cooldown;
+    @Autowired
     public AlertDistributionService(AlertRepository alerts, AlertRecipientRepository recipients,
-                                    HouseMemberRepository members, MissionEventRepository events) {
-        this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events;
+                                    HouseMemberRepository members, MissionEventRepository events,
+                                    WebPushService webPush,
+                                    @Value("${app.alert.cooldown:PT5M}") Duration cooldown) {
+        this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events; this.webPush = webPush;
+        this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ZERO : cooldown;
+    }
+    /** Compatibility constructor for focused unit tests that do not exercise Web Push. */
+    public AlertDistributionService(AlertRepository alerts, AlertRecipientRepository recipients,
+                                    HouseMemberRepository members, MissionEventRepository events,
+                                    Duration cooldown) {
+        this(alerts, recipients, members, events, null, cooldown);
     }
 
     @Transactional
@@ -37,13 +53,14 @@ public class AlertDistributionService {
 
         var existing = alerts.findByMissionEventMissionEventId(missionEventId);
         if (existing.isPresent())
-            return new AlertDispatchResponse(existing.get().getAlertId(), house.getHouseId(), recipients.countByAlertAlertId(existing.get().getAlertId()));
+            return result(existing.get(), house.getHouseId(), true, false);
 
         Alert alert = new Alert();
         alert.setMissionEvent(event); alert.setZone(event.getDetectedZone());
         alert.setAlertType(event.getEventType()); alert.setSeverity(event.getSeverity());
         alert.setTitle(event.getTitle()); alert.setMessage(event.getDescription()); alert.setSource(event.getSource());
-        alert.setStatus("OPEN");
+        alert.setStatus("OPEN"); alert.setCreatedAt(LocalDateTime.now()); alert.setHouse(house); alert.setDedupeKey("mission-event:" + missionEventId);
+        alert.setCooldownKey(cooldownKey(event.getEventType(), event.getSeverity(), house.getHouseId())); alert.setCooldownUntil(LocalDateTime.now().plus(cooldown));
         alerts.save(alert);
 
         int order = 0;
@@ -51,10 +68,36 @@ public class AlertDistributionService {
             var recipient = new AlertRecipient(); recipient.setAlert(alert); recipient.setHouseMember(member);
             recipient.setDeliveryChannel("IN_APP"); recipient.setDeliveryOrder(order++); recipient.setDeliveryStatus("PENDING");
             recipient.setLocationSnapshot(AlertLocationSnapshot.from(alert));
-            recipients.save(recipient);
+            recipients.save(recipient); if (webPush != null) webPush.enqueue(recipient);
         }
-        return new AlertDispatchResponse(alert.getAlertId(), house.getHouseId(), order);
+        return result(alert, house.getHouseId(), false, false, order);
     }
+
+    @Transactional
+    public AlertDispatchResponse distributeRobotAlert(Long accountId, com.hsmibot.robot.entity.Robot robot,
+                                                      String type, String severity, String title, String message,
+                                                      String source, String idempotencyKey) {
+        var house = robot.getHouse();
+        if (house == null || !members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)
+                .stream().anyMatch(m -> m.getAccount() != null && m.getAccount().getAccountId().equals(accountId)))
+            throw error(403, "HOUSE_ACCESS_DENIED", "Bạn không có quyền trong House của Robot.");
+        var existing = alerts.findByDedupeKey(idempotencyKey); if (existing.isPresent()) return result(existing.get(), house.getHouseId(), true, false);
+        String key=cooldownKey(type,severity,house.getHouseId());
+        if (!cooldown.isZero()) { var cooled=alerts.findTopByHouseHouseIdAndCooldownKeyAndCreatedAtAfterOrderByCreatedAtDesc(house.getHouseId(),key,LocalDateTime.now().minus(cooldown)); if (cooled.isPresent()) return result(cooled.get(),house.getHouseId(),false,true); }
+        Alert alert = new Alert(); alert.setAlertType(type); alert.setSeverity(severity); alert.setTitle(title);
+        alert.setMessage(message); alert.setSource(source); alert.setStatus("OPEN"); alert.setCreatedAt(LocalDateTime.now());
+        alert.setHouse(house); alert.setDedupeKey(idempotencyKey); alert.setCooldownKey(key); alert.setCooldownUntil(LocalDateTime.now().plus(cooldown)); alerts.save(alert);
+        int order=0;
+        for (var member : members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)) {
+            var recipient=new AlertRecipient(); recipient.setAlert(alert); recipient.setHouseMember(member); recipient.setDeliveryChannel("IN_APP");
+            recipient.setDeliveryOrder(order++); recipient.setDeliveryStatus("PENDING"); recipient.setLocationSnapshot(AlertLocationSnapshot.from(alert)); recipients.save(recipient); if (webPush != null) webPush.enqueue(recipient);
+        }
+        return result(alert, house.getHouseId(), false, false, order);
+    }
+
+    private String cooldownKey(String type,String severity,Long houseId){return houseId+"|"+String.valueOf(type).toUpperCase()+"|"+String.valueOf(severity).toUpperCase();}
+    private AlertDispatchResponse result(Alert a,Long houseId,boolean dedup,boolean suppressed){return result(a,houseId,dedup,suppressed,recipients.countByAlertAlertId(a.getAlertId()));}
+    private AlertDispatchResponse result(Alert a,Long houseId,boolean dedup,boolean suppressed,int count){return new AlertDispatchResponse(a.getAlertId(),houseId,count,dedup,suppressed,a.getCooldownUntil());}
 
     private ApiException error(int status, String code, String message) { return new ApiException(HttpStatus.valueOf(status), code, message); }
 }

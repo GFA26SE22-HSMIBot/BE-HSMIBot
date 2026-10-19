@@ -34,6 +34,8 @@ public class AlertService {
         return AlertResponse.from(r.getAlert(), r);
     }
     @Transactional(readOnly = true)
+    public long unreadCount(Long accountId) { return recipients.countUnreadForAccount(accountId); }
+    @Transactional(readOnly = true)
     public Page<NotificationResponse> history(Long accountId, String status, LocalDateTime from, LocalDateTime to, Pageable page) {
         if (from != null && to != null && !from.isBefore(to)) throw new IllegalArgumentException("from must be before to");
         return recipients.findHistory(accountId, status, from, to, page).map(NotificationResponse::from);

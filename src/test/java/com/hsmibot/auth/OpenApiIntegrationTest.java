@@ -46,15 +46,22 @@ class OpenApiIntegrationTest {
                 assertThat(operation.path("tags").isEmpty()).isFalse();
                 boolean publicEndpoint = java.util.Set.of("/api/auth/register", "/api/auth/login",
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").contains(entry.getKey());
+                boolean gatewayEndpoint = entry.getKey().startsWith("/api/gateway/");
+                if (gatewayEndpoint) assertThat(operation.path("security").isEmpty()).isTrue();
                 if (publicEndpoint) assertThat(operation.path("security").isEmpty()).isTrue();
-                else assertThat(operation.path("security").get(0).has("bearerAuth")).isTrue();
+                else if (!gatewayEndpoint) assertThat(operation.path("security").get(0).has("bearerAuth")).isTrue();
                 for (var response : operation.path("responses").properties()) {
+                    if (response.getKey().equals("204") && response.getValue().path("content").isEmpty()) continue;
                     if (response.getKey().startsWith("2") && !response.getValue().path("content").has("application/json")) {
                         var content = response.getValue().path("content");
                         assertThat(content.isEmpty()).isFalse();
                         for (var binary : content.properties()) {
-                            assertThat(java.util.Set.of("image/jpeg","image/png","application/zip")).contains(binary.getKey());
-                            assertThat(binary.getValue().path("schema").path("format").asText()).isEqualTo("binary");
+                            if (binary.getKey().equals("text/event-stream")) {
+                                assertThat(binary.getValue().path("schema").path("type").asText()).isEqualTo("string");
+                            } else {
+                                assertThat(java.util.Set.of("image/jpeg","image/png","application/zip","application/octet-stream")).contains(binary.getKey());
+                                assertThat(binary.getValue().path("schema").path("format").asText()).isEqualTo("binary");
+                            }
                         }
                         continue;
                     }

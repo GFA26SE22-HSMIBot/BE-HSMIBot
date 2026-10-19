@@ -1,0 +1,77 @@
+package com.hsmibot.media.service;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+
+import java.util.Objects;
+import java.util.Map;
+
+@Component
+public class SupabaseMediaStorage {
+    private final String baseUrl;
+    private final String serviceRoleKey;
+    private final String bucket;
+
+    public SupabaseMediaStorage(
+                                @Value("${app.supabase.url:}") String baseUrl,
+                                @Value("${app.supabase.service-role-key:}") String serviceRoleKey,
+                                @Value("${app.supabase.media-bucket:media}") String bucket) {
+        this.baseUrl = trimBaseUrl(baseUrl);
+        this.serviceRoleKey = serviceRoleKey;
+        this.bucket = bucket;
+    }
+
+    public String upload(String objectKey, String contentType, byte[] bytes) {
+        requireConfigured();
+        String path = "/storage/v1/object/" + bucket + "/" + objectKey;
+        client().post().uri(baseUrl + path)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceRoleKey)
+                .header("apikey", serviceRoleKey)
+                .header("x-upsert", "true")
+                .contentType(MediaType.parseMediaType(contentType))
+                .body(bytes)
+                .retrieve().toBodilessEntity();
+        return baseUrl + path;
+    }
+
+    public Download download(String objectKey, String contentType) {
+        requireConfigured();
+        String path = "/storage/v1/object/" + bucket + "/" + objectKey;
+        var response = client().get().uri(baseUrl + path)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceRoleKey)
+                .header("apikey", serviceRoleKey)
+                .retrieve().toEntity(byte[].class);
+        return new Download(Objects.requireNonNullElse(response.getBody(), new byte[0]),
+                contentType == null ? MediaType.APPLICATION_OCTET_STREAM_VALUE : contentType);
+    }
+    public String signedUrl(String objectKey, int expiresInSeconds) {
+        requireConfigured();
+        String path = "/storage/v1/object/sign/" + bucket + "/" + objectKey;
+        var response = client().post().uri(baseUrl + path)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceRoleKey)
+                .header("apikey", serviceRoleKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("expiresIn", expiresInSeconds))
+                .retrieve().body(java.util.Map.class);
+        Object value = response == null ? null : response.get("signedURL");
+        if (value == null) throw new IllegalStateException("Supabase did not return a signed URL");
+        String signed = value.toString(); return signed.startsWith("http") ? signed : baseUrl + signed;
+    }
+
+    private void requireConfigured() {
+        if (baseUrl.isBlank() || serviceRoleKey.isBlank() || bucket.isBlank()) {
+            throw new IllegalStateException("Supabase Storage is not configured.");
+        }
+    }
+    private RestClient client() { return RestClient.create(); }
+
+    private static String trimBaseUrl(String value) {
+        if (value == null) return "";
+        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+    }
+
+    public record Download(byte[] bytes, String contentType) {}
+}

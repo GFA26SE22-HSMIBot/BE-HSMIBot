@@ -19,7 +19,7 @@ class AlertDistributionServiceTest {
     @Test void distributesOnlyActiveAccountMembersOfRobotHouse() {
         var alerts=mock(AlertRepository.class); var recipients=mock(AlertRecipientRepository.class);
         var members=mock(HouseMemberRepository.class); var events=mock(MissionEventRepository.class);
-        var service=new AlertDistributionService(alerts,recipients,members,events);
+        var service=new AlertDistributionService(alerts,recipients,members,events,java.time.Duration.ofMinutes(5));
         var house=new House(); house.setHouseId(10L);
         var robot=new Robot(); robot.setRobotId(7L); robot.setHouse(house);
         var mission=new Mission(); mission.setRobot(robot);

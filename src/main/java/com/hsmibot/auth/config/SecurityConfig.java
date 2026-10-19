@@ -73,7 +73,7 @@ public class SecurityConfig {
         var cors = new CorsConfiguration();
         cors.setAllowedOrigins(properties.allowedOrigins());
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
-        cors.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Client-Type"));
+        cors.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Client-Type", "X-Robot-Gateway-Key", "X-Gateway-Ack-Type"));
         cors.setAllowCredentials(true);
         cors.setMaxAge(3600L);
         var source = new UrlBasedCorsConfigurationSource();
@@ -93,6 +93,7 @@ public class SecurityConfig {
                     "/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").permitAll()
+                .requestMatchers("/api/gateway/**").permitAll()
                 .requestMatchers("/api/accounts/me", "/api/accounts/me/password", "/api/auth/logout-all", "/api/accounts/me/identities/google").authenticated()
                 .requestMatchers("/api/alerts", "/api/alerts/**", "/api/notifications", "/api/media/**").authenticated()
                 .requestMatchers("/api/houses", "/api/houses/**").authenticated()
