@@ -10,8 +10,11 @@ public record AlertResponse(Long id, String type, String severity, String title,
                             String source, String status, LocalDateTime createdAt, LocalDateTime readAt,
                             AlertLocationResponse location, AlertEventResponse event) {
     public static AlertResponse from(Alert a, AlertRecipient r) {
+        AlertLocationResponse location = r != null && r.getLocationSnapshot() != null
+                ? AlertLocationResponse.from(r.getLocationSnapshot())
+                : AlertLocationResponse.from(a);
         return new AlertResponse(a.getAlertId(), a.getAlertType(), a.getSeverity(), a.getTitle(),
                 a.getMessage(), a.getSource(), a.getStatus(), a.getCreatedAt(), r == null ? null : r.getReadAt(),
-                AlertLocationResponse.from(a), AlertEventResponse.from(a));
+                location, AlertEventResponse.from(a));
     }
 }
