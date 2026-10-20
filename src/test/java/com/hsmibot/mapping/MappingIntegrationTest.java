@@ -58,7 +58,7 @@ class MappingIntegrationTest {
  static MockMultipartFile file(String name,String content){return new MockMultipartFile(name,name,"application/octet-stream",content.getBytes(StandardCharsets.UTF_8));}
  static MockMultipartFile pgm(){return file("pgmFile","P2\n# fixture\n10 10\n255\n"+("205 ".repeat(100)));}
  static MockMultipartFile yaml(){return file("mapYamlFile","image: map.pgm\nresolution: 1.0\norigin: [-5.0, -5.0, 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n");}
- static MockMultipartFile eps(){return file("endpointsYamlFile","map_id: map_test\nendpoints:\n  EP_START: {x: -2.056, y: -1.79, yaw: 2.757, frame_id: map}\n");}
+ static MockMultipartFile eps(){return file("endpointsYamlFile","map_id: map_test\nendpoints:\n  EP_START: {x: -2.056, y: -1.79, yaw: 2.757, frame_id: map, endpoint_type: WAYPOINT}\n");}
  static MockMultipartFile zs(){return file("zonesYamlFile","map_id: map_test\nzones: {}\n");}
  Long mapId(Long houseId){return maps.findByHouseHouseId(houseId).orElseThrow().getMapId();}
  MapView imported(){return service.importMap(owner,hid,"Map test",pgm(),yaml(),eps(),zs());}
@@ -82,6 +82,20 @@ class MappingIntegrationTest {
    var a=imported();fails(this::imported,"MAP_ALREADY_EXISTS");
    var b=service.rename(owner,mapId(hid),new MapWrite("Tên mới"));
    assertThat(b.mapId()).isEqualTo(a.mapId());assertThat(b.resolution()).isEqualByComparingTo(a.resolution());
+ }
+ @Test void zoneAndEndpointTypesArePersistedAndExported() throws Exception {
+   imported();
+   var map=mapId(hid);
+   assertThat(service.endpoints(owner,map).getFirst().endpointType()).isEqualTo(EndpointType.WAYPOINT);
+   var zone=service.addZone(owner,map,new ZoneCreate("SPEED_ZONE","Tốc độ",ZoneType.SPEED,"map",false,rectangle(-4,-4,1,1)));
+   assertThat(zone.zoneType()).isEqualTo(ZoneType.SPEED);
+   var endpoint=service.endpoints(owner,map).getFirst();
+   var updated=service.updateEndpoint(owner,map,endpoint.endpointId(),new EndpointWrite("Sạc",EndpointType.CHARGER,"map",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO));
+   assertThat(updated.endpointType()).isEqualTo(EndpointType.CHARGER);
+   var archive=service.export(owner,map);var contents=new HashMap<String,byte[]>();
+   try(var zip=new ZipInputStream(new ByteArrayInputStream(archive))){for(var entry=zip.getNextEntry();entry!=null;entry=zip.getNextEntry())contents.put(entry.getName(),zip.readAllBytes());}
+   assertThat(parser.yaml(contents.get("endpoints.yaml")).toString()).contains("endpoint_type=CHARGER");
+   assertThat(parser.yaml(contents.get("zones.yaml")).toString()).contains("zone_type=SPEED");
  }
  @Test void ownerOnlyWritesAndOutsiderCannotRead(){
    imported();fails(()->service.get(outsider,mapId(hid)),"HOUSE_ACCESS_DENIED");
@@ -148,7 +162,7 @@ class MappingIntegrationTest {
    var row=maps.findByHouseHouseId(hid).orElseThrow();assertThat(storage.read(row.getBundleKey(),"endpoints.yaml")).isEqualTo(eps().getBytes());
  }
  @Test void importRejectsInvalidBundleAndDoesNotPersistPartialData(){
-   var overlap=file("zonesYamlFile","map_id: map_test\nzones:\n  A: {polygon: [{x: 0,y: 0},{x: 3,y: 0},{x: 3,y: 3},{x: 0,y: 3}]}\n  B: {polygon: [{x: 1,y: 1},{x: 2,y: 1},{x: 2,y: 2},{x: 1,y: 2}]}\n");
+   var overlap=file("zonesYamlFile","map_id: map_test\nzones:\n  A: {zone_type: KEEP_OUT, polygon: [{x: 0,y: 0},{x: 3,y: 0},{x: 3,y: 3},{x: 0,y: 3}]}\n  B: {zone_type: KEEP_OUT, polygon: [{x: 1,y: 1},{x: 2,y: 1},{x: 2,y: 2},{x: 1,y: 2}]}\n");
    fails(()->service.importMap(owner,hid,"Bad",pgm(),yaml(),eps(),overlap),"ZONE_OVERLAP");
    assertThat(maps.findByHouseHouseId(hid)).isEmpty();
    fails(()->service.importMap(owner,hid,"Bad",pgm(),yaml(),eps(),file("zonesYamlFile","map_id: other\nzones: {}")),"INVALID_MAP_METADATA");
