@@ -527,6 +527,8 @@ negate 0/1, 0 <= free_thresh < occupied_thresh <= 1; mode defaults trinary and a
 No referenced image path is opened. Endpoint/Zone YAML map_id must match; frame defaults to map
 and must equal map. SnakeYAML safe parsing rejects custom objects, duplicate keys, collection aliases
 and multiple documents; nesting and input sizes are bounded.
+Each Endpoint entry must include endpoint_type (WAYPOINT, CHARGER, or PARK), and each Zone entry
+must include zone_type (KEEP_OUT, SPEED, or NO_STOP); the importer never infers type from a key or name.
 PNG preserves the PGM raster as grayscale for display (16-bit samples scaled to 8-bit).
 It is not an occupancy classification, obstacle/reachability analysis or realtime map.
 
@@ -540,11 +542,11 @@ it does not apply configuration to the robot. Groups stay backend-only until a r
 Examples:
 
 ```json
-{"endpointKey":"EP_START","name":"Điểm bắt đầu","frameId":"map","x":-2.056,"y":-1.79,"yaw":2.757}
+{"endpointKey":"EP_START","name":"Điểm bắt đầu","endpointType":"WAYPOINT","frameId":"map","x":-2.056,"y":-1.79,"yaw":2.757}
 ```
 
 ```json
-{"zoneKey":"ZONE_A","name":"Vùng A","frameId":"map","wallFollowingEnabled":false,"polygon":[{"x":0,"y":0},{"x":2,"y":0},{"x":2,"y":2},{"x":0,"y":2}]}
+{"zoneKey":"ZONE_A","name":"Vùng A","zoneType":"KEEP_OUT","frameId":"map","wallFollowingEnabled":false,"polygon":[{"x":0,"y":0},{"x":2,"y":0},{"x":2,"y":2},{"x":0,"y":2}]}
 ```
 
 ```json
@@ -552,6 +554,9 @@ Examples:
 ```
 
 Create key is stable, case-sensitive and unique within Map; PUT omits key and cannot change it.
+Zone type is one of KEEP_OUT (khu vực cấm vào), SPEED (khu vực giới hạn tốc độ), or
+NO_STOP (khu vực cấm dừng). Endpoint type is one of WAYPOINT (điểm đường/điểm trung gian),
+CHARGER (điểm sạc), or PARK (điểm đỗ/chờ). These values are persisted and included in export.
 Coordinates are metres in Map frame; yaw is radians. Bounds use inverse origin rotation and include
 outer raster boundaries with 1e-9 metre numerical tolerance. Rendering uses image Y downward:
 for local coordinates lx/ly, continuous pixel boundary u=lx/resolution, v=height-ly/resolution.

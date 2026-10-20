@@ -2,6 +2,8 @@ package com.hsmibot.mapping.service;
 
 import com.hsmibot.mapping.dto.MappingDtos.*;
 import com.hsmibot.mapping.entity.RobotMap;
+import com.hsmibot.mapping.entity.EndpointType;
+import com.hsmibot.mapping.entity.ZoneType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 import org.yaml.snakeyaml.*;
@@ -48,6 +50,18 @@ public class MapImportParser {
    try {var d=new BigDecimal(n.toString());geometry.number(d);return d;}
    catch(NumberFormatException bad){throw error(400,"INVALID_MAP_METADATA","Số không hữu hạn.");}
  }
+ private EndpointType endpointType(Object value) {
+   if(value==null)throw error(400,"INVALID_MAP_METADATA","Thiếu endpoint_type.");
+   if(!(value instanceof String s))throw error(400,"INVALID_MAP_METADATA","endpoint_type không hợp lệ.");
+   try{return EndpointType.valueOf(s.strip().toUpperCase(Locale.ROOT));}
+   catch(IllegalArgumentException bad){throw error(400,"INVALID_MAP_METADATA","endpoint_type chỉ nhận WAYPOINT, CHARGER hoặc PARK.");}
+ }
+ private ZoneType zoneType(Object value) {
+   if(value==null)throw error(400,"INVALID_MAP_METADATA","Thiếu zone_type.");
+   if(!(value instanceof String s))throw error(400,"INVALID_MAP_METADATA","zone_type không hợp lệ.");
+   try{return ZoneType.valueOf(s.strip().toUpperCase(Locale.ROOT));}
+   catch(IllegalArgumentException bad){throw error(400,"INVALID_MAP_METADATA","zone_type chỉ nhận KEEP_OUT, SPEED hoặc NO_STOP.");}
+ }
  private Map<String,Object> object(Object value) {
    if(!(value instanceof Map<?,?> m)||m.keySet().stream().anyMatch(k->!(k instanceof String)))
      throw error(400,"INVALID_MAP_METADATA","Cấu hình phải là object.");
@@ -77,21 +91,21 @@ public class MapImportParser {
    var endpoints=new ArrayList<EndpointCreate>();var endpointKeys=new HashSet<String>();
    for(var entry:rawEndpoints.entrySet()){
      String endpointKey=text(entry.getKey());if(!endpointKeys.add(endpointKey))throw error(400,"DUPLICATE_KEY","Key Endpoint trùng sau chuẩn hóa.");
-     var v=object(entry.getValue());String frame=text(v.getOrDefault("frame_id","map"));
+     var v=object(entry.getValue());String frame=text(v.getOrDefault("frame_id","map"));var type=endpointType(v.get("endpoint_type"));
      var x=number(v.get("x"));var y=number(v.get("y"));var yaw=number(v.get("yaw"));
      geometry.frame(m,frame);geometry.bounds(m,new Point(x,y));
-     endpoints.add(new EndpointCreate(endpointKey,endpointKey,frame,x,y,yaw));
+     endpoints.add(new EndpointCreate(endpointKey,endpointKey,type,frame,x,y,yaw));
    }
    var zones=new ArrayList<ZoneCreate>();var zoneKeys=new HashSet<String>();
    for(var entry:rawZones.entrySet()){
      String zoneKey=text(entry.getKey());if(!zoneKeys.add(zoneKey))throw error(400,"DUPLICATE_KEY","Key Zone trùng sau chuẩn hóa.");
-     var v=object(entry.getValue());String frame=text(v.getOrDefault("frame_id","map"));
+     var v=object(entry.getValue());String frame=text(v.getOrDefault("frame_id","map"));var type=zoneType(v.get("zone_type"));
      Object wall=v.getOrDefault("wall_following_enabled",false);if(!(wall instanceof Boolean))throw error(400,"INVALID_MAP_METADATA","wall_following_enabled phải là boolean.");
      if(!(v.get("polygon") instanceof List<?> raw))throw error(400,"INVALID_POLYGON","Thiếu polygon.");
      var points=new ArrayList<Point>();for(var item:raw){var p=object(item);points.add(new Point(number(p.get("x")),number(p.get("y"))));}
      var poly=geometry.validate(m,frame,points,(Boolean)wall);
      for(var other:zones)geometry.disjointInteriors(poly,geometry.polygon(other.polygon()));
-     zones.add(new ZoneCreate(zoneKey,zoneKey,frame,(Boolean)wall,points));
+     zones.add(new ZoneCreate(zoneKey,zoneKey,type,frame,(Boolean)wall,points));
    }
    if(endpoints.size()>1000||zones.size()>1000)throw error(400,"INVALID_MAP_METADATA","Tối đa 1000 Endpoint và 1000 Zone.");
    return new Parsed(m,endpoints,zones,Map.of("map.pgm",pgm,"map.yaml",mapBytes,"endpoints.yaml",epBytes,"zones.yaml",zoneBytes,"map.png",raster.png()));

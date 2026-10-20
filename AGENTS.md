@@ -358,6 +358,10 @@ Giữ /api/houses convention, Account không có role; không thay FE/Auth trans
   Map resolution/origin/yaw/dimensions không sửa tay; tọa độ mét/radian, lưu numeric(38,18).
   Không thay Robot.currentMap và không khẳng định robot đang dùng Map/config backend.
 - endpointKey/zoneKey phân biệt hoa thường, duy nhất trong Map, PUT không đổi key.
+- Zone type chuẩn hóa thành KEEP_OUT (cấm vào), SPEED (giới hạn tốc độ), NO_STOP (cấm dừng);
+  Endpoint type thành WAYPOINT (điểm đường), CHARGER (điểm sạc), PARK (điểm đỗ/chờ).
+  Type được lưu trong DB, trả qua API và giữ trong YAML export/import; V32 preflight không tự
+  phân loại dữ liệu cũ thiếu hoặc sai type.
   Zone chỉ là polygon: tách biệt/tiếp giáp được phép; chung diện tích kể cả lồng nhau/trùng bị cấm.
   Convex chỉ bắt buộc khi wallFollowingEnabled, không tự bật WALL_FOLLOWING.
 - Group thuộc Map, thứ tự theo endpointIds, không trùng/cross-map; transaction toàn bộ.

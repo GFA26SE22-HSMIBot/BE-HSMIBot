@@ -87,8 +87,10 @@ public class MappingService {
    try{return Arrays.asList(json.readValue(z.getBoundaryData(),Point[].class));}
    catch(RuntimeException bad){throw error(409,"DATA_CONFLICT","Polygon lưu trữ cần được kiểm tra lại.");}
  }
- private ZoneView view(Zone z){return new ZoneView(z.getZoneId(),z.getZoneKey(),z.getZoneName(),z.getFrameId(),z.isWallFollowingEnabled(),points(z));}
- private EndpointView view(Endpoint e){return new EndpointView(e.getEndpointId(),e.getEndpointKey(),e.getEndpointName(),e.getFrameId(),e.getPositionX(),e.getPositionY(),e.getOrientation());}
+ private ZoneType zoneType(Zone z){try{return z.getZoneType()==null?ZoneType.KEEP_OUT:ZoneType.valueOf(z.getZoneType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Zone có loại không được hỗ trợ.");}}
+ private EndpointType endpointType(Endpoint e){try{return e.getEndpointType()==null?EndpointType.WAYPOINT:EndpointType.valueOf(e.getEndpointType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Endpoint có loại không được hỗ trợ.");}}
+ private ZoneView view(Zone z){return new ZoneView(z.getZoneId(),z.getZoneKey(),z.getZoneName(),zoneType(z),z.getFrameId(),z.isWallFollowingEnabled(),points(z));}
+ private EndpointView view(Endpoint e){return new EndpointView(e.getEndpointId(),e.getEndpointKey(),e.getEndpointName(),endpointType(e),e.getFrameId(),e.getPositionX(),e.getPositionY(),e.getOrientation());}
  private GroupView view(EndpointGroup g){return new GroupView(g.getEndpointGroupId(),g.getGroupName(),g.getDescription(),
    members.findByEndpointGroupEndpointGroupIdOrderBySequenceNo(g.getEndpointGroupId()).stream().map(v->v.getId().getEndpointId()).toList());}
  private void validateZone(RobotMap m,String frame,List<Point> polygon,boolean wall,Long except){
@@ -99,18 +101,18 @@ public class MappingService {
  private Zone insertZone(RobotMap m,ZoneCreate b) {
    validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),null);
    if(zones.existsByMapMapIdAndZoneKey(m.getMapId(),b.zoneKey()))throw error(409,"DUPLICATE_KEY","Key Zone đã tồn tại.");
-   var z=new Zone();z.setMap(m);z.setZoneKey(b.zoneKey());z.setStatus("ACTIVE");z.setCreatedAt(now());
+   var z=new Zone();z.setMap(m);z.setZoneKey(b.zoneKey());z.setZoneType(b.zoneType().name());z.setStatus("ACTIVE");z.setCreatedAt(now());
    write(z,new ZoneWrite(b.name(),b.frameId(),b.wallFollowingEnabled(),b.polygon()));return zones.saveAndFlush(z);
  }
- private void write(Zone z,ZoneWrite b){z.setZoneName(b.name());z.setFrameId(b.frameId());z.setWallFollowingEnabled(b.wallFollowingEnabled());
+ private void write(Zone z,ZoneWrite b){z.setZoneName(b.name());if(b.zoneType()!=null)z.setZoneType(b.zoneType().name());z.setFrameId(b.frameId());z.setWallFollowingEnabled(b.wallFollowingEnabled());
    z.setBoundaryData(json.writeValueAsString(b.polygon()));z.setUpdatedAt(now());}
  private void validateEndpoint(RobotMap m,EndpointWrite b){geometry.frame(m,b.frameId());geometry.bounds(m,new Point(b.x(),b.y()));geometry.number(b.yaw());}
  private Endpoint insertEndpoint(RobotMap m,EndpointCreate b){
    var body=new EndpointWrite(b.name(),b.frameId(),b.x(),b.y(),b.yaw());validateEndpoint(m,body);
    if(endpoints.existsByMapMapIdAndEndpointKey(m.getMapId(),b.endpointKey()))throw error(409,"DUPLICATE_KEY","Key Endpoint đã tồn tại.");
-   var e=new Endpoint();e.setMap(m);e.setEndpointKey(b.endpointKey());e.setStatus("ACTIVE");e.setCreatedAt(now());write(e,body);return endpoints.saveAndFlush(e);
+   var e=new Endpoint();e.setMap(m);e.setEndpointKey(b.endpointKey());e.setEndpointType(b.endpointType().name());e.setStatus("ACTIVE");e.setCreatedAt(now());write(e,body);return endpoints.saveAndFlush(e);
  }
- private void write(Endpoint e,EndpointWrite b){e.setEndpointName(b.name());e.setFrameId(b.frameId());e.setPositionX(b.x());e.setPositionY(b.y());e.setOrientation(b.yaw());e.setUpdatedAt(now());}
+ private void write(Endpoint e,EndpointWrite b){e.setEndpointName(b.name());if(b.endpointType()!=null)e.setEndpointType(b.endpointType().name());e.setFrameId(b.frameId());e.setPositionX(b.x());e.setPositionY(b.y());e.setOrientation(b.yaw());e.setUpdatedAt(now());}
  @Transactional public List<ZoneView> zones(Long id,Long mapId){var m=map(id,mapId,false);return zones.findByMapMapIdOrderByZoneId(m.getMapId()).stream().map(this::view).toList();}
  @Transactional public ZoneView zone(Long id,Long mapId,Long zid){return view(zone(map(id,mapId,false),zid));}
  @Transactional public ZoneView addZone(Long id,Long mapId,ZoneCreate b){return view(insertZone(map(id,mapId,true),b));}
@@ -156,11 +158,11 @@ public class MappingService {
  @Transactional public byte[] export(Long id,Long mapId){
    var m=map(id,mapId,true);var ep=new LinkedHashMap<String,Object>();var zs=new LinkedHashMap<String,Object>();
    for(var e:endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()))
-     ep.put(e.getEndpointKey(),Map.of("x",e.getPositionX().doubleValue(),"y",e.getPositionY().doubleValue(),"yaw",e.getOrientation().doubleValue(),"frame_id",e.getFrameId()));
+     ep.put(e.getEndpointKey(),Map.of("x",e.getPositionX().doubleValue(),"y",e.getPositionY().doubleValue(),"yaw",e.getOrientation().doubleValue(),"frame_id",e.getFrameId(),"endpoint_type",endpointType(e).name()));
    for(var z:zones.findByMapMapIdOrderByZoneId(m.getMapId())){
      var data=new LinkedHashMap<String,Object>();data.put("frame_id",z.getFrameId());
      data.put("polygon",points(z).stream().map(p->Map.of("x",p.x().doubleValue(),"y",p.y().doubleValue())).toList());
-     data.put("wall_following_enabled",z.isWallFollowingEnabled());zs.put(z.getZoneKey(),data);
+     data.put("zone_type",zoneType(z).name());data.put("wall_following_enabled",z.isWallFollowingEnabled());zs.put(z.getZoneKey(),data);
    }
    try(var out=new ByteArrayOutputStream();var zip=new ZipOutputStream(out)){
      var yaml=new Yaml();
