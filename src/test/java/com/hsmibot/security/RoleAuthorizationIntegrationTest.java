@@ -176,23 +176,9 @@ class RoleAuthorizationIntegrationTest {
         org.mockito.Mockito.when(google.verify("other-token")).thenReturn(new GoogleTokenVerifier.Identity("another-subject",identity.getProviderEmail(),"Member",null));
         denied(()->reauth.issue(member,new ReauthenticationService.Request(null,"other-token")),"REAUTHENTICATION_FAILED");
     }
-    @Test void adminToolBootstrapsIdempotentlyAndCannotPromoteHouseMembers(){
-        String email="bootstrap-"+UUID.randomUUID()+"@example.com";
-        tool(Map.of("HSMIBOT_ADMIN_ACTION","bootstrap","HSMIBOT_ADMIN_EMAIL",email,"HSMIBOT_ADMIN_REASON","Test operator verified email","HSMIBOT_ADMIN_EMAIL_VERIFIED","true","HSMIBOT_ADMIN_PASSWORD",PASSWORD));
-        var first=accounts.findByEmail(email).orElseThrow();String originalHash=first.getPasswordHash();
-        tool(Map.of("HSMIBOT_ADMIN_ACTION","bootstrap","HSMIBOT_ADMIN_EMAIL",email,"HSMIBOT_ADMIN_REASON","Idempotent test"));
-        assertThat(accounts.findByEmail(email).orElseThrow().getPasswordHash()).isEqualTo(originalHash);
-        assertThat(first.getSystemRole()).isEqualTo(SystemRole.ADMIN);
-        assertThatThrownBy(()->tool(Map.of("HSMIBOT_ADMIN_ACTION","bootstrap","HSMIBOT_ADMIN_EMAIL",accounts.findById(owner).orElseThrow().getEmail(),"HSMIBOT_ADMIN_REASON","Forbidden promotion"))).hasMessageContaining("Existing USER");
-        assertThatThrownBy(()->tool(Map.of("HSMIBOT_ADMIN_ACTION","grant","HSMIBOT_ADMIN_EMAIL",accounts.findById(member).orElseThrow().getEmail(),"HSMIBOT_ADMIN_REASON","Forbidden promotion","HSMIBOT_ADMIN_ACTOR_ID",admin.toString()))).hasMessageContaining("membership/ownership");
-        var properties=Map.of("HSMIBOT_ADMIN_ACTION","grant","HSMIBOT_ADMIN_EMAIL",accounts.findById(other).orElseThrow().getEmail(),"HSMIBOT_ADMIN_REASON","Approved operator grant","HSMIBOT_ADMIN_ACTOR_ID",admin.toString());tool(properties);
-        assertThat(accounts.findById(other).orElseThrow().getSystemRole()).isEqualTo(SystemRole.ADMIN);
-        var revoke=new HashMap<String,String>(properties);revoke.put("HSMIBOT_ADMIN_ACTION","revoke");tool(revoke);
-        assertThat(accounts.findById(other).orElseThrow().getSystemRole()).isEqualTo(SystemRole.USER);
-    }
-    void tool(Map<String,String> properties){
-        var env=context.getEnvironment();env.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("adminToolTest",new HashMap<String,Object>(properties)));
-        try{AdminTool.run(context);}finally{env.getPropertySources().remove("adminToolTest");}
+    @Test void adminToolCannotGrantAdditionalAdmins() {
+        assertThatThrownBy(() -> AdminTool.run(context)).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("Admin CLI disabled");
     }
     @Test void lastActiveAdminCannotBeDisabled(){
         new TransactionTemplate(manager).executeWithoutResult(tx->{

@@ -481,3 +481,14 @@ Mục này cập nhật hiện trạng; các snapshot ở trên giữ lại theo
   test cluster passed 293 tests; final seven affected suites rerun passed 86 tests
   (overlapping counts), no failures/errors/skips. Temporary cluster stopped.
   Application DB and `.env` unchanged; hardware E2E remains unverified.
+
+### Quyết định admin ngày 2026-10-21
+
+Một ADMIN duy nhất, tự khởi tạo từ HSMIBOT_ADMIN_EMAIL/HSMIBOT_ADMIN_PASSWORD.
+Cấu hình phải khớp dữ liệu đã tạo, không cập nhật mật khẩu khi restart. V34 giới hạn
+một ADMIN; CLI cấp/thu hồi admin vô hiệu hóa. Admin chỉ đăng nhập WEB bằng password,
+không đổi password qua API hoặc liên kết Google. Phân quyền mới chờ người dùng;
+khôi phục House cần hai admin đang bị chặn bởi quyết định này.
+
+Cập nhật theo yêu cầu người dùng: bỏ độ dài tối thiểu mật khẩu admin; vẫn bắt buộc
+không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation mật khẩu USER.

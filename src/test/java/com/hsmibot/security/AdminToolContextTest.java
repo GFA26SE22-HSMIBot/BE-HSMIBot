@@ -17,14 +17,8 @@ import static org.assertj.core.api.Assertions.*;
 class AdminToolContextTest {
     @Autowired ConfigurableApplicationContext context;
     @Autowired AccountRepository accounts;
-    @Test void toolWorksWithoutAnHttpServer(){
-        assertThat(context).isNotInstanceOf(org.springframework.boot.web.server.context.WebServerApplicationContext.class);
-        String email="cli-"+UUID.randomUUID()+"@example.com";
-        context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("cliTest",Map.of(
-            "HSMIBOT_ADMIN_ACTION","bootstrap","HSMIBOT_ADMIN_EMAIL",email,
-            "HSMIBOT_ADMIN_REASON","Test operator verified ownership","HSMIBOT_ADMIN_EMAIL_VERIFIED","true",
-            "HSMIBOT_ADMIN_PASSWORD","Test-secret-only-2026")));
-        try{AdminTool.run(context);}finally{context.getEnvironment().getPropertySources().remove("cliTest");}
-        assertThat(accounts.findByEmail(email).orElseThrow().getSystemRole()).isEqualTo(SystemRole.ADMIN);
+    @Test void legacyToolCannotCreateAdmins() {
+        assertThatThrownBy(() -> AdminTool.run(context)).isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("Admin CLI disabled");
     }
 }

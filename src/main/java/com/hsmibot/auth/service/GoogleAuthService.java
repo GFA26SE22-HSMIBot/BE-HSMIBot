@@ -51,6 +51,7 @@ public class GoogleAuthService {
     public void link(Long id, GoogleTokenVerifier.Identity google, String password) {
         var account = accounts.lockById(id).orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Vui lòng đăng nhập lại."));
         AuthService.requireEligible(account);
+        AuthService.requireMutableCredentials(account);
         if (account.getPasswordHash() == null)
             throw new ApiException(HttpStatus.BAD_REQUEST, "PASSWORD_NOT_SET", "Tài khoản chưa có mật khẩu; chưa hỗ trợ đặt mật khẩu lần đầu.");
         if (password.getBytes(StandardCharsets.UTF_8).length > 72 || !passwords.matches(password, account.getPasswordHash()))

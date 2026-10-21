@@ -59,7 +59,7 @@ OWNER không được rời/bị loại. Khóa Account OWNER không xóa members
 Khôi phục dùng chung bảng `ownership_request`, phân biệt `kind=RECOVERY/TRANSFER`:
 ADMIN mở hồ sơ với lý do và mã bằng chứng, ADMIN khác phê duyệt, người nhận xác nhận.
 API chỉ trả metadata tối thiểu; không cấp quyền đọc House cho ADMIN. Khi chỉ có một ADMIN,
-cần bootstrap một ADMIN độc lập qua công cụ nội bộ trước khi phê duyệt; không có đường bỏ qua
+yêu cầu ADMIN độc lập, nhưng quyết định một ADMIN ngày 2026-10-21 khiến luồng này bị chặn; không có đường bỏ qua
 phê duyệt. Việc xác minh bằng chứng được thực hiện ngoài hệ thống, API chỉ lưu mã tham chiếu.
 Chưa có luồng email/push thông báo chuyển quyền; các bên sử dụng requestId và API trạng thái.
 
@@ -109,38 +109,31 @@ Các API mới dùng envelope `data`; các API cũ giữ định dạng hiện h
 Audit thành công nằm cùng transaction nghiệp vụ; correlationId được tạo trong request HTTP.
 Audit quản trị không thay thế access log, xác minh bằng chứng ngoài hệ thống hoặc hệ thống SIEM.
 
-## Bootstrap/cấp/thu hồi ADMIN
+## Admin duy nhất — quyết định ngày 2026-10-21
 
-`com.hsmibot.security.AdminTool` là main riêng, không phải startup seed hoặc API.
-Chạy bằng runtime classpath của backend, ví dụ sau khi đã build và có dependency classpath:
+Theo quyết định của người dùng, toàn hệ thống chỉ có một ADMIN. Backend tự tạo khi
+khởi động từ `HSMIBOT_ADMIN_EMAIL` và `HSMIBOT_ADMIN_PASSWORD` trong `.env`.
+Theo yêu cầu cập nhật của người dùng, mật khẩu admin không giới hạn độ dài tối thiểu;
+không được để trống và tối đa 72 byte UTF-8 theo giới hạn BCrypt. Lưu bằng BCrypt.
+Admin được khởi tạo ACTIVE với email được tin cậy từ cấu hình vận hành, không qua OTP.
+Không commit credential thật; `.env.example` chỉ chứa email giả và mật khẩu trống.
 
-```bash
-java -cp "target/classes:$(cat /tmp/hsmibot-runtime-classpath)" com.hsmibot.security.AdminTool
-```
+Khởi động lại kiểm tra admin đã lưu khớp email/password cấu hình; không đổi hash,
+không tạo thêm admin, không nâng USER trùng email. Thiếu hoặc lệch cấu hình sẽ dừng
+khởi động. V34 tạo unique index cho ADMIN; dữ liệu nhiều admin làm migration thất bại,
+không tự hạ quyền/xóa dữ liệu. Advisory transaction lock PostgreSQL tuần tự hóa các lần khởi tạo.
 
-Tạo classpath bằng Maven trước khi chạy lệnh quản trị:
+CLI AdminTool bootstrap/grant/revoke đã bị vô hiệu hóa. Admin chỉ dùng email/password
+qua WEB; MOBILE login/refresh bị từ chối với ADMIN_WEB_ONLY. Không cho admin đổi
+mật khẩu hoặc dùng/liên kết Google (ADMIN_CREDENTIALS_FIXED). X-Client-Type và Origin
+chỉ kiểm tra transport, không chứng thực thiết bị; không thể bảo đảm ngăn native client
+mô phỏng request web. Access JWT hiện tại vẫn là bearer token.
 
-```bash
-./mvnw -q dependency:build-classpath -Dmdep.outputFile=/tmp/hsmibot-runtime-classpath
-```
-
-Cung cấp DB/JWT/OTP config như backend qua môi trường hoặc secret configuration.
-Công cụ chạy không có HTTP server, bắt buộc Flyway off/DDL validate, tắt background cleanup;
-không tự chạy migration. Không ghi credential vào command line, git hoặc log.
-
-Biến môi trường bắt buộc:
-
-- `HSMIBOT_ADMIN_ACTION=bootstrap|grant|revoke`.
-- `HSMIBOT_ADMIN_EMAIL`, `HSMIBOT_ADMIN_REASON`.
-- Bootstrap: `HSMIBOT_ADMIN_EMAIL_VERIFIED=true` chỉ sau khi operator xác minh quyền sở hữu email;
-  `HSMIBOT_ADMIN_PASSWORD_FILE` trỏ tới secret file riêng hoặc `HSMIBOT_ADMIN_PASSWORD`.
-  Mật khẩu tối thiểu 12 code points, tối đa 72 byte UTF-8, BCrypt cost 12.
-- Grant/revoke: `HSMIBOT_ADMIN_ACTOR_ID` là ADMIN đủ điều kiện; đây là danh tính operator được
-  xác nhận qua quyền truy cập công cụ nội bộ, không phải API cho client tự khai actor.
-
-Bootstrap chạy lại không đổi mật khẩu, không nâng USER trùng email. Grant từ chối Account có
-membership/ownership. Revoke và vô hiệu hóa từ chối làm mất ADMIN ACTIVE cuối cùng.
-Mọi thay đổi ghi audit; không có API public gán role. Dùng bootstrap với DB test riêng để tạo ADMIN test.
+Phân quyền hiện có chưa được thiết kế lại, chờ người dùng cung cấp. Luồng khôi phục
+quyền sở hữu yêu cầu hai ADMIN độc lập hiện không thể hoàn tất dưới quy định một ADMIN;
+không thêm đường bỏ qua phê duyệt. Profile test/postgres-test không chạy startup bootstrap;
+migration PostgreSQL và bootstrap được kiểm tra trên database tạm riêng, không dùng DB dự án.
+Chưa kiểm chứng triển khai và khởi động dịch vụ thật với cấu hình vận hành.
 
 ## Migration, triển khai và rollback
 
