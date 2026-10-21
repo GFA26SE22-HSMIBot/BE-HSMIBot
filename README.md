@@ -364,6 +364,8 @@ Main routes:
 | POST / PUT / DELETE | `/api/houses/{houseId}/workflows/{workflowId}/tasks/{taskId}/steps[...]` | Step CRUD |
 | PUT | `.../tasks/order` and `.../tasks/{taskId}/steps/order` | Atomic ordering with the complete ID set |
 | GET | `/api/workflow-capabilities` | Supported contract metadata |
+| GET | `/api/step-types` | Danh mục Step Type/Action, owner, trạng thái executable và schema tham số |
+| GET | `/api/step-types/{stepType}` | Chi tiết một Step Type; yêu cầu Bearer JWT |
 
 Migration V9 deliberately aborts if legacy Workflow rows exist because V1-V8 contain no reliable
 Workflow-to-House mapping. Resolve that data explicitly before migration; V9 never assigns the first

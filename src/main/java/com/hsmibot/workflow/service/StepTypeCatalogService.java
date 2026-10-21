@@ -1,0 +1,51 @@
+package com.hsmibot.workflow.service;
+
+import com.hsmibot.workflow.domain.ActionOwner;
+import com.hsmibot.workflow.dto.StepTypeDtos.StepActionView;
+import com.hsmibot.workflow.dto.StepTypeDtos.StepFieldView;
+import com.hsmibot.workflow.dto.StepTypeDtos.StepTypeView;
+import org.springframework.stereotype.Service;
+import java.util.*;
+
+@Service
+public class StepTypeCatalogService {
+    private final StepCapabilityRegistry execution;
+
+    public StepTypeCatalogService(StepCapabilityRegistry execution) {
+        this.execution = execution;
+    }
+
+    public List<StepTypeView> list() {
+        return List.of(
+            type("NAVIGATE", "Điều hướng", action("MOVE_TO_POINT", "Di chuyển robot tới Endpoint.", field("endpoint_id", "string", true), field("max_speed", "number", false, null, 0.01, 2.0, null)),
+                action("PATROL_ZONE", "Tuần tra Zone.", field("zone_id", "string", true), field("path_pattern", "string", true, List.of("ZIGZAG", "WALL_FOLLOWING")), field("coverage_required", "number", true, null, 1.0, 100.0, null), field("max_speed", "number", false, null, 0.01, 2.0, null)),
+                action("DOCK", "Đưa robot về điểm sạc/đỗ.", field("dock_endpoint_id", "string", true))),
+            type("SENSE_AND_DETECT", "Cảm nhận và phát hiện", action("ANALYZE_VISION", "Phân tích hình ảnh.", field("mode", "string", true, List.of("PERSON_DETECTION", "FACE_DETECTION", "FACE_RECOGNITION", "MOTION"))),
+                action("READ_ENVIRONMENT", "Đọc cảm biến môi trường.", field("sensors", "array", true, List.of("SMOKE", "TEMPERATURE", "HUMIDITY", "AIR_QUALITY")), field("duration_seconds", "number", false, null, 1.0, 3600.0, null), field("sample_interval_ms", "number", false, null, 50.0, 60000.0, null))),
+            type("EXECUTE_ACTION", "Thực hiện hành động", action("CAPTURE_MEDIA", "Chụp/quay media.", field("mode", "string", true, List.of("SNAPSHOT", "VIDEO", "STREAM")), field("duration_seconds", "number", false, null, 1.0, 60.0, null), field("storage_required", "boolean", false)),
+                action("PLAY_AUDIO", "Phát âm thanh hoặc TTS.", field("mode", "string", true, List.of("WONDERECHO_PRESET", "TTS", "SIREN")), field("content", "string", false, null, null, null, 500))),
+            type("NOTIFY", "Thông báo", action("PUSH_ALERT", "Tạo và phân phối cảnh báo.", field("alert_type", "string", true), field("severity", "string", true), field("message", "string", true)),
+                action("LOG_EVENT", "Ghi Mission Event.", field("event_type", "string", true), field("severity", "string", true), field("description", "string", true))),
+            type("CONDITION", "Điều kiện và chờ", action("CHECK_IF", "Kiểm tra điều kiện workflow.", field("left_operand", "string", true), field("operator", "string", true, List.of("EQ", "NE", "GT", "GTE", "LT", "LTE", "IN", "NOT_IN")), field("right_operand", "object", true), field("on_true", "string", true), field("on_false", "string", true)),
+                action("WAIT", "Chờ trong một khoảng thời gian.", field("duration_seconds", "integer", true, null, 1.0, 3600.0, null))),
+            type("COMMUNICATE", "Giao tiếp", action("RECEIVE_COMMAND", "Nhận lệnh từ nguồn giao tiếp.", field("input_type", "string", true, List.of("TEXT", "VOICE"))))
+        );
+    }
+
+    public StepTypeView get(String value) {
+        String normalized = value == null ? "" : value.trim().toUpperCase(Locale.ROOT);
+        return list().stream().filter(item -> item.stepType().equals(normalized)).findFirst()
+            .orElseThrow(() -> new com.hsmibot.common.api.ApiException(org.springframework.http.HttpStatus.NOT_FOUND, "STEP_TYPE_NOT_FOUND", "Không tìm thấy Step Type."));
+    }
+
+    private StepTypeView type(String code, String name, StepActionView... actions) { return new StepTypeView(code, name, List.of(actions)); }
+    private StepActionView action(String code, String description, StepFieldView... fields) {
+        var capability = execution.catalog().stream().filter(item -> item.action().equals(code)).findFirst();
+        String owner = capability.map(StepCapabilityRegistry.Capability::owner).orElse(ActionOwner.ROBOT.name());
+        boolean executable = capability.map(StepCapabilityRegistry.Capability::executable).orElse(false);
+        return new StepActionView(code, owner, executable, description, List.of(fields));
+    }
+    private StepFieldView field(String name, String type, boolean required) { return field(name, type, required, null, null, null, null); }
+    private StepFieldView field(String name, String type, boolean required, List<String> values) { return field(name, type, required, values, null, null, null); }
+    private StepFieldView field(String name, String type, boolean required, List<String> values, Double min, Double max, Integer maxLength) { return new StepFieldView(name, type, required, values == null ? List.of() : values, min, max, maxLength); }
+}
