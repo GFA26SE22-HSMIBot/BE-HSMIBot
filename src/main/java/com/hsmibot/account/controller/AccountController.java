@@ -77,7 +77,7 @@ public class AccountController {
                 @ExampleObject(name = "malformedJson", value = ApiExamples.INVALID_REQUEST)})),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "JWT thiếu/hết hạn/không hợp lệ hoặc account không tồn tại",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.UNAUTHORIZED))),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account bị vô hiệu hóa hoặc Origin bị từ chối",
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "ADMIN_CREDENTIALS_FIXED; Account bị vô hiệu hóa hoặc Origin bị từ chối",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
                 @ExampleObject(name = "inactive", value = ApiExamples.INACTIVE), @ExampleObject(name = "emailNotVerified", value = ApiExamples.NOT_VERIFIED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)}))
     })

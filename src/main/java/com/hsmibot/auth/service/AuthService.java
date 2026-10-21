@@ -74,6 +74,7 @@ public class AuthService {
     @Transactional
     public Tokens googleSession(Long id, String client) {
         var account = lockedAccount(id);
+        requireMutableCredentials(account);
         requireEligible(account);
         return issue(account, UUID.randomUUID(), client, clock.instant().plus(properties.refreshTtl()));
     }
@@ -131,6 +132,7 @@ public class AuthService {
     @Transactional
     public void changePassword(Long id, AuthRequests.ChangePassword request) {
         var account = lockedAccount(id);
+        requireMutableCredentials(account);
         requireActive(account);
         if (account.getPasswordHash() == null)
             throw new ApiException(HttpStatus.BAD_REQUEST, "PASSWORD_NOT_SET", "Tài khoản chưa có mật khẩu; chưa hỗ trợ đặt mật khẩu lần đầu.");
@@ -144,6 +146,8 @@ public class AuthService {
     }
 
     private Tokens issue(Account account, UUID family, String client, Instant expiry) {
+        if (account.getSystemRole() == com.hsmibot.account.entity.SystemRole.ADMIN && !"WEB".equals(client))
+            throw new ApiException(HttpStatus.FORBIDDEN, "ADMIN_WEB_ONLY", "Tài khoản admin chỉ được đăng nhập trên web.");
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
@@ -189,6 +193,10 @@ public class AuthService {
             throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE", "Tài khoản đã bị vô hiệu hóa.");
         if (account.getStatus() != AccountStatus.ACTIVE || account.getEmailVerifiedAt() == null)
             throw new ApiException(HttpStatus.FORBIDDEN, "EMAIL_NOT_VERIFIED", "Vui lòng xác minh email trước khi đăng nhập.");
+    }
+    public static void requireMutableCredentials(Account account) {
+        if (account.getSystemRole() == com.hsmibot.account.entity.SystemRole.ADMIN)
+            throw new ApiException(HttpStatus.FORBIDDEN, "ADMIN_CREDENTIALS_FIXED", "Thông tin đăng nhập admin được quản lý bằng cấu hình hệ thống.");
     }
     private static ApiException invalidRefresh() {
         return new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "Refresh token không hợp lệ hoặc đã hết hạn.");
