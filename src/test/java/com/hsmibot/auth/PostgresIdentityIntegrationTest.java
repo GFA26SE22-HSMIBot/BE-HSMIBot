@@ -13,14 +13,15 @@ class PostgresIdentityIntegrationTest extends IdentityIntegrationTest {
     private static final String SCHEMA = "auth_test_" + UUID.randomUUID().toString().replace("-", "");
     private static String env(String key, String fallback) { return System.getenv().getOrDefault(key, fallback); }
     private static Connection connect() throws SQLException {
-        return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"), env("PG_AUTH_TEST_USERNAME", "postgres"), env("PG_AUTH_TEST_PASSWORD", ""));
+        return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"), env("PG_AUTH_TEST_USERNAME", env("SUPABASE_DB_USERNAME", "postgres")), env("PG_AUTH_TEST_PASSWORD", env("SUPABASE_DB_PASSWORD", "")));
     }
     @DynamicPropertySource static void database(DynamicPropertyRegistry properties) throws SQLException {
         try (var c = connect(); var statement = c.createStatement()) { statement.execute("CREATE SCHEMA " + SCHEMA); }
+        com.hsmibot.support.PostgresMigrationCompatibility.prepare(System.getenv("PG_AUTH_TEST_URL"), env("PG_AUTH_TEST_USERNAME", env("SUPABASE_DB_USERNAME", "postgres")), env("PG_AUTH_TEST_PASSWORD", env("SUPABASE_DB_PASSWORD", "")), SCHEMA);
         String url = System.getenv("PG_AUTH_TEST_URL");
         properties.add("spring.datasource.url", () -> url + (url.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA);
-        properties.add("spring.datasource.username", () -> env("PG_AUTH_TEST_USERNAME", "postgres"));
-        properties.add("spring.datasource.password", () -> env("PG_AUTH_TEST_PASSWORD", ""));
+        properties.add("spring.datasource.username", () -> env("PG_AUTH_TEST_USERNAME", env("SUPABASE_DB_USERNAME", "postgres")));
+        properties.add("spring.datasource.password", () -> env("PG_AUTH_TEST_PASSWORD", env("SUPABASE_DB_PASSWORD", "")));
         properties.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
         properties.add("spring.flyway.schemas", () -> SCHEMA);
         properties.add("spring.flyway.enabled", () -> true);

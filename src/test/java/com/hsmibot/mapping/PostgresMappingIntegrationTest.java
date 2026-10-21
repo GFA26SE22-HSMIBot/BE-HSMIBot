@@ -12,12 +12,12 @@ import static org.assertj.core.api.Assertions.*;
 class PostgresMappingIntegrationTest extends MappingIntegrationTest {
  static final String SCHEMA="mapping_test_"+UUID.randomUUID().toString().replace("-","");
  static String env(String key,String fallback){return System.getenv().getOrDefault(key,fallback);}
- static Connection connect()throws SQLException{return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME","postgres"),env("PG_AUTH_TEST_PASSWORD",""));}
+ static Connection connect()throws SQLException{return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")),env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")));}
  @DynamicPropertySource static void database(DynamicPropertyRegistry p)throws SQLException {
-   try(var c=connect();var s=c.createStatement()){s.execute("CREATE SCHEMA "+SCHEMA);}
+   try(var c=connect();var s=c.createStatement()){s.execute("CREATE SCHEMA "+SCHEMA);} com.hsmibot.support.PostgresMigrationCompatibility.prepare(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")),env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")),SCHEMA);
    String url=System.getenv("PG_AUTH_TEST_URL");
    p.add("spring.datasource.url",()->url+(url.contains("?")?"&":"?")+"currentSchema="+SCHEMA);
-   p.add("spring.datasource.username",()->env("PG_AUTH_TEST_USERNAME","postgres"));p.add("spring.datasource.password",()->env("PG_AUTH_TEST_PASSWORD",""));
+   p.add("spring.datasource.username",()->env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")));p.add("spring.datasource.password",()->env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")));
    p.add("spring.datasource.driver-class-name",()->"org.postgresql.Driver");p.add("spring.flyway.schemas",()->SCHEMA);
    p.add("spring.flyway.enabled",()->true);p.add("spring.jpa.hibernate.ddl-auto",()->"validate");
    p.add("app.auth.jwt-secret",()->"dGVzdC1vbmx5LWtleS0zMi1ieXRlcy1ub3QtZm9yLXByb2R1Y3Rpb24=");
@@ -40,10 +40,10 @@ class PostgresMappingIntegrationTest extends MappingIntegrationTest {
    String schema="mapping_legacy_test_"+UUID.randomUUID().toString().replace("-","");
    try(var c=connect();var s=c.createStatement()){
      s.execute("CREATE SCHEMA "+schema);c.setSchema(schema);
-     Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME","postgres"),env("PG_AUTH_TEST_PASSWORD",""))
+     Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")),env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")))
        .schemas(schema).defaultSchema(schema).target("7").load().migrate();
      s.execute("INSERT INTO endpoint_group(group_name) VALUES ('Legacy')");
-     assertThatThrownBy(()->Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME","postgres"),env("PG_AUTH_TEST_PASSWORD",""))
+     assertThatThrownBy(()->Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")),env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")))
        .schemas(schema).defaultSchema(schema).load().migrate()).hasMessageContaining("requires review");
      try(var rows=s.executeQuery("SELECT group_name FROM endpoint_group")){assertThat(rows.next()).isTrue();assertThat(rows.getString(1)).isEqualTo("Legacy");}
    }finally{try(var c=connect();var s=c.createStatement()){s.execute("DROP SCHEMA "+schema+" CASCADE");}}

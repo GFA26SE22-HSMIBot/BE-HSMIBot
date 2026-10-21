@@ -35,6 +35,7 @@ class PostgresWorkflowGraphIntegrationTest {
     private static Connection connect() throws SQLException {return DriverManager.getConnection(dbUrl(),dbUser(),dbPassword());}
     @DynamicPropertySource static void database(DynamicPropertyRegistry p) throws SQLException {
         try(var c=connect();var s=c.createStatement()){s.execute("CREATE SCHEMA "+SCHEMA);}
+        com.hsmibot.support.PostgresMigrationCompatibility.prepare(dbUrl(), dbUser(), dbPassword(), SCHEMA);
         String u=dbUrl();
         p.add("spring.datasource.url",()->u+(u.contains("?")?"&":"?")+"currentSchema="+SCHEMA);
         p.add("spring.datasource.username",PostgresWorkflowGraphIntegrationTest::dbUser);
@@ -64,10 +65,10 @@ class PostgresWorkflowGraphIntegrationTest {
         House house = new House(); house.setOwnerAccount(account); house.setHouseName("Workflow House"); house.setStatus("ACTIVE"); house=houses.save(house);
         HouseMember member = new HouseMember(); member.setHouse(house); member.setAccount(account); member.setRole(MemberRole.OWNER); member.setStatus(MemberStatus.ACTIVE); member.setDisplayName(account.getFullName()); member.setJoinedAt(LocalDateTime.now()); members.save(member);
         Robot robot = new Robot(); robot.setHouse(house); robot.setRobotName("Gateway Robot"); robot.setStatus("ONLINE"); robot=robots.save(robot);
-        Workflow workflow = new Workflow(); workflow.setWorkflowName("Gateway graph"); workflow.setStatus(WorkflowStatus.ACTIVE); workflow.setVersion("1"); workflow=workflows.save(workflow);
-        WorkflowTask task = new WorkflowTask(); task.setWorkflow(workflow); task.setTaskName("One task"); task.setSequenceNo(1); task.setRequired(true); task.setStatus(DefinitionStatus.ENABLED); task=tasks.save(task);
-        TaskStep robotStep = new TaskStep(); robotStep.setWorkflowTask(task); robotStep.setStepName("receive"); robotStep.setStepType("COMMUNICATE"); robotStep.setAction("RECEIVE_COMMAND"); robotStep.setSequenceNo(1); robotStep.setParamIn("{\"input_type\":\"TEXT\"}"); robotStep.setTimeoutSeconds(60); robotStep=steps.save(robotStep);
-        TaskStep backendStep = new TaskStep(); backendStep.setWorkflowTask(task); backendStep.setStepName("log"); backendStep.setStepType("NOTIFY"); backendStep.setAction("LOG_EVENT"); backendStep.setSequenceNo(2); backendStep.setParamIn("{\"event_type\":\"ROBOT_ACKED\",\"severity\":\"INFO\",\"description\":\"Gateway result received\"}"); backendStep.setTimeoutSeconds(60); backendStep=steps.save(backendStep);
+        Workflow workflow = new Workflow(); workflow.setHouse(house); workflow.setWorkflowKey(UUID.randomUUID()); workflow.setVersionNo(1); workflow.setWorkflowName("Gateway graph"); workflow.setWorkflowType("PATROL"); workflow.setStatus(WorkflowStatus.ACTIVE); workflow.setTemplate(false); workflow.setVariableContract(Map.of()); workflow.setCreatedBy(account); workflow.setUpdatedBy(account); workflow=workflows.save(workflow);
+        WorkflowTask task = new WorkflowTask(); task.setWorkflow(workflow); task.setTaskName("One task"); task.setTaskType("SEQUENCE"); task.setSequenceNo(1); task.setRequired(true); task.setStatus(DefinitionStatus.ENABLED); task=tasks.save(task);
+        TaskStep robotStep = new TaskStep(); robotStep.setWorkflowTask(task); robotStep.setStepName("receive"); robotStep.setStepType("COMMUNICATE"); robotStep.setAction("RECEIVE_COMMAND"); robotStep.setSequenceNo(1); robotStep.setParamIn("{\"input_type\":\"TEXT\"}"); robotStep.setStaticConfig(Map.of()); robotStep.setInputContract(Map.of()); robotStep.setOutputMapping(Map.of()); robotStep.setTimeoutSeconds(60); robotStep.setRetryCount(0); robotStep.setRetryDelaySeconds(0); robotStep.setStatus(DefinitionStatus.ENABLED); robotStep=steps.save(robotStep);
+        TaskStep backendStep = new TaskStep(); backendStep.setWorkflowTask(task); backendStep.setStepName("log"); backendStep.setStepType("NOTIFY"); backendStep.setAction("LOG_EVENT"); backendStep.setSequenceNo(2); backendStep.setParamIn("{\"event_type\":\"ROBOT_ACKED\",\"severity\":\"INFO\",\"description\":\"Gateway result received\"}"); backendStep.setStaticConfig(Map.of()); backendStep.setInputContract(Map.of()); backendStep.setOutputMapping(Map.of()); backendStep.setTimeoutSeconds(60); backendStep.setRetryCount(0); backendStep.setRetryDelaySeconds(0); backendStep.setStatus(DefinitionStatus.ENABLED); backendStep=steps.save(backendStep);
 
         var created=runService.create(account.getAccountId(),workflow.getWorkflowId(),new Create(robot.getRobotId()));
         assertThat(created.status()).isEqualTo("QUEUED");

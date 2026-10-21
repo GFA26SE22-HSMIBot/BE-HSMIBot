@@ -19,13 +19,13 @@ import static org.assertj.core.api.Assertions.*;
 class PostgresRoleAuthorizationIntegrationTest extends RoleAuthorizationIntegrationTest {
     static final String SCHEMA="roles_test_"+UUID.randomUUID().toString().replace("-","");
     @Autowired JdbcTemplate jdbc;
-    static Connection connect() throws SQLException{return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"),System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME","postgres"),System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD",""));}
+    static Connection connect() throws SQLException{return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"),System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME",System.getenv().getOrDefault("SUPABASE_DB_USERNAME","postgres")),System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD",System.getenv().getOrDefault("SUPABASE_DB_PASSWORD","")));}
     @DynamicPropertySource static void database(DynamicPropertyRegistry p)throws SQLException{
-        try(var c=connect();var s=c.createStatement()){s.execute("CREATE SCHEMA "+SCHEMA);}
+        try(var c=connect();var s=c.createStatement()){s.execute("CREATE SCHEMA "+SCHEMA);} com.hsmibot.support.PostgresMigrationCompatibility.prepare(System.getenv("PG_AUTH_TEST_URL"),System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME",System.getenv().getOrDefault("SUPABASE_DB_USERNAME","postgres")),System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD",System.getenv().getOrDefault("SUPABASE_DB_PASSWORD","")),SCHEMA);
         String url=System.getenv("PG_AUTH_TEST_URL");
         p.add("spring.datasource.url",()->url+(url.contains("?")?"&":"?")+"currentSchema="+SCHEMA);
-        p.add("spring.datasource.username",()->System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME","postgres"));
-        p.add("spring.datasource.password",()->System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD",""));
+        p.add("spring.datasource.username",()->System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME",System.getenv().getOrDefault("SUPABASE_DB_USERNAME","postgres")));
+        p.add("spring.datasource.password",()->System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD",System.getenv().getOrDefault("SUPABASE_DB_PASSWORD","")));
         p.add("spring.datasource.driver-class-name",()->"org.postgresql.Driver");p.add("spring.flyway.schemas",()->SCHEMA);p.add("spring.flyway.enabled",()->true);p.add("spring.jpa.hibernate.ddl-auto",()->"validate");
         p.add("app.auth.jwt-secret",()->"dGVzdC1vbmx5LWtleS0zMi1ieXRlcy1ub3QtZm9yLXByb2R1Y3Rpb24=");p.add("app.auth.cookie-secure",()->false);
         p.add("app.identity.otp-secret",()->"dGVzdC1vbmx5LW90cC1rZXktMzItYnl0ZXMtbm90LXByb2R1Y3Rpb24=");p.add("app.identity.google-client-ids",()->"test-web-client-id");p.add("app.identity.mail-from",()->"test@example.com");
@@ -63,7 +63,7 @@ class PostgresRoleAuthorizationIntegrationTest extends RoleAuthorizationIntegrat
         String schema="roles_upgrade_"+UUID.randomUUID().toString().replace("-","");
         try(var c=connect();var statement=c.createStatement()){statement.execute("CREATE SCHEMA "+schema);}
         String base=System.getenv("PG_AUTH_TEST_URL");String url=base+(base.contains("?")?"&":"?")+"currentSchema="+schema;
-        String user=System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME","postgres"),password=System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD","");
+        String user=System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME",System.getenv().getOrDefault("SUPABASE_DB_USERNAME","postgres")),password=System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD",System.getenv().getOrDefault("SUPABASE_DB_PASSWORD",""));
         try{
             org.flywaydb.core.Flyway.configure().dataSource(url,user,password).schemas(schema).defaultSchema(schema).target("16").load().migrate();
             try(var c=DriverManager.getConnection(url,user,password);var st=c.createStatement()){

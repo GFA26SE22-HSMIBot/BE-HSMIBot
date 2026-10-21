@@ -43,13 +43,19 @@ public class AlertService {
     @Transactional(readOnly = true)
     public AlertResponse get(Long accountId, Long alertId) {
         access.user(accountId);
-        var a = alerts.findAccessible(alertId, accountId).orElseThrow(() -> new ResourceNotFoundException("Alert not found"));
+        var a = alerts.findById(alertId).orElseThrow(() -> new ResourceNotFoundException("Alert not found"));
+        try {
+            policies.require(accountId, houseId(a), com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);
+        } catch (com.hsmibot.common.api.ApiException denied) {
+            // Do not disclose whether an alert exists to an account without House access.
+            throw new ResourceNotFoundException("Alert not found");
+        }
         return AlertResponse.from(a, recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(alertId, accountId).orElse(null));
     }
     @Transactional
     public AlertResponse markRead(Long accountId, Long alertId, boolean read) {
-        var a=alerts.findAccessible(alertId,accountId).orElseThrow(()->new ResourceNotFoundException("Alert not found"));
-        Long hid=a.getMissionEvent()!=null?a.getMissionEvent().getMission().getRobot().getHouse().getHouseId():a.getZone().getMap().getHouse().getHouseId();
+        var a=alerts.findById(alertId).orElseThrow(()->new ResourceNotFoundException("Alert not found"));
+        Long hid=houseId(a);
         var membership=houseAccess.member(accountId,hid);
         var r = recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(alertId, accountId).orElseGet(()->{
             var recipient=new AlertRecipient();recipient.setAlert(a);recipient.setHouseMember(membership);recipient.setDeliveryChannel("IN_APP");recipient.setDeliveryOrder(recipients.countByAlertAlertId(alertId));recipient.setDeliveryStatus("DELIVERED");recipient.setDeliveredAt(LocalDateTime.now());return recipient;
@@ -57,6 +63,18 @@ public class AlertService {
         policies.require(accountId,r.getHouseMember().getHouse().getHouseId(),com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);
         r.setReadAt(read ? LocalDateTime.now() : null); recipients.save(r);
         return AlertResponse.from(r.getAlert(), r);
+    }
+
+    private Long houseId(com.hsmibot.alert.entity.Alert alert) {
+        if (alert.getMissionEvent() != null && alert.getMissionEvent().getMission() != null
+                && alert.getMissionEvent().getMission().getRobot() != null) {
+            return alert.getMissionEvent().getMission().getRobot().getHouse().getHouseId();
+        }
+        if (alert.getZone() != null && alert.getZone().getMap() != null
+                && alert.getZone().getMap().getHouse() != null) {
+            return alert.getZone().getMap().getHouse().getHouseId();
+        }
+        throw new ResourceNotFoundException("Alert has no house reference");
     }
     @Transactional(readOnly = true)
     public long unreadCount(Long accountId) { return recipients.countUnreadForAccount(accountId); }

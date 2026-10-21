@@ -13,14 +13,15 @@ class PostgresHouseIntegrationTest extends HouseIntegrationTest {
  static final String SCHEMA="house_test_"+UUID.randomUUID().toString().replace("-","");
  static String env(String key,String fallback){return System.getenv().getOrDefault(key,fallback);}
  static Connection connect() throws SQLException {
-   return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME","postgres"),env("PG_AUTH_TEST_PASSWORD",""));
+   return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")),env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")));
  }
  @DynamicPropertySource static void database(DynamicPropertyRegistry p) throws SQLException {
    try(var c=connect();var s=c.createStatement()){s.execute("CREATE SCHEMA "+SCHEMA);}
+   com.hsmibot.support.PostgresMigrationCompatibility.prepare(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")),env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")),SCHEMA);
    String url=System.getenv("PG_AUTH_TEST_URL");
    p.add("spring.datasource.url",()->url+(url.contains("?")?"&":"?")+"currentSchema="+SCHEMA);
-   p.add("spring.datasource.username",()->env("PG_AUTH_TEST_USERNAME","postgres"));
-   p.add("spring.datasource.password",()->env("PG_AUTH_TEST_PASSWORD",""));
+   p.add("spring.datasource.username",()->env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")));
+   p.add("spring.datasource.password",()->env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")));
    p.add("spring.datasource.driver-class-name",()->"org.postgresql.Driver");
    p.add("spring.flyway.schemas",()->SCHEMA);p.add("spring.flyway.enabled",()->true);
    p.add("spring.jpa.hibernate.ddl-auto",()->"validate");
@@ -44,10 +45,10 @@ class PostgresHouseIntegrationTest extends HouseIntegrationTest {
    String schema="house_migration_test_"+UUID.randomUUID().toString().replace("-","");
    try(var c=connect();var s=c.createStatement()){
      s.execute("CREATE SCHEMA "+schema);c.setSchema(schema);
-     Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME","postgres"),env("PG_AUTH_TEST_PASSWORD",""))
+     Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")),env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")))
        .schemas(schema).defaultSchema(schema).target("4").load().migrate();
      s.execute("INSERT INTO house(house_name,status) VALUES ('Legacy','ACTIVE')");
-     assertThatThrownBy(()->Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME","postgres"),env("PG_AUTH_TEST_PASSWORD",""))
+     assertThatThrownBy(()->Flyway.configure().dataSource(System.getenv("PG_AUTH_TEST_URL"),env("PG_AUTH_TEST_USERNAME",env("SUPABASE_DB_USERNAME","postgres")),env("PG_AUTH_TEST_PASSWORD",env("SUPABASE_DB_PASSWORD","")))
        .schemas(schema).defaultSchema(schema).load().migrate()).hasMessageContaining("requires review");
      try(var rows=s.executeQuery("SELECT count(*) FROM house")){rows.next();assertThat(rows.getInt(1)).isEqualTo(1);}
    } finally {
