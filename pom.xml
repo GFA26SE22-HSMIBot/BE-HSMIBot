@@ -149,9 +149,11 @@
                 <artifactId>flyway-maven-plugin</artifactId>
                 <version>12.4.0</version>
                 <configuration>
-                    <url>${env.DB_URL}</url>
-                    <user>${env.DB_USERNAME}</user>
-                    <password>${env.DB_PASSWORD}</password>
+                    <!-- Deliberately require an explicit target for CLI migrations. Do not
+                         inherit a machine-level DB_URL (which may point to another project). -->
+                    <url>${flyway.url}</url>
+                    <user>${flyway.user}</user>
+                    <password>${flyway.password}</password>
                     <baselineVersion>1</baselineVersion>
                     <baselineOnMigrate>false</baselineOnMigrate>
                     <locations>

@@ -13,8 +13,8 @@ import static org.assertj.core.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named = "PG_AUTH_TEST_URL", matches = ".+")
 class LegacySchemaMigrationTest {
-    private static String user() { return System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME", "postgres"); }
-    private static String password() { return System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD", ""); }
+    private static String user() { return System.getenv().getOrDefault("PG_AUTH_TEST_USERNAME", System.getenv().getOrDefault("SUPABASE_DB_USERNAME", "postgres")); }
+    private static String password() { return System.getenv().getOrDefault("PG_AUTH_TEST_PASSWORD", System.getenv().getOrDefault("SUPABASE_DB_PASSWORD", "")); }
     private Connection connection() throws SQLException {
         return DriverManager.getConnection(System.getenv("PG_AUTH_TEST_URL"), user(), password());
     }

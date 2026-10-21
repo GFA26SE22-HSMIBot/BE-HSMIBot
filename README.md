@@ -9,8 +9,12 @@ Account has no role. House authorization resolves accountId + houseId through an
 Set DB_URL, DB_USERNAME, DB_PASSWORD and JWT_SECRET through environment variables,
 or copy [.env.example](.env.example) to .env in the backend working directory.
 Spring imports that file as properties; use unquoted values without shell export statements.
-Existing SUPABASE_DB_URL/SUPABASE_DB_USERNAME/SUPABASE_DB_PASSWORD are supported as fallbacks;
-DB_* takes precedence. This allows the documented local configuration to override Supabase explicitly.
+For Supabase runtime, `SUPABASE_RUNTIME_DB_URL` should use the Transaction Pooler (port 6543),
+while `SUPABASE_DB_URL` remains available for Flyway/migration commands. Optional
+`DB_RUNTIME_URL/DB_RUNTIME_USERNAME/DB_RUNTIME_PASSWORD` override runtime settings explicitly;
+otherwise runtime Supabase settings are preferred, then the generic DB_* local settings.
+The application pool defaults to three connections and disables server-side prepared statements
+for Transaction Pooler compatibility. Do not terminate idle sessions belonging to other users.
 The .env file is ignored by Git. Environment variables override its values.
 Generate a JWT signing secret using `openssl rand -base64 32`; do not commit the result.
 JWT_SECRET must decode to at least 32 random bytes. All backend instances must use the same secret.
