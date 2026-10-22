@@ -104,6 +104,16 @@ class RoleAuthorizationIntegrationTest {
         mvc.perform(get("/api/accounts/me").header("Authorization","Bearer "+jwt.issue(admin)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.systemRole").value("ADMIN"));
     }
+    @Test void stepTypeCatalogRequiresAuthenticationAndIsReachableWithBearer() throws Exception {
+        mvc.perform(get("/api/step-types"))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/step-types").header("Authorization", "Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].stepType").value("NAVIGATE"));
+        mvc.perform(get("/api/step-types/NAVIGATE").header("Authorization", "Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stepType").value("NAVIGATE"));
+    }
     @Test void staleTokenCannotKeepSystemAdminPrivileges() throws Exception {
         String token=jwt.issue(admin);var a=accounts.findById(admin).orElseThrow();a.setSystemRole(SystemRole.USER);accounts.saveAndFlush(a);
         mvc.perform(get("/api/admin/accounts").header("Authorization","Bearer "+token)).andExpect(status().isForbidden());
