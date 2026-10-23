@@ -10,6 +10,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.DataIntegrityViolationException;
 import tools.jackson.databind.json.JsonMapper;
 import org.yaml.snakeyaml.Yaml;
 import java.time.*;
@@ -70,6 +71,41 @@ public class MappingService {
    access.lock(hid);access.member(id,hid);
    return view(maps.findByHouseHouseId(hid).orElseThrow(()->error(404,"MAP_NOT_FOUND","Nhà chưa có Map.")));
  }
+ @Transactional(readOnly=true) public MapDependencies dependencies(Long id,Long mapId){
+   return dependencySnapshot(map(id,mapId,false));
+ }
+ @Transactional public MapView deactivate(Long id,Long mapId,MapStatusWrite body){
+   var m=map(id,mapId,true);
+   if(body==null||body.status()!=MapLifecycleStatus.INACTIVE)throw error(400,"INVALID_MAP_STATUS","Map chỉ hỗ trợ chuyển sang INACTIVE bằng thao tác này.");
+   var d=dependencySnapshot(m);
+   if(d.activeMissionCount()>0)throw mapInUse("MAP_ACTIVE_USAGE","Map đang được Robot/Mission hoạt động sử dụng.",d);
+   boolean detach=Boolean.TRUE.equals(body.detachInactiveRobots());
+   if(d.robotCount()>0&&!detach)throw mapInUse("MAP_ROBOT_ASSIGNED","Robot vẫn đang được gán vào Map; hãy chuyển Map hoặc xác nhận bỏ gán.",d);
+   boolean deactivateZones=body.deactivateZones()==null||body.deactivateZones();
+   if(d.activeZoneCount()>0&&!deactivateZones)throw mapInUse("MAP_ACTIVE_ZONES","Map còn Zone ACTIVE; hãy xác nhận vô hiệu hóa các Zone.",d);
+   lockMapReferences(m.getMapId());
+   var locked=dependencySnapshot(m);
+   if(locked.activeMissionCount()>0)throw mapInUse("MAP_ACTIVE_USAGE","Mission đang sử dụng Map; hãy dừng hoặc hoàn tất trước.",locked);
+   if(locked.activeZoneCount()>0&&!deactivateZones)throw mapInUse("MAP_ACTIVE_ZONES","Map còn Zone ACTIVE; hãy xác nhận vô hiệu hóa các Zone.",locked);
+   if(detach)jdbc.update("update robot set current_map_id=null,current_zone_id=null where current_map_id=? and not exists (select 1 from mission mi where mi.robot_id=robot.robot_id and mi.status in ('QUEUED','RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING'))",m.getMapId());
+   if(deactivateZones)jdbc.update("update zone set status='INACTIVE',updated_at=? where map_id=? and status='ACTIVE'",now(),m.getMapId());
+   if(scalar("select count(*) from robot where current_map_id=?",m.getMapId())>0)throw mapInUse("MAP_ROBOT_ASSIGNED","Robot vẫn đang được gán vào Map; không thể vô hiệu hóa nhất quán.",dependencySnapshot(m));
+   m.setStatus("INACTIVE");m.setUpdatedAt(now());return view(maps.saveAndFlush(m));
+ }
+ @Transactional public Deleted deleteMap(Long id,Long mapId){
+   var m=map(id,mapId,true);var d=dependencySnapshot(m);
+   if(d.zoneCount()>0||d.endpointCount()>0||d.groupCount()>0||d.robotCount()>0||d.activeMissionCount()>0||d.historyReferenceCount()>0)
+     throw mapInUse("MAP_IN_USE","Map không thể xóa vì vẫn còn dữ liệu hoặc lịch sử tham chiếu.",d);
+   lockMapReferences(m.getMapId());
+   var finalCheck=dependencySnapshot(m);
+   if(finalCheck.zoneCount()>0||finalCheck.endpointCount()>0||finalCheck.groupCount()>0||finalCheck.robotCount()>0||finalCheck.activeMissionCount()>0||finalCheck.historyReferenceCount()>0)
+     throw mapInUse("MAP_IN_USE","Map vừa phát sinh hoặc còn dữ liệu tham chiếu; không thể xóa.",finalCheck);
+   String bundle=m.getBundleKey();
+   jdbc.update("insert into map_storage_cleanup(bundle_key,status,attempts,next_attempt_at,last_error,created_at,updated_at) values (?, 'PENDING', 0, ?, null, ?, ?)",bundle,now(),now(),now());
+   try{maps.delete(m);maps.flush();}
+   catch(DataIntegrityViolationException conflict){throw mapInUse("MAP_IN_USE","Database còn foreign key hoặc tham chiếu nghiệp vụ tới Map.",finalCheck);}
+   return new Deleted(mapId);
+ }
  @Transactional public MapView get(Long id,Long mapId){return view(map(id,mapId,false));}
  @Transactional public MapView rename(Long id,Long mapId,MapWrite b){var m=map(id,mapId,true);m.setMapName(b.mapName());m.setUpdatedAt(now());return view(maps.save(m));}
  @Transactional public byte[] image(Long id,Long mapId){return storage.read(map(id,mapId,false).getBundleKey(),"map.png");}
@@ -83,6 +119,31 @@ public class MappingService {
    positive(gid);return groups.findByMapMapIdAndEndpointGroupId(m.getMapId(),gid).orElseThrow(()->error(404,"GROUP_NOT_FOUND","Group không thuộc Map."));
  }
  private void positive(Long n){if(n==null||n<=0)throw error(400,"INVALID_REQUEST","ID phải là số dương.");}
+ private MapDependencies dependencySnapshot(RobotMap m){
+   long mapId=m.getMapId();
+   long zone=scalar("select count(*) from zone where map_id=?",mapId);
+   long activeZone=scalar("select count(*) from zone where map_id=? and status='ACTIVE'",mapId);
+   long endpoint=scalar("select count(*) from endpoint where map_id=?",mapId);
+   long activeEndpoint=scalar("select count(*) from endpoint where map_id=? and status='ACTIVE'",mapId);
+   long group=scalar("select count(*) from endpoint_group where map_id=?",mapId);
+   long activeGroup=scalar("select count(*) from endpoint_group where map_id=? and status='ACTIVE'",mapId);
+   long robot=scalar("select count(*) from robot where current_map_id=?",mapId);
+   long activeMission=scalar("select count(*) from mission mi join robot r on r.robot_id=mi.robot_id where r.current_map_id=? and mi.status in ('RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING')",mapId);
+   long history=scalar("select count(*) from mission_event e join zone z on z.zone_id=e.detected_zone_id where z.map_id=?",mapId);
+   var refs=new ArrayList<DependencyReference>();
+   refs.addAll(jdbc.query("select robot_id,robot_name,status from robot where current_map_id=? order by robot_id",(rs,n)->new DependencyReference("ROBOT",rs.getLong(1),rs.getString(2),rs.getString(3)),mapId));
+   refs.addAll(jdbc.query("select mi.mission_id,mi.mission_name,mi.status from mission mi join robot r on r.robot_id=mi.robot_id where r.current_map_id=? and mi.status in ('RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING') order by mi.mission_id",(rs,n)->new DependencyReference("MISSION",rs.getLong(1),rs.getString(2),rs.getString(3)),mapId));
+   return new MapDependencies(mapId,zone,activeZone,endpoint,activeEndpoint,group,activeGroup,robot,activeMission,history,List.copyOf(refs));
+ }
+ private void lockMapReferences(Long mapId){
+   jdbc.query("select map_id from map where map_id=? for update",rs->{while(rs.next()){}},mapId);
+   jdbc.query("select robot_id from robot where current_map_id=? for update",rs->{while(rs.next()){}},mapId);
+   jdbc.query("select mi.mission_id from mission mi join robot r on r.robot_id=mi.robot_id where r.current_map_id=? for update of mi",rs->{while(rs.next()){}},mapId);
+ }
+ private long scalar(String sql,Long value){Long n=jdbc.queryForObject(sql,Long.class,value);return n==null?0:n;}
+ private com.hsmibot.common.api.ApiException mapInUse(String code,String message,MapDependencies d){
+   return error(409,code,message+" Dependencies: zones="+d.zoneCount()+", endpoints="+d.endpointCount()+", groups="+d.groupCount()+", robots="+d.robotCount()+", activeMissions="+d.activeMissionCount()+", history="+d.historyReferenceCount()+".");
+ }
  private List<Point> points(Zone z){
    try{return Arrays.asList(json.readValue(z.getBoundaryData(),Point[].class));}
    catch(RuntimeException bad){throw error(409,"DATA_CONFLICT","Polygon lưu trữ cần được kiểm tra lại.");}

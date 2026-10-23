@@ -20,11 +20,30 @@ public final class MappingDtos {
  public record MapView(@Schema(description="ID database") Long mapId,@Schema(description="ID nhà") Long houseId,
    @Schema(description="Tên hiển thị") String mapName,@Schema(description="map_id trong YAML robot") String robotMapKey,
    @Schema(description="Frame cố định map trong phiên bản đầu") String frameId,
-   @Schema(description="Map được lưu hợp lệ",allowableValues="READY") String status,
+   @Schema(description="READY hoặc INACTIVE",allowableValues={"READY","INACTIVE"}) String status,
    @Schema(description="Mét/pixel") BigDecimal resolution,@Schema(description="Gốc X mét") BigDecimal originX,
    @Schema(description="Gốc Y mét") BigDecimal originY,@Schema(description="Góc gốc radian") BigDecimal originYaw,
    @Schema(description="Chiều rộng pixel") Integer width,@Schema(description="Chiều cao pixel") Integer height,
    @Schema(description="Đường dẫn API cần Bearer, không phải URL public") String imageUrl) {}
+ public enum MapLifecycleStatus { READY, INACTIVE }
+ @Schema(name="MapStatusRequest",description="Chuyển Map sang trạng thái INACTIVE; không tự xóa dữ liệu lịch sử")
+ public record MapStatusWrite(
+   @NotNull @Schema(description="Trạng thái đích; hiện hỗ trợ INACTIVE",example="INACTIVE",allowableValues={"INACTIVE"}) MapLifecycleStatus status,
+   @Schema(description="Tự động vô hiệu hóa các Zone ACTIVE cùng Map",example="true",defaultValue="true") Boolean deactivateZones,
+   @Schema(description="Bỏ gán Map khỏi Robot không có Mission hoạt động",example="false",defaultValue="false") Boolean detachInactiveRobots) {}
+ @Schema(name="MapDependencyReference")
+ public record DependencyReference(@Schema(example="ROBOT") String type,@Schema(example="21") Long id,@Schema(example="Patrol-01") String name,@Schema(example="ONLINE") String status) {}
+ @Schema(name="MapDependencies")
+ public record MapDependencies(@Schema(example="101") Long mapId,@Schema(description="Tổng số Zone, kể cả Zone INACTIVE",example="3") long zoneCount,
+   @Schema(description="Zone ACTIVE có thể ảnh hưởng tới thao tác deactive",example="3") long activeZoneCount,
+   @Schema(description="Tổng số Endpoint, kể cả dữ liệu không hoạt động",example="2") long endpointCount,
+   @Schema(description="Endpoint ACTIVE",example="2") long activeEndpointCount,
+   @Schema(description="Tổng số Group",example="1") long groupCount,
+   @Schema(description="Group ACTIVE",example="1") long activeGroupCount,
+   @Schema(description="Robot đang tham chiếu current_map_id",example="1") long robotCount,
+   @Schema(description="Mission ở trạng thái đang thực thi hoặc chưa kết thúc an toàn",example="0") long activeMissionCount,
+   @Schema(description="MissionEvent/history còn tham chiếu gián tiếp tới Map; không được xóa vật lý",example="4") long historyReferenceCount,
+   @Schema(description="Các dependency chính để UI hiển thị; quyết định cuối cùng vẫn kiểm tra lại trong transaction") List<DependencyReference> references) {}
  @Schema(name="ZoneCreateRequest")
  public record ZoneCreate(@Schema(description="Key robot duy nhất trong Map, phân biệt hoa thường",example="ZONE_CLASSROOM") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String zoneKey,
    @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
