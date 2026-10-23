@@ -33,6 +33,20 @@ class OpenApiIntegrationTest {
         mvc.perform(get("/api/accounts/me")).andExpect(status().isUnauthorized());
     }
 
+    @Test void mqttTransportChangesHaveExplicitHttpContracts() throws Exception {
+        var result=mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
+        var paths=json.readTree(result.getResponse().getContentAsString()).path("paths");
+        var create=paths.path("/api/workflows/{workflowId}/runs").path("post");
+        assertThat(create.path("responses").has("200")).isTrue();
+        assertThat(create.path("responses").has("201")).isFalse();
+        assertThat(create.path("security").toString()).contains("bearerAuth");
+        assertThat(create.path("parameters").toString()).doesNotContain("jwt");
+        var ack=paths.path("/api/gateway/robots/{robotId}/step-runs/{stepRunId}/ack").path("post");
+        assertThat(ack.path("security").isEmpty()).isTrue();
+        assertThat(ack.path("responses").path("409").toString()).contains("GATEWAY_TRANSPORT_MISMATCH");
+        assertThat(ack.has("description")).isFalse();
+    }
+
     @Test void eachOperationHasConciseSummaryTypedSchemasExamplesAndExplicitSecurity() throws Exception {
         var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
         var api = json.readTree(result.getResponse().getContentAsString());

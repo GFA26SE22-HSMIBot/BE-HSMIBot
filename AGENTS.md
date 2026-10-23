@@ -492,3 +492,29 @@ khôi phục House cần hai admin đang bị chặn bởi quyết định này.
 
 Cập nhật theo yêu cầu người dùng: bỏ độ dài tối thiểu mật khẩu admin; vẫn bắt buộc
 không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation mật khẩu USER.
+
+## Backend MQTT first slice — 2026-10-24
+
+- Base source `origin/main` 4d3d3d9; dùng WorkflowRun/TaskRun/StepRun, không nối Mission executor.
+- MQTT 5 TLS opt-in `MQTT_ENABLED=false` mặc định. Một robot wire ID `hsmibot` ánh xạ
+  `MQTT_ROBOT_DATABASE_ID`; chỉ một CONDITION/WAIT `duration_seconds=1` trong mỗi definition mới.
+- V38 chỉ thêm gateway_command.transport HTTP/MQTT và index/CHECK. Queue hiện có là durable outbox;
+  publish sau commit, retry cùng commandId/expiry. Robot phải lưu dedupe/cache result bền vững.
+- MQTT command không ra HTTP polling/HTTP ACK hoặc backend WAIT, kể cả khi tắt MQTT sau đó.
+  Receipt không hoàn tất step; StepResult cập nhật state machine/graph/context/history cùng transaction.
+  RESULT_ACK và inbound PUBACK sau commit; payload xung đột không ghi đè kết quả.
+- Expired chưa gửi -> CANCELED; đã dispatch -> RECONCILING, không tự gửi lệnh mới.
+  Reconnect giữ broker session, tạo MQTT client mới và phục hồi queue từ DB.
+- Bổ sung matcher JWT cho API WorkflowRun hiện có; create kiểm tra Workflow và robot cùng House.
+  Broker TLS/credentials và ACL từng principal là trust boundary, không dùng Account JWT trên MQTT.
+- Definition editor hiện vẫn validate NAVIGATE; fixture SQL riêng chỉ tạo definition trên staging cô lập,
+  không tạo/sửa WorkflowRun/StepRun/result và không thuộc Flyway. Chi tiết: docs/mqtt-transport.md.
+- Main có hai file V34 và yêu cầu reconciliation lịch sử/schema cũ; không sửa migration đã có,
+  không migrate DB ứng dụng, không khởi chạy staging hoặc thay .env/FE/ROS/phần cứng trong task này.
+- Test bổ sung: MQTT 5/TLS loopback bằng Paho thật + JWT HTTP tạo run mới tới SUCCEEDED,
+  reconnect/delayed result, duplicate/concurrency, expiry/schema/auth, commit failure/no ACK,
+  full application restart với H2 file, outbox retry và chống double execution qua legacy transport.
+  Đây là nghiệm thu tự động cô lập; chưa nghiệm thu broker staging/robot thật hoặc migration chain PostgreSQL.
+- Kiểm chứng cuối: `mvn -q clean verify` đạt 205 test thực thi, 0 failure/error; 150 test PostgreSQL
+  opt-in skip do không cấu hình PG_AUTH_TEST_URL. 22 test MQTT pass; OpenAPI JSON/YAML/UI pass.
+  Test House/Mapping dùng temp path canonical để tương thích macOS, không nới kiểm tra storage runtime.

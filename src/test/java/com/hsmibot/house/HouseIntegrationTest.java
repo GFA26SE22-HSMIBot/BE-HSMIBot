@@ -49,7 +49,7 @@ class HouseIntegrationTest {
  @Autowired PlatformTransactionManager manager;
  @MockitoBean EmailService mail;
  static final Path STORAGE=createTemp();
- static Path createTemp(){try{return Files.createTempDirectory("hsmibot-face-test-");}catch(IOException e){throw new UncheckedIOException(e);}}
+ static Path createTemp(){try{return Files.createTempDirectory("hsmibot-face-test-").toRealPath();}catch(IOException e){throw new UncheckedIOException(e);}}
  @DynamicPropertySource static void properties(DynamicPropertyRegistry p) {
    p.add("app.face.storage-root",()->STORAGE.toString());p.add("app.face.cleanup-enabled",()->false);
  }

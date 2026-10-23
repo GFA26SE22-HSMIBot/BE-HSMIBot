@@ -618,3 +618,15 @@ with robot reservation, dispatch/results, cancellation and restart reconciliatio
 The default adapter is unavailable (503); no real robot connector or simulation
 is enabled in production. See [execution contract and rollout limits](docs/workflow-execution.md)
 for APIs, V19 migration, state semantics and dedicated database tests.
+
+### MQTT command/result — first slice (2026-10-24)
+
+MQTT 5 TLS is opt-in and disabled by default. One configured robot (`hsmibot`) can execute a newly
+created WorkflowRun containing one CONDITION/WAIT step for one second. The committed gateway command
+queue is the outbox; transport ownership excludes HTTP polling and backend WAIT execution. Result ACK
+follows database commit. This is separate from the Mission executor and does not claim live robot acceptance.
+
+See [contract, source audit and exact staging runbook](docs/mqtt-transport.md),
+[shared JSON schema](docs/mqtt-v1.schema.json) and
+[explicit isolated-staging definition fixture](scripts/mqtt-wait-definition.sql).
+The existing duplicate V34 migrations/history reconciliation must be resolved before a full Flyway rollout.

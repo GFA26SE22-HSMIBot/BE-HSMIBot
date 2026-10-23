@@ -29,6 +29,14 @@ public class WorkflowGraphService {
         this.taskRuns = taskRuns; this.runs = runs; this.registry = registry; this.machine = machine; this.events = events;
     }
 
+    private com.hsmibot.workflow.mqtt.MqttRouting mqttRouting;
+    @org.springframework.beans.factory.annotation.Autowired
+    void setMqttRouting(com.hsmibot.workflow.mqtt.MqttRouting routing) { this.mqttRouting = routing; }
+
+    public void validateTransport(com.hsmibot.robot.entity.Robot robot, List<TaskStep> definitions) {
+        if (mqttRouting != null) mqttRouting.validate(robot, definitions);
+    }
+
     @Transactional
     public void activateFirst(StepRun step) { activate(step); }
 
@@ -62,6 +70,12 @@ public class WorkflowGraphService {
         return task != 0 ? task : Integer.compare(a.getSequenceNo(), b.getSequenceNo());
     }
 
+    @Transactional
+    public void finishResult(StepRun source) {
+        if ("SUCCEEDED".equals(source.getStatus())) activateAfter(source, null);
+        else refresh(source);
+    }
+
     private void refresh(StepRun source) {
         WorkflowRun run = source.getTaskRun().getWorkflowRun();
         for (TaskRun task : taskRuns.findByWorkflowRunRunIdOrderBySequenceNoAsc(run.getRunId())) {
@@ -86,9 +100,10 @@ public class WorkflowGraphService {
         LocalDateTime now = LocalDateTime.now();
         step.setStatus(RunStatus.Step.QUEUED.name()); step.setQueuedAt(now); stepRuns.save(step);
         events.record(step.getTaskRun().getWorkflowRun(), step.getTaskRun(), step, "STEP_STATUS_CHANGED", "CREATED", "QUEUED");
-        if (!registry.isBackendOwned(step.getAction())) {
+        boolean mqtt = mqttRouting != null && mqttRouting.routes(step, taskSteps.findByWorkflowTaskWorkflowWorkflowIdOrderByWorkflowTaskSequenceNoAscSequenceNoAsc(step.getTaskRun().getWorkflowRun().getWorkflow().getWorkflowId()));
+        if (mqtt || !registry.isBackendOwned(step.getAction())) {
             GatewayCommand c = new GatewayCommand(); c.setRobot(step.getTaskRun().getWorkflowRun().getRobot());
-            c.setStepRun(step); c.setCommandKey(step.getIdempotencyKey()); c.setAction(step.getAction());
+            c.setTransport(mqtt ? "MQTT" : "HTTP"); c.setStepRun(step); c.setCommandKey(step.getIdempotencyKey()); c.setAction(step.getAction());
             c.setPayload(step.getInputData() == null ? "{}" : step.getInputData()); c.setStatus("QUEUED"); c.setAttempts(0);
             c.setCreatedAt(now); Integer timeout = step.getTaskStep().getTimeoutSeconds();
             c.setExpiresAt(now.plusSeconds(timeout == null ? 300 : timeout)); commands.save(c);

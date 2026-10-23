@@ -43,7 +43,7 @@ class MappingIntegrationTest {
  @Autowired MockMvc mvc;@Autowired JwtService jwt;@Autowired JsonMapper json;@Autowired JdbcTemplate jdbc;
  @MockitoBean EmailService mail;
  static final Path STORAGE=temp();
- static Path temp(){try{return Files.createTempDirectory("hsmibot-map-test-");}catch(IOException e){throw new UncheckedIOException(e);}}
+ static Path temp(){try{return Files.createTempDirectory("hsmibot-map-test-").toRealPath();}catch(IOException e){throw new UncheckedIOException(e);}}
  @DynamicPropertySource static void config(DynamicPropertyRegistry p){
    p.add("app.mapping.storage-root",()->STORAGE.toString());p.add("app.mapping.cleanup-enabled",()->false);p.add("app.face.cleanup-enabled",()->false);
  }

@@ -1,11 +1,55 @@
 package com.hsmibot.workflow.controller;
-import com.hsmibot.common.api.ApiResponse; import com.hsmibot.workflow.dto.GatewayDtos.*; import com.hsmibot.workflow.service.RobotGatewayService; import io.swagger.v3.oas.annotations.Operation; import io.swagger.v3.oas.annotations.media.*; import io.swagger.v3.oas.annotations.security.SecurityRequirements; import io.swagger.v3.oas.annotations.tags.Tag; import jakarta.validation.Valid; import org.springframework.web.bind.annotation.*;
-@RestController @RequestMapping(value="/api/gateway",produces="application/json") @Tag(name="Workflow & Mission",description="Robot Gateway contract: shared-secret authentication, ACK và dedupe messageId.") @SecurityRequirements
-public class RobotGatewayController { private final RobotGatewayService service; public RobotGatewayController(RobotGatewayService s){service=s;}
- @Operation(operationId="pollRobotCommands",summary="Lấy lệnh chờ cho Robot",description="Robot Gateway dùng shared secret, poll theo robotId. Lệnh hết hạn không được trả; mỗi lần nhận tăng attempts và chuyển Step Run sang DISPATCHED.")
- @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Danh sách command",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":[]}")))
- @GetMapping("/robots/{robotId}/commands") public ApiResponse<java.util.List<com.hsmibot.workflow.dto.GatewayCommandDtos>> poll(@PathVariable Long robotId,@RequestHeader("X-Robot-Gateway-Key") String key,@RequestParam(defaultValue="10") int limit){return ApiResponse.of(service.poll(robotId,limit,key));}
- @Operation(operationId="ackRobotStepRun",summary="ACK Step Run từ Robot Gateway",description="Robot Gateway dùng X-Robot-Gateway-Key. X-Gateway-Ack-Type=RECEIVED chỉ xác nhận đã nhận lệnh với status DISPATCHED; X-Gateway-Ack-Type=RESULT mới ghi nhận RUNNING/SUCCEEDED/FAILED/CANCELED. messageId là idempotency key; không tự gửi lại command đã DELIVERED.")
- @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="ACK đã ghi nhận hoặc dedupe",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"messageId\":\"msg-robot-001\",\"stepRunId\":501,\"status\":\"SUCCEEDED\",\"duplicate\":false}}")))
- @PostMapping("/robots/{robotId}/step-runs/{stepRunId}/ack") public ApiResponse<AckResponse> ack(@PathVariable Long robotId,@PathVariable Long stepRunId,@RequestHeader("X-Robot-Gateway-Key") String key,@RequestHeader(value="X-Gateway-Ack-Type",defaultValue="RESULT") String type,@Valid @RequestBody Ack body){return ApiResponse.of(service.ack(robotId,stepRunId,body,key,type));}
+
+import com.hsmibot.common.api.*;
+import com.hsmibot.workflow.dto.GatewayDtos.*;
+import com.hsmibot.workflow.dto.GatewayCommandDtos;
+import com.hsmibot.workflow.service.RobotGatewayService;
+import io.swagger.v3.oas.annotations.*;
+import io.swagger.v3.oas.annotations.media.*;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping(value="/api/gateway",produces="application/json")
+@Tag(name="Workflow & Mission")
+@SecurityRequirements
+public class RobotGatewayController {
+    private final RobotGatewayService service;
+    public RobotGatewayController(RobotGatewayService service) { this.service=service; }
+
+    @Operation(operationId="pollRobotCommands",summary="Lấy lệnh HTTP chờ cho robot")
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Chỉ command transport HTTP chưa hết hạn; MQTT luôn bị loại. Nhận một lần chuyển DISPATCHED.",useReturnTypeSchema=true,content=@Content(examples=@ExampleObject(value="{\"data\":[]}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="robotId hoặc limit không phải số",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"INVALID_REQUEST\",\"message\":\"Tham số yêu cầu không hợp lệ.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="401",description="Shared secret sai hoặc chưa cấu hình; không dùng Bearer",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"GATEWAY_UNAUTHORIZED\",\"message\":\"Robot Gateway credential không hợp lệ.\",\"fieldErrors\":{}}")))
+    })
+    @GetMapping("/robots/{robotId}/commands")
+    public ApiResponse<java.util.List<GatewayCommandDtos>> poll(
+            @Parameter(description="ID robot trong DB",required=true) @PathVariable Long robotId,
+            @Parameter(description="Shared secret HTTP Gateway cấu hình trên backend; không phải JWT",required=true) @RequestHeader("X-Robot-Gateway-Key") String key,
+            @Parameter(description="Mặc định 10; giá trị số được giới hạn về 1..50") @RequestParam(defaultValue="10") int limit) {
+        return ApiResponse.of(service.poll(robotId,limit,key));
+    }
+
+    @Operation(operationId="ackRobotStepRun",summary="Ghi ACK hoặc kết quả lệnh HTTP")
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Đã ghi hoặc dedupe messageId cùng payload",useReturnTypeSchema=true,content=@Content(examples=@ExampleObject(value="{\"data\":{\"messageId\":\"msg-robot-001\",\"stepRunId\":501,\"status\":\"SUCCEEDED\",\"duplicate\":false}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="Validation/ACK type/status không hợp lệ",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"INVALID_GATEWAY_ACK_TYPE\",\"message\":\"X-Gateway-Ack-Type phải là RECEIVED hoặc RESULT.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="401",description="Shared secret không hợp lệ",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"GATEWAY_UNAUTHORIZED\",\"message\":\"Robot Gateway credential không hợp lệ.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Step thuộc robot khác",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"GATEWAY_ROBOT_MISMATCH\",\"message\":\"Step Run không thuộc robot này.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="404",description="Step không tồn tại",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"STEP_RUN_NOT_FOUND\",\"message\":\"Không tìm thấy Step Run.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="Command thuộc MQTT, messageId xung đột, transition không hợp lệ hoặc kết quả trễ",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"GATEWAY_TRANSPORT_MISMATCH\",\"message\":\"Command thuộc MQTT; HTTP ACK không được phép.\",\"fieldErrors\":{}}")))
+    })
+    @PostMapping("/robots/{robotId}/step-runs/{stepRunId}/ack")
+    public ApiResponse<AckResponse> ack(
+            @Parameter(description="ID robot trong DB",required=true) @PathVariable Long robotId,
+            @Parameter(description="ID StepRun thuộc robot",required=true) @PathVariable Long stepRunId,
+            @Parameter(description="Shared secret HTTP Gateway",required=true) @RequestHeader("X-Robot-Gateway-Key") String key,
+            @Parameter(description="RECEIVED: status DISPATCHED, chỉ xác nhận nhận lệnh. RESULT (mặc định): RUNNING/SUCCEEDED/FAILED/CANCELED.",schema=@Schema(allowableValues={"RECEIVED","RESULT"},defaultValue="RESULT")) @RequestHeader(value="X-Gateway-Ack-Type",defaultValue="RESULT") String type,
+            @Valid @RequestBody Ack body) {
+        return ApiResponse.of(service.ack(robotId,stepRunId,body,key,type));
+    }
 }

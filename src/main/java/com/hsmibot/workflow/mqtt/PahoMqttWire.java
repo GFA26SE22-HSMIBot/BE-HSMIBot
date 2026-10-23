@@ -1,0 +1,103 @@
+package com.hsmibot.workflow.mqtt;
+
+import com.hsmibot.common.api.ApiException;
+import jakarta.annotation.PreDestroy;
+import org.eclipse.paho.mqttv5.client.*;
+import org.eclipse.paho.mqttv5.client.persist.MemoryPersistence;
+import org.eclipse.paho.mqttv5.common.*;
+import org.eclipse.paho.mqttv5.common.packet.MqttProperties;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import java.nio.charset.StandardCharsets;
+
+@Component
+@ConditionalOnProperty(name="app.robot.mqtt.enabled",havingValue="true")
+public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
+    private static final Logger log=LoggerFactory.getLogger(PahoMqttWire.class);
+    private volatile MqttAsyncClient client;
+    private final MqttConnectionOptions options;
+    private final MqttSettings settings;
+    private final MqttInbound inbound;
+    private volatile boolean subscribed;
+    private boolean attempted;
+    private long nextConnectNanos;
+    private volatile boolean connecting;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PahoMqttWire(MqttSettings settings,MqttInbound inbound) throws MqttException {
+        this(settings,inbound,(javax.net.ssl.SSLSocketFactory)javax.net.ssl.SSLSocketFactory.getDefault());
+    }
+    PahoMqttWire(MqttSettings settings,MqttInbound inbound,javax.net.ssl.SSLSocketFactory sockets) throws MqttException {
+        settings.validate(); this.settings=settings; this.inbound=inbound;
+        options=options(settings); options.setSocketFactory(sockets); client=newClient();
+    }
+    static MqttConnectionOptions options(MqttSettings s) {
+        var o=new MqttConnectionOptions();
+        o.setUserName(s.getUsername()); o.setPassword(s.getPassword().getBytes(StandardCharsets.UTF_8));
+        o.setCleanStart(false); o.setSessionExpiryInterval(86400L); o.setAutomaticReconnect(false);
+        o.setConnectionTimeout(5); o.setKeepAliveInterval(20); o.setHttpsHostnameVerificationEnabled(true);
+        o.setMaximumPacketSize(8192L); o.setReceiveMaximum(10);
+        // JSSE default trust/key stores support private CAs and optional mTLS without disabling verification.
+        o.setSocketFactory(javax.net.ssl.SSLSocketFactory.getDefault());
+        return o;
+    }
+    private MqttAsyncClient newClient() throws MqttException {
+        var fresh=new MqttAsyncClient(settings.getUri(),settings.getClientId(),new MemoryPersistence());
+        fresh.setCallback(this); fresh.setManualAcks(true); return fresh;
+    }
+    @Override public synchronized boolean ready() {
+        if (client.isConnected()) return subscribed;
+        subscribed=false;
+        if (connecting || System.nanoTime()<nextConnectNanos) return false;
+        nextConnectNanos=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(settings.getRetrySeconds());
+        try {
+            // Recreate client state on reconnect. Broker session + DB outbox survive the connection;
+            // no in-memory outbound queue is trusted for recovery or execution deduplication.
+            if (attempted) { client.close(true); client=newClient(); }
+            attempted=true; connecting=true;
+            client.connect(options,null,new MqttActionListener() {
+            @Override public void onSuccess(IMqttToken token) { connecting=false; }
+            @Override public void onFailure(IMqttToken token,Throwable error) { connecting=false; log.warn("MQTT connect failed ({})",error.getClass().getSimpleName()); }
+        }); }
+        catch (MqttException e) { connecting=false; log.debug("MQTT connection pending ({})",e.getReasonCode()); }
+        return false;
+    }
+    @Override public void publish(String topic,String payload,long expirySeconds) {
+        if (!client.isConnected()) throw new IllegalStateException("MQTT disconnected");
+        var msg=new MqttMessage(payload.getBytes(StandardCharsets.UTF_8)); msg.setQos(1); msg.setRetained(false);
+        var properties=new MqttProperties(); properties.setContentType("application/json");
+        properties.setPayloadFormat(true); properties.setMessageExpiryInterval(expirySeconds); msg.setProperties(properties);
+        try { client.publish(topic,msg); } // no blocking waits on the Paho callback thread
+        catch (MqttException e) { throw new IllegalStateException("MQTT publish deferred",e); }
+    }
+    @Override public void connectComplete(boolean reconnect,String uri) {
+        connecting=false;
+        try {
+            var subscriptions=new MqttSubscription[]{new MqttSubscription(settings.commandAcks(),1),new MqttSubscription(settings.results(),1)};
+            for(var subscription:subscriptions) {subscription.setRetainAsPublished(true);subscription.setRetainHandling(2);}
+            client.subscribe(subscriptions,null,new MqttActionListener() {
+                @Override public void onSuccess(IMqttToken token) {
+                    subscribed=java.util.Arrays.stream(token.getGrantedQos()).allMatch(q->q==1);
+                    if (!subscribed) log.error("MQTT subscription denied or QoS 1 unavailable");
+                }
+                @Override public void onFailure(IMqttToken token,Throwable error) { subscribed=false; log.error("MQTT subscription failed"); }
+            },null);
+        } catch (MqttException e) { subscribed=false; log.error("MQTT subscription deferred"); }
+    }
+    @Override public void messageArrived(String topic,MqttMessage message) throws Exception {
+        try { inbound.accept(topic,message.getPayload(),message.isRetained(),message.getQos(),this); }
+        catch (ApiException e) {
+            // Poison/unauthorized messages are discarded without an application result ACK.
+            log.warn("MQTT message rejected ({})",e.code());
+        }
+        // Database failures escape: no PUBACK, reconnect/persistent session can redeliver.
+        client.messageArrivedComplete(message.getId(),message.getQos());
+    }
+    @Override public void disconnected(MqttDisconnectResponse response) { subscribed=false; log.info("MQTT disconnected ({})",response.getReturnCode()); }
+    @Override public void mqttErrorOccurred(MqttException e) { log.warn("MQTT transport error ({})",e.getReasonCode()); }
+    @Override public void deliveryComplete(IMqttToken token) { }
+    @Override public void authPacketArrived(int code,MqttProperties properties) { }
+    @PreDestroy public void close() throws MqttException { client.disconnectForcibly(1000,1000,false); client.close(true); }
+}
