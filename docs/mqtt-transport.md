@@ -1,7 +1,8 @@
 # Backend MQTT first vertical slice
 
 Implemented against `origin/main` / branch base `4d3d3d94a2fcf8d2801eeb712a7a5f943f37754b`.
-MQTT is disabled by default. No staging services, live broker, robot or application database were used during implementation.
+MQTT is disabled by default. C4 used isolated tests only. C4.1 read the existing WSS/G4 migration history
+and prepared a separate MQTT PostgreSQL database; no live staging Backend, container, broker, robot or ROS was started.
 
 ## Source audit
 
@@ -28,14 +29,15 @@ MQTT is disabled by default. No staging services, live broker, robot or applicat
   their matcher now requires authentication. Create also checks Workflow and robot belong to the same House.
 - Existing definition editor activation validates NAVIGATE only; it does not become a WAIT authoring UI.
   Use the explicit fixture below in an isolated staging database, then create new runtime rows through HTTP.
-- Main already contains **two V34 files** and historical migration-order/schema reconciliation requirements.
-  A clean Flyway migration is blocked before V38 by duplicate V34 versions. Do not repair history,
-  rename applied migrations, enable Flyway or baseline an application DB automatically. Reconcile the
-  deployment's actual migration inventory/history on a backup/clone before rollout. This change leaves old files intact.
+- C4.1 preserves the applied V34 admin migration and moves the colliding Flow 1 seed byte-for-byte to V39.
+  See [the read-only history audit and compatibility gate](flyway-v34-c41.md). WSS/G4 has different applied
+  V35/V36 and stays on its separate DB/branch. Unknown or seed-as-V34 histories require review; no repair.
+  Raw empty-DB migration still has the historical V18 prerequisite; the explicit fresh-DB preparation is documented.
 
 ## Contract and trust boundary
 
 Machine-readable shared contract: [mqtt-v1.schema.json](mqtt-v1.schema.json).
+Robot implementation and ACL authority: [Robot Gateway Integration Contract](robot-gateway-mqtt-v1.md).
 UTF-8 JSON, <=4096 payload bytes, schemaVersion integer 1, no extra or duplicate properties,
 positive integral IDs. Use the numeric IDs returned by Backend, not invented run/step IDs.
 `robotId` is the wire identity `hsmibot`, not the DB ID. Time uses RFC3339 UTC.
@@ -115,10 +117,10 @@ use `-Duser.timezone=UTC` consistently on staging so wire expiry and existing ru
 
 ## Exact staging sequence (not executed by this task)
 
-1. Keep `MQTT_ENABLED=false`. Back up/clone the intended DB, inspect Flyway history and actual schema,
-   resolve the preexisting duplicate-V34/history blockers in a separate reviewed change, then apply **only
-   unapplied reviewed migrations** including V38 using the deployment migration process. V38 must precede
-   startup because Hibernate validates `gateway_command.transport`. Never set ddl-auto=update.
+1. Keep `MQTT_ENABLED=false`. Use the separately prepared MQTT database, never WSS/G4.
+   Follow [C4.1 migration preparation and compatibility gates](flyway-v34-c41.md); the public schema
+   must validate through V39, including V38 transport, before startup. Raw empty-DB Flyway still needs
+   the documented existing V18 preparation. Never repair/baseline an existing database or use ddl-auto=update.
 2. Select the existing robot row that represents `hsmibot` and its House. Confirm the authenticated USER
    is an ACTIVE OWNER/MEMBER of that House; ADMIN cannot run it. No new robot/House is seeded by this slice.
 3. Configure broker MQTT 5 TLS, distinct Backend/robot credentials, persistent sessions and the exact ACLs above.
@@ -184,9 +186,9 @@ loopback TLS MQTT 5 protocol fixture with the real Paho client, simulate disconn
 assert SUCCEEDED. The fixture is deliberately not a production broker or robot. Additional tests cover
 persistent outbox worker reconstruction, failed publish retry, concurrent duplicate result delivery,
 commit failure rollback/no ACK, expiry, cancellation, strict JSON, House/JWT checks and transport exclusion.
-PostgreSQL full-chain migration testing is subject to the preexisting inventory blockers described above.
+C4.1 actually ran dedicated PostgreSQL migration regressions; see [its migration audit](flyway-v34-c41.md).
 
-Final regression: `mvn -q clean verify` passed with **205 executed tests, 0 failures/errors**;
+C4 historical regression: `mvn -q clean verify` passed with **205 executed tests, 0 failures/errors**;
 150 PostgreSQL opt-in tests were skipped because no `PG_AUTH_TEST_URL` was supplied. The 22 MQTT tests
 passed, including the TLS wire, full context restart and additive V38 SQL tests (H2 PostgreSQL mode).
 OpenAPI JSON/YAML and Swagger UI checks are included. Existing House/Mapping test temporary directories

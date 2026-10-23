@@ -518,3 +518,29 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
 - Kiểm chứng cuối: `mvn -q clean verify` đạt 205 test thực thi, 0 failure/error; 150 test PostgreSQL
   opt-in skip do không cấu hình PG_AUTH_TEST_URL. 22 test MQTT pass; OpenAPI JSON/YAML/UI pass.
   Test House/Mapping dùng temp path canonical để tương thích macOS, không nới kiểm tra storage runtime.
+
+## C4.1 MQTT contract / Flyway V34 — 2026-10-24
+
+- Audit Git: V34 admin từ 9442893 (2026-10-21); seed trùng V34 từ e75dbd3 (2026-10-23),
+  merge 4d3d3d9. Tên seed Flow 1 nhưng chứa chín definition/version DRAFT, chỉ phụ thuộc bảng V30.
+- Audit read-only local PostgreSQL 16.15: hsmibot_staging đã áp dụng V34 single_system_admin
+  checksum 2022882591, V35 robot_realtime_g1, V36 staging_wait_attempt_authorization.
+  Không sửa DB/history WSS/G4; fingerprint history trước/sau giống nhau. Không biết history môi trường khác.
+- Giữ nguyên byte V34 admin và V35–V38 trên branch MQTT. Chuyển seed nguyên byte thành V39;
+  các migration V35–V38 không cần seed chạy trước. DB đã áp dụng seed dưới V34 phải dừng để chọn
+  DB mới hoặc kế hoạch compatibility riêng; không rename/repair lịch sử đã áp dụng.
+- DB WSS/G4 có V35/V36 khác branch MQTT nên không phải đích nâng cấp. Tạo DB riêng
+  hsmibot_mqtt_integration_c41 + owner không superuser, không tạo Account/House/Robot/run.
+  Config kết nối chỉ trong /private/tmp/hsmibot-mqtt-c41/db.env, không Git.
+- Raw bootstrap vẫn lỗi lịch sử V18 thiếu media.alert_id. Test chứng minh lỗi; DB MQTT mới dùng
+  helper PostgresMigrationCompatibility hiện có: V1–V17 -> thêm cột rõ ràng -> V18–V39, Flyway validate pass.
+  Không sửa V18 hay history. Bootstrap tự chạy từ DB hoàn toàn rỗng vẫn cần kế hoạch review riêng.
+- Canonical schema giữ docs/mqtt-v1.schema.json; handoff Robot: docs/robot-gateway-mqtt-v1.md;
+  audit/migration gates: docs/flyway-v34-c41.md; broker template không đặc quyền: deploy/mqtt/.
+  MQTT mặc định tắt; TLS/credentials/ACL riêng, một principal Backend được publish command và một laptop
+  giữ credential tại một thời điểm. Username-derived session chỉ là guard, không dùng client ID để cấp quyền.
+- Không sửa Java transport/state machine hoặc thêm fleet. Không start live Backend staging, container,
+  broker, ROS hay phần cứng. Chỉ dùng PostgreSQL server đã chạy cho audit read-only và DB MQTT mới.
+- Kiểm chứng: offline `mvn -q clean verify` 213 pass, 0 failure/error, 154 skip. Bốn test PostgreSQL C4.1
+  chạy riêng thực tế 4 pass, 0 skip (nằm trong 154 skip của lượt offline); 150 test PG cũ chưa chạy.
+  Schema test phụ được giữ trong DB MQTT, không DROP để cleanup. OpenAPI JSON/YAML/UI và MQTT C4 regression pass.

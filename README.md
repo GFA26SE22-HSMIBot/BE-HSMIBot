@@ -629,4 +629,8 @@ follows database commit. This is separate from the Mission executor and does not
 See [contract, source audit and exact staging runbook](docs/mqtt-transport.md),
 [shared JSON schema](docs/mqtt-v1.schema.json) and
 [explicit isolated-staging definition fixture](scripts/mqtt-wait-definition.sql).
-The existing duplicate V34 migrations/history reconciliation must be resolved before a full Flyway rollout.
+C4.1 preserves admin V34 and moves the conflicting seed unchanged to V39. See the
+[history audit and migration gates](docs/flyway-v34-c41.md),
+[Robot Gateway Integration Contract](docs/robot-gateway-mqtt-v1.md), and
+[nonprivileged Raspberry Pi broker templates](deploy/mqtt/README.md).
+Legacy WSS/G4 is a separate database lineage; raw empty-DB setup still requires the documented V18 preparation.
