@@ -544,3 +544,18 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
 - Kiểm chứng: offline `mvn -q clean verify` 213 pass, 0 failure/error, 154 skip. Bốn test PostgreSQL C4.1
   chạy riêng thực tế 4 pass, 0 skip (nằm trong 154 skip của lượt offline); 150 test PG cũ chưa chạy.
   Schema test phụ được giữ trong DB MQTT, không DROP để cleanup. OpenAPI JSON/YAML/UI và MQTT C4 regression pass.
+
+## C7 Backend MQTT E2E readiness — 2026-10-24
+
+- Thêm harness test-only `scripts/c7.py` và `src/test/java/com/hsmibot/c7`, tái dùng Spring Boot,
+  HTTP WorkflowRun API, Paho/outbox/inbox/state machine C4; không sửa production transport hay MQTT v1.
+- Pin DB `hsmibot_mqtt_integration_c41` tại 127.0.0.1:55432, owner không superuser;
+  kiểm tra identity/checksum V1–V39, Hibernate validate, runtime Flyway tắt. Không truy cập DB WSS/G4.
+- Offline 36 test pass; PostgreSQL thực chạy 6 test pass, 0 failure/error/skip cho các test được chọn.
+  Bao gồm schema validation và fixture rollback; ba regression C4.1 dùng schema riêng được giữ lại.
+  Không chạy lại bootstrap public đã chuẩn bị hoặc toàn bộ 150 test PostgreSQL lịch sử.
+- Operator đã xác nhận độc quyền principal hsmibot-backend-active cho C7. Live vẫn NO-GO:
+  chưa có raw client password, Mac CA/truststore xác minh hoặc standalone Mock Robot sẵn sàng.
+  Artifact-only preflight dừng MISSING_PRIVATE_FILE; không start live Backend/workflow/MQTT/ROS/hardware.
+- Hướng dẫn Mac, private artifact formats, API create/start, evidence commit-before-ACK và stop/rollback:
+  `docs/c7-mqtt-e2e.md`. Private config `/private/tmp/hsmibot-c7/c7.json`; không ghi secret vào Git.

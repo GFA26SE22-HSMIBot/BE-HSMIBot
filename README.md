@@ -634,3 +634,7 @@ C4.1 preserves admin V34 and moves the conflicting seed unchanged to V39. See th
 [Robot Gateway Integration Contract](docs/robot-gateway-mqtt-v1.md), and
 [nonprivileged Raspberry Pi broker templates](deploy/mqtt/README.md).
 Legacy WSS/G4 is a separate database lineage; raw empty-DB setup still requires the documented V18 preparation.
+
+C7 Mac preparation and the guarded real Spring Boot/PostgreSQL/MQTT test are documented in
+[the C7 runbook](docs/c7-mqtt-e2e.md). Offline prerequisites passed; live execution remains
+NO-GO until private credentials, verified CA/truststore and standalone Mock Robot readiness are supplied.
