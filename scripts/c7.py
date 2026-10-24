@@ -9,6 +9,8 @@ import secrets
 import signal
 import subprocess
 import sys
+sys.dont_write_bytecode = True
+from c7_evidence import adapt
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA_MAIN = "com.hsmibot.c7.C7Backend"
@@ -60,9 +62,10 @@ def java(mode, config):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["init", "offline", "inspect", "check", "run", "stop"])
+    parser.add_argument("mode", choices=["init", "offline", "inspect", "check", "adapt", "run", "stop", "cancel"])
     parser.add_argument("config", help="private c7.json; for init, use the private state directory")
     parser.add_argument("--db", default="/private/tmp/hsmibot-mqtt-c41/db.env")
+    parser.add_argument("--input", help="adapt: actual transferred Mock JSONL path, mode 0600")
     args = parser.parse_args()
     if args.mode == "init":
         init(args.config, args.db)
@@ -70,6 +73,10 @@ def main():
     config = Path(args.config).resolve()
     settings = json.loads(config.read_text())
     state = Path(settings["stateDirectory"])
+    if args.mode == "adapt":
+        adapt(state / "dispatch.json", args.input, settings["mockEvidenceFile"])
+        print("PASS: actual Mock JSONL validated; summary atomically published.")
+        return
     if args.mode == "stop":
         pid = int((state / "backend.pid").read_text())
         command = subprocess.check_output(["ps", "-p", str(pid), "-o", "command="], text=True)
@@ -83,7 +90,8 @@ def main():
         for key in list(env):
             if key.startswith(("PG_AUTH_", "MQTT_", "C7_", "DB_", "SUPABASE_", "SPRING_")):
                 del env[key]
-        call(["mvn", "-q", "clean", "-Dtest=C7SupportTest,MigrationDiscoveryTest,MqttContractTest,MqttIntegrationContractTest,MqttIntegrationTest,MqttMigrationTest,MqttRestartTest", "test",
+        call([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-v"], state, "python-offline", env)
+        call(["mvn", "-q", "clean", "-Dtest=C7SupportTest,C7PhasesTest,C7OrchestrationTest,MigrationDiscoveryTest,MqttContractTest,MqttIntegrationContractTest,MqttIntegrationTest,MqttMigrationTest,MqttRestartTest", "test",
               "dependency:build-classpath", "-DincludeScope=test", "-Dmdep.outputFile=target/c7-classpath.txt"], state, "offline", env)
         call(java("inspect", config), state, "database-inspect", env)
         db = dict(line.split("=", 1) for line in Path(settings["dbProperties"]).read_text().splitlines() if line and not line.startswith("#"))
@@ -92,7 +100,7 @@ def main():
         env.update(C7_CONFIG=str(config), MQTT_MIGRATION_TEST_URL=URL,
                    MQTT_MIGRATION_TEST_USERNAME=db["DB_USERNAME"], MQTT_MIGRATION_TEST_PASSWORD=db["DB_PASSWORD"])
         # Public C4.1 is already prepared: never rerun the empty-public bootstrap test.
-        tests = "C7DatabaseReadinessTest,PostgresMqttMigrationTest#unassistedCleanChainExposesHistoricalV18Dependency+adminV34HistoryRemainsCompatibleWithV35ThroughV39+seedAlreadyAppliedAsV34IsRejectedWithoutHistoryRepair"
+        tests = "C7DatabaseReadinessTest,C7PostgresOrchestrationTest,PostgresMqttMigrationTest#unassistedCleanChainExposesHistoricalV18Dependency+adminV34HistoryRemainsCompatibleWithV35ThroughV39+seedAlreadyAppliedAsV34IsRejectedWithoutHistoryRepair"
         call(["mvn", "-q", "-Dtest=" + tests, "test"], state, "postgres", env)
         subprocess.run(java("stamp", config), cwd=ROOT, check=True)
         return
@@ -100,6 +108,10 @@ def main():
         call(java("run", config), state, "backend")
         proof = json.loads((state / "go-evidence.json").read_text())
         print("GO", {key: proof[key] for key in ("workflowRunId", "stepRunId", "commandId", "committed", "outbox")})
+        return
+    if args.mode == "cancel":
+        call(java("cancel", config), state, "cancel")
+        print("PASS: scoped cancellation checked with MQTT disabled; evidence retained.")
         return
     result = subprocess.run(java(args.mode, config), cwd=ROOT)
     raise SystemExit(result.returncode)

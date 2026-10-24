@@ -32,6 +32,7 @@ public final class C7Backend {
                 case "stamp" -> {offlineStamp(cfg);System.out.println("OFFLINE_PREREQUISITES_PASSED");}
                 case "check" -> {liveGate(cfg);System.out.println("ARTIFACTS_READY_ONLY_TLS_AND_MQTT_NOT_CONNECTED");}
                 case "run" -> run(cfg);
+                case "cancel" -> recover(cfg);
                 default -> throw new IllegalStateException("UNKNOWN_MODE");
             }
         } catch(Throwable e) {
@@ -40,14 +41,14 @@ public final class C7Backend {
             System.err.println("NO_GO "+code);System.exit(1);
         }
     }
-    static Map<String,Object> application(Config c,Fixture f) throws Exception {
-        var credentials=readJson(privateFile(c.path("credentialFile")));
+    static Map<String,Object> application(Config c,Fixture f,boolean enabled) throws Exception {
+        var credentials=enabled?readJson(privateFile(c.path("credentialFile"))):JSON.createObjectNode();
         var bootstrap=properties(c.path("bootstrapProperties"));var p=new HashMap<String,Object>();
         p.put("spring.config.import","");p.put("spring.profiles.active","c7-live");
         p.put("spring.datasource.url",URL);p.put("spring.datasource.username",c.db.getProperty("DB_USERNAME"));p.put("spring.datasource.password",c.db.getProperty("DB_PASSWORD"));
         p.put("spring.datasource.driver-class-name","org.postgresql.Driver");p.put("spring.jpa.database-platform","org.hibernate.dialect.PostgreSQLDialect");
         p.put("spring.flyway.enabled",false);p.put("spring.jpa.hibernate.ddl-auto","validate");p.put("server.address","127.0.0.1");p.put("server.port",c.port());
-        p.put("app.robot.mqtt.enabled",true);p.put("app.robot.mqtt.robot-database-id",f.robot());p.put("app.robot.mqtt.uri",URI);
+        p.put("app.robot.mqtt.enabled",enabled);p.put("app.robot.mqtt.robot-database-id",f.robot());p.put("app.robot.mqtt.uri",URI);
         p.put("app.robot.mqtt.username",credentials.path("username").asText());p.put("app.robot.mqtt.password",credentials.path("password").asText());
         p.put("app.robot.mqtt.client-id","hsmibot-backend-c7");p.put("app.robot.mqtt.topic-prefix",PREFIX.substring(0,PREFIX.length()-1));p.put("app.robot.mqtt.retry-seconds",5);
         for(String key:List.of("JWT_SECRET","EMAIL_OTP_SECRET","HSMIBOT_ADMIN_EMAIL","HSMIBOT_ADMIN_PASSWORD")) {
@@ -69,44 +70,81 @@ public final class C7Backend {
             var params=socket.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");socket.setSSLParameters(params);socket.startHandshake();
         }
     }
+    static org.springframework.context.ConfigurableApplicationContext boot(Config c,Fixture f,boolean enabled,Probe probe) throws Exception {
+        var env=new StandardEnvironment();env.getPropertySources().addFirst(new MapPropertySource("c7-guarded",application(c,f,enabled)));
+        var builder=new SpringApplicationBuilder(HsmibotApplication.class).environment(env).profiles("c7-live");
+        if(probe!=null)builder.initializers(ctx->ctx.getBeanFactory().addBeanPostProcessor(probe));
+        builder.application().setRegisterShutdownHook(false);return builder.run();
+    }
+    static void cancel(org.springframework.context.ApplicationContext app,Config c,Fixture f) throws Exception {
+        for(long id:scopedRuns(c,f))app.getBean(com.hsmibot.workflow.service.WorkflowRunService.class).cancel(f.owner(),id);
+        try(var db=connect(c);var s=db.prepareStatement("select count(*) from gateway_command g join step_run s on s.step_run_id=g.step_run_id join task_run t on t.task_run_id=s.task_run_id join workflow_run r on r.run_id=t.workflow_run_id where r.workflow_id=? and g.status in ('QUEUED','DELIVERED')")) {
+            db.setReadOnly(true);s.setLong(1,f.workflow());try(var r=s.executeQuery()){require(r.next()&&r.getLong(1)==0,"CLEANUP_NOT_COMMITTED");}
+        }
+    }
+    static void recover(Config c) throws Exception {
+        inspect(c);var attempt=readJson(privateFile(c.state.resolve("attempt.json")));var f=fixtureFrom(attempt);
+        try(var lock=connect(c);var statement=lock.createStatement();var r=statement.executeQuery("select pg_try_advisory_lock(70820261024)")) {
+            require(r.next()&&r.getBoolean(1),"ANOTHER_C7_BACKEND");
+            try(var app=boot(c,f,false,null)){cancel(app,c,f);}
+            write(c.state.resolve("cleanup.json"),JSON.createObjectNode().put("state","CANCELED_OR_ALREADY_TERMINAL").put("at",Instant.now().toString()));
+        }
+    }
+    static Fixture fixtureFrom(JsonNode n) {
+        var f=new Fixture(n.path("ownerAccountId").asLong(),n.path("robotDatabaseId").asLong(),n.path("workflowId").asLong());
+        require(f.owner()>0&&f.robot()>0&&f.workflow()>0,"MISSING_FIXTURE_SCOPE_REVIEW_REQUIRED");return f;
+    }
+    static String expectedCommand(org.springframework.context.ApplicationContext app,long id) {
+        var transaction=new org.springframework.transaction.support.TransactionTemplate(app.getBean(org.springframework.transaction.PlatformTransactionManager.class));transaction.setReadOnly(true);
+        return transaction.execute(status->app.getBean(MqttContract.class).command(app.getBean(com.hsmibot.workflow.repository.GatewayCommandRepository.class).findById(id).orElseThrow()));
+    }
     static void run(Config c) throws Exception {
-        liveGate(c); // no socket/application/fixture before all artifact + offline + Mock gates
-        Path once=c.state.resolve("attempt.json");require(!Files.exists(once),"C7_ALREADY_ATTEMPTED_REVIEW_REQUIRED");Files.createFile(once,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        liveGate(c); // artifact-only prerequisites; Mock will be started only after committed IDs exist
+        Path once=c.state.resolve("attempt.json");Files.createFile(once,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         write(once,JSON.createObjectNode().put("state","RESERVED").put("at",Instant.now().toString()));
+        Path pid=c.state.resolve("backend.pid");Files.createFile(pid,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));Files.writeString(pid,Long.toString(ProcessHandle.current().pid()));
+        try {
         try(var lock=connect(c);var s=lock.createStatement();var r=s.executeQuery("select pg_try_advisory_lock(70820261024)")) {
             require(r.next()&&r.getBoolean(1),"ANOTHER_C7_BACKEND");tls(c);
-            // Production admin/JWT secrets are checked before fixture provisioning.
-            properties(c.path("bootstrapProperties"));var fixture=fixture(c);var observer=new Probe(c);
-            var env=new StandardEnvironment();env.getPropertySources().addFirst(new MapPropertySource("c7-guarded",application(c,fixture)));
-            Path pid=c.state.resolve("backend.pid");Files.createFile(pid,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));Files.writeString(pid,Long.toString(ProcessHandle.current().pid()));
-            try(var app=new SpringApplicationBuilder(HsmibotApplication.class).environment(env).profiles("c7-live")
-                    .initializers(context->context.getBeanFactory().addBeanPostProcessor(observer)).run()) {
-                var wire=app.getBean(MqttWire.class);long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
-                while(!wire.ready()){observer.healthy();require(System.nanoTime()<deadline,"MQTT_NOT_READY_TLS_OR_CREDENTIALS");Thread.sleep(100);}
-                observer.healthy();String token=app.getBean(JwtService.class).issue(fixture.owner());
-                var client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-                JsonNode created=http(client,c,token,"POST","/api/workflows/"+fixture.workflow()+"/runs","{\"robotId\":"+fixture.robot()+"}");
-                observer.run=created.path("runId").asLong();observer.step=created.path("tasks").get(0).path("steps").get(0).path("stepRunId").asLong();
-                require(observer.run>0&&observer.step>0,"INVALID_CREATED_RUN");
-                write(once,JSON.createObjectNode().put("state","RUN_CREATED").put("workflowRunId",observer.run).put("stepRunId",observer.step));
-                http(client,c,token,"POST","/api/workflow-runs/"+observer.run+"/start",null);
-                deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(45);
-                while(observer.beforeAck.get()==null||!Files.isRegularFile(c.path("mockEvidenceFile"))) {
-                    observer.healthy();require(System.nanoTime()<deadline,"MISSING_DATABASE_ACK_OR_MOCK_EVIDENCE");Thread.sleep(100);
+            Fixture f;
+            // A short MQTT-disabled context provisions ORM fixtures through existing services/repositories.
+            try(var setup=boot(c,new Fixture(0,0,0),false,null)){f=C7Fixtures.create(setup);}
+            var attempt=JSON.createObjectNode().put("state","FIXTURE_CREATED").put("ownerAccountId",f.owner()).put("robotDatabaseId",f.robot()).put("workflowId",f.workflow());write(once,attempt);
+            var observer=new Probe(c);var phases=observer.phases;
+            try(var app=boot(c,f,true,observer)) {
+                Runnable cleanup=()->phases.close(()->{try {cancel(app,c,f);write(c.state.resolve("cleanup.json"),JSON.createObjectNode().put("state","CANCELED_OR_ALREADY_TERMINAL"));}catch(Exception e){try{write(c.state.resolve("cleanup.json"),JSON.createObjectNode().put("state","CLEANUP_REQUIRED"));}catch(Exception ignored){}throw new IllegalStateException("CLEANUP_REQUIRED",e);}});
+                Thread shutdown=new Thread(()->{try{cleanup.run();}finally{app.close();}},"c7-cancel-before-close");Runtime.getRuntime().addShutdownHook(shutdown);
+                try {
+                    var wire=app.getBean(MqttWire.class);long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+                    while(!wire.ready()){observer.healthy();require(System.nanoTime()<deadline,"MQTT_NOT_READY_TLS_OR_CREDENTIALS");Thread.sleep(100);}
+                    String token=app.getBean(JwtService.class).issue(f.owner());var client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+                    // Persist fixture scope before the one and only create request, including ambiguous responses.
+                    var created=http(client,c,token,"POST","/api/workflows/"+f.workflow()+"/runs","{\"robotId\":"+f.robot()+"}");
+                    observer.run=created.path("runId").asLong();observer.step=created.path("tasks").get(0).path("steps").get(0).path("stepRunId").asLong();
+                    var handoff=handoff(c,f,observer.run,observer.step);observer.command=handoff.path("commandId").asLong();
+                    handoff.set("command",JSON.readTree(expectedCommand(app,observer.command)));phases.queued(handoff);
+                    write(c.state.resolve("dispatch.json"),handoff);write(once,attempt.put("state","WAITING_FOR_MOCK").put("workflowRunId",observer.run).put("stepRunId",observer.step).put("commandId",observer.command));
+                    var ready=C7Phases.awaitReady(()->{try{return Files.exists(c.path("mockReadyFile"))?readJson(privateFile(c.path("mockReadyFile"))):null;}catch(Exception e){throw new IllegalStateException("INVALID_READINESS_ARTIFACT",e);}},
+                            System::nanoTime,()->{try{Thread.sleep(100);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException("C7_INTERRUPTED");}},observer::healthy,java.util.concurrent.TimeUnit.SECONDS.toNanos(75));
+                    // Recheck the committed QUEUED/attempts=0 invariants immediately before the production start API.
+                    handoff(c,f,observer.run,observer.step);
+                    phases.start(ready,Instant.now(),()->{try{http(client,c,token,"POST","/api/workflow-runs/"+observer.run+"/start",null);}catch(Exception e){throw new IllegalStateException("START_FAILED",e);}});
+                    write(once,attempt.put("state","RUNNING"));deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(45);
+                    while(observer.beforeAck.get()==null||!Files.isRegularFile(c.path("mockEvidenceFile"))) {
+                        observer.healthy();require(System.nanoTime()<deadline,"MISSING_DATABASE_ACK_OR_MOCK_EVIDENCE");Thread.sleep(100);
+                    }
+                    observer.healthy();var proof=readJson(privateFile(c.path("mockEvidenceFile")));verifyMock(proof,observer);
+                    require(JSON.readTree(expectedCommand(app,observer.command)).equals(proof.path("messages").get(0).path("payload")),"MOCK_COMMAND_DIFFERS_FROM_COMMITTED_COMMAND");
+                    require("SUCCEEDED".equals(http(client,c,token,"GET","/api/workflow-runs/"+observer.run,null).path("status").asText()),"HTTP_RESULT_NOT_SUCCEEDED");
+                    Thread.sleep(6000);observer.healthy();var db=committed(c,observer.run,observer.step,observer.command);
+                    write(c.state.resolve("go-evidence.json"),db.put("outcome","GO").put("brokerUri",URI).put("at",Instant.now().toString()).set("mock",proof));
+                    phases.succeeded();write(once,attempt.put("state","SUCCEEDED"));System.out.println("GO workflowRunId="+observer.run+" stepRunId="+observer.step+" commandId="+observer.command);
+                } finally {
+                    try{cleanup.run();}finally{Runtime.getRuntime().removeShutdownHook(shutdown);}
                 }
-                observer.healthy();var proof=readJson(privateFile(c.path("mockEvidenceFile")));verifyMock(proof,observer);
-                var transaction=new org.springframework.transaction.support.TransactionTemplate(app.getBean(org.springframework.transaction.PlatformTransactionManager.class));transaction.setReadOnly(true);
-                String expectedCommand=transaction.execute(status->app.getBean(MqttContract.class).command(app.getBean(com.hsmibot.workflow.repository.GatewayCommandRepository.class).findById(observer.command).orElseThrow()));
-                require(JSON.readTree(expectedCommand).equals(proof.path("messages").get(0).path("payload")),"MOCK_COMMAND_DIFFERS_FROM_COMMITTED_COMMAND");
-                JsonNode view=http(client,c,token,"GET","/api/workflow-runs/"+observer.run,null);
-                require("SUCCEEDED".equals(view.path("status").asText()),"HTTP_RESULT_NOT_SUCCEEDED");
-                Thread.sleep(6000);observer.healthy(); // one retry interval: no further command or execution
-                var db=committed(c,observer.run,observer.step,observer.command);
-                write(c.state.resolve("go-evidence.json"),db.put("outcome","GO").put("brokerUri",URI).put("at",Instant.now().toString()).set("mock",proof));
-                write(once,JSON.createObjectNode().put("state","SUCCEEDED").put("workflowRunId",observer.run).put("stepRunId",observer.step).put("commandId",observer.command));
-                System.out.println("GO workflowRunId="+observer.run+" stepRunId="+observer.step+" commandId="+observer.command);
-            } finally {Files.deleteIfExists(pid);}
+            }
         }
+        }finally{Files.deleteIfExists(pid);}
     }
     static JsonNode http(HttpClient client,Config c,String token,String method,String path,String body) throws Exception {
         var request=HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+c.port()+path)).timeout(Duration.ofSeconds(10)).header("Authorization","Bearer "+token);
@@ -133,19 +171,27 @@ public final class C7Backend {
     }
     /** Observer around the existing transactional inbox. The supplied wire still delegates to Paho. */
     static final class Probe implements BeanPostProcessor {
+        final C7Phases phases=new C7Phases();
         final Config config;volatile long run,step,command;volatile JsonNode ack;
         final AtomicReference<String> failure=new AtomicReference<>();final AtomicReference<JsonNode> beforeAck=new AtomicReference<>();
         final List<JsonNode> inbound=new CopyOnWriteArrayList<>();
         Probe(Config config){this.config=config;}
         void healthy(){require(failure.get()==null,"UNEXPECTED_MQTT_OR_ACK_FAILURE");}
         @Override public Object postProcessAfterInitialization(Object bean,String name) {
+            if(bean instanceof MqttWire) {
+                var wireProxy=new ProxyFactory(bean);wireProxy.setProxyTargetClass(true);
+                wireProxy.addAdvice((MethodInterceptor)call->{
+                    if(call.getMethod().getName().equals("publish")&&(PREFIX+"commands").equals(call.getArguments()[0]))phases.publication();
+                    return call.proceed();
+                });return wireProxy.getProxy();
+            }
             if(!(bean instanceof MqttInbound))return bean;
             var proxy=new ProxyFactory(bean);proxy.setProxyTargetClass(true);
             proxy.addAdvice((MethodInterceptor)call->{
                 if(!call.getMethod().getName().equals("accept"))return call.proceed();
                 try {
                     Object[] a=call.getArguments();String topic=(String)a[0];byte[] payload=(byte[])a[1];
-                    require(run>0&&((PREFIX+"command-acks").equals(topic)||(PREFIX+"step-results").equals(topic)),"UNEXPECTED_INBOUND_TOPIC_OR_TIME");
+                    phases.publication();require(run>0&&((PREFIX+"command-acks").equals(topic)||(PREFIX+"step-results").equals(topic)),"UNEXPECTED_INBOUND_TOPIC_OR_TIME");
                     var n=JSON.readTree(payload);long id=n.path("commandId").asLong();require(id>0&&(command==0||command==id),"UNEXPECTED_COMMAND");command=id;ids(n,run,step,id);
                     require(!(Boolean)a[2]&&(Integer)a[3]==1,"INVALID_MQTT_FLAGS");inbound.add(n);
                     var original=(MqttWire)a[4];a[4]=new MqttWire(){

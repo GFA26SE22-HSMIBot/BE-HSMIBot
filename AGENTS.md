@@ -559,3 +559,25 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
   Artifact-only preflight dừng MISSING_PRIVATE_FILE; không start live Backend/workflow/MQTT/ROS/hardware.
 - Hướng dẫn Mac, private artifact formats, API create/start, evidence commit-before-ACK và stop/rollback:
   `docs/c7-mqtt-e2e.md`. Private config `/private/tmp/hsmibot-c7/c7.json`; không ghi secret vào Git.
+
+## C7-UNBLOCK phased orchestration — 2026-10-24
+
+- Harness test-only tạo fixture qua HouseService/WorkflowService và repository hiện có rồi dùng API
+  runtime tạo đúng một run QUEUED; export ID thật, expiry/sessionId trong dispatch.json trước khi chờ Mock.
+  Chỉ start sau CONNACK thành công và SUBACK QoS 1 cho commands/result-acks; SESSION_CLAIMED không đủ.
+  Observer chặn publish command trước gate; timeout/failure/SIGTERM cancel bằng state machine hiện có.
+  MQTT-disabled `cancel` xử lý interrupted attempt, giữ marker/evidence; không tự retry run cũ.
+- Audit: không có API provision Robot; account cần fixture xác minh riêng. Workflow definition activation
+  vẫn chỉ NAVIGATE/Map READY và DTO không có paramIn. Dùng Account/Robot repository test-only, HouseService,
+  WorkflowService tạo DRAFT WAIT rồi TaskStepRepository đặt legacy input. Không tạo Map giả hay ACTIVE giả,
+  không nới validation production; runtime API hiện có chấp nhận definition DRAFT.
+- Python observer dành riêng test import Mock b86a42b/C5 transport và dùng cùng một MQTT client;
+  ghi actual callback/wire metadata vào JSONL và readiness snapshot riêng. Không sửa repo Robot/C5/ROS.
+  Adapter kiểm tra đủ actual events/IDs/payload/timestamp/elapsed/ACK, atomically publish summary,
+  giữ nguyên JSONL gốc và hash; không tự tạo success/ACK hoặc nhận log không có SUBACK evidence.
+- Kiểm chứng: 46 Java offline + 13 Python pass; 9 PostgreSQL test thực chạy pass; 0 failure/error/skip.
+  PG orchestration dùng schema mqtt_c7_* riêng được giữ lại, không tạo runtime row trong public;
+  broader 150 PG test lịch sử và public bootstrap không chạy lại. Production migrations/transport/schema v1 nguyên vẹn.
+- CA Mac/truststore đã xác minh; Pi host key verified trước read-only SSH public runbook/source.
+  Live vẫn NO-GO khi chưa provision Backend password/stage observer/confirm coordinated principals và clocks.
+  Không start live Backend, Mock, MQTT Gateway, ROS, broker/container hoặc hardware; không truy cập DB WSS/G4.

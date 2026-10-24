@@ -22,15 +22,4 @@ class C7DatabaseReadinessTest {
         try {factory.afterPropertiesSet();assertThat(factory.getObject()).isNotNull();}
         finally {factory.destroy();}
     }
-    @Test void c7FixtureIsCompatibleWithRealPostgresqlAndRollsBackWithoutRuntimeRows() throws Exception {
-        var cfg=config();requireEmptyRuntime(cfg);
-        try(var c=connect(cfg)) {
-            long accounts=count(c,"select count(*) from account");c.setAutoCommit(false);
-            try {
-                var f=fixtureInto(c);try(var s=c.createStatement()){s.execute("SET CONSTRAINTS ALL IMMEDIATE");}assertThat(f.owner()).isPositive();assertThat(f.robot()).isPositive();assertThat(f.workflow()).isPositive();
-                assertThat(count(c,"select count(*) from workflow_run")).isZero();
-            } finally {c.rollback();}
-            assertThat(count(c,"select count(*) from account")).isEqualTo(accounts);
-        }
-    }
 }

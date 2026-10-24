@@ -36,11 +36,11 @@ class C7SupportTest {
         ((tools.jackson.databind.node.ObjectNode)c.n).put("exclusiveBackendConfirmed",false);
         assertThatThrownBy(()->liveGate(c)).hasMessage("EXCLUSIVE_BACKEND_NOT_CONFIRMED");
     }
-    @Test void unavailableMockBlocksBeforeCredentialsTlsOrDatabaseMutation() throws Exception {
+    @Test void artifactsDoNotRequireRunningMockButRejectStaleReadiness() throws Exception {
         var c=config();write(dir.resolve("offline-passed.json"),JSON.createObjectNode().put("sourceFingerprint",fingerprint()).put("at",Instant.now().toString()));
-        assertThatThrownBy(()->liveGate(c)).hasMessage("MISSING_PRIVATE_FILE");
+        assertThatThrownBy(()->liveGate(c)).hasMessage("MISSING_CONFIG_credentialFile");
         write(dir.resolve("ready.json"),JSON.createObjectNode().put("ready",false));
-        assertThatThrownBy(()->liveGate(c)).hasMessage("MOCK_NOT_READY");
+        assertThatThrownBy(()->liveGate(c)).hasMessage("STALE_MOCK_READINESS");
     }
     @Test void mixedWireIdsAndUnprovenDatabaseAckCannotPassAsGo() {
         assertThatThrownBy(()->C7Backend.ids(JSON.createObjectNode().put("robotId","hsmibot").put("schemaVersion",1).put("workflowRunId",1).put("stepRunId",2).put("commandId",999),1,2,3)).hasMessage("WIRE_ID_MISMATCH");

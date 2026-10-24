@@ -83,14 +83,21 @@ final class C7Support {
     static String fingerprint() throws Exception {
         var files=new ArrayList<Path>();
         for(String root:List.of("src/main","src/test/java/com/hsmibot/c7"))try(var walk=Files.walk(Path.of(root))){files.addAll(walk.filter(Files::isRegularFile).toList());}
-        files.add(Path.of("pom.xml"));files.add(Path.of("scripts/c7.py"));files.sort(Comparator.comparing(Path::toString));
+        files.add(Path.of("pom.xml"));files.add(Path.of("scripts/c7.py"));files.add(Path.of("scripts/c7_evidence.py"));files.add(Path.of("scripts/c7_mock_observer.py"));
+        try(var walk=Files.walk(Path.of("scripts/tests"))){files.addAll(walk.filter(p->Files.isRegularFile(p)&&p.toString().endsWith(".py")).toList());}
+        files.sort(Comparator.comparing(Path::toString));
         var digest=MessageDigest.getInstance("SHA-256");
         for(Path p:files){digest.update((p+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));digest.update(Files.readAllBytes(p));}
         return HexFormat.of().formatHex(digest.digest());
     }
     static void write(Path file,JsonNode data) throws Exception {
-        if(!Files.exists(file))Files.createFile(file,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-        Files.writeString(privateFile(file),data.toPrettyString()+"\n");
+        if(Files.exists(file))privateFile(file);
+        Path temporary=Files.createTempFile(file.getParent(),".c7-",".json",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        try {
+            Files.writeString(temporary,data.toPrettyString()+"\n");
+            try(var channel=java.nio.channels.FileChannel.open(temporary,StandardOpenOption.WRITE)){channel.force(true);}
+            Files.move(temporary,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        }finally{Files.deleteIfExists(temporary);}
     }
     static void offlineStamp(Config c) throws Exception {
         inspect(c);write(c.state.resolve("offline-passed.json"),JSON.createObjectNode().put("sourceFingerprint",fingerprint()).put("at",Instant.now().toString()));
@@ -101,11 +108,9 @@ final class C7Support {
         require(Instant.parse(stamp.path("at").asText()).isAfter(Instant.now().minusSeconds(86400)),"OFFLINE_TESTS_EXPIRED");
         require(c.n.path("exclusiveBackendConfirmed").isBoolean()&&c.n.path("exclusiveBackendConfirmed").asBoolean(),"EXCLUSIVE_BACKEND_NOT_CONFIRMED");
         require(URI.equals(c.text("brokerUri")),"WRONG_BROKER");
-        var ready=readJson(privateFile(c.path("mockReadyFile")));
-        require(ready.path("ready").asBoolean()&&URI.equals(ready.path("brokerUri").asText())&&"hsmibot".equals(ready.path("robotId").asText())
-                &&"CONDITION/WAIT:1".equals(ready.path("capability").asText()),"MOCK_NOT_READY");
-        require(Instant.parse(ready.path("at").asText()).isAfter(Instant.now().minusSeconds(600)),"MOCK_READINESS_STALE");
+        require(!Files.exists(c.path("mockReadyFile")),"STALE_MOCK_READINESS");
         require(!Files.exists(c.path("mockEvidenceFile")),"STALE_MOCK_EVIDENCE");
+        require(!Files.exists(c.state.resolve("dispatch.json"))&&!Files.exists(c.state.resolve("attempt.json")),"C7_ALREADY_ATTEMPTED_REVIEW_REQUIRED");
         var credentials=readJson(privateFile(c.path("credentialFile")));
         require("hsmibot-backend-active".equals(credentials.path("username").asText()),"WRONG_MQTT_PRINCIPAL");
         var password=credentials.path("password");
@@ -124,25 +129,36 @@ final class C7Support {
         c.port();requireEmptyRuntime(c);
     }
     record Fixture(long owner,long robot,long workflow){}
-    static long insert(Connection c,String sql,Object...values) throws Exception {
-        try(var s=c.prepareStatement(sql)){for(int i=0;i<values.length;i++)s.setObject(i+1,values[i]);try(var r=s.executeQuery()){require(r.next(),"FIXTURE_INSERT_FAILED");return r.getLong(1);}}
-    }
-    static Fixture fixture(Config cfg) throws Exception {
-        requireEmptyRuntime(cfg);
+    static ObjectNode handoff(Config cfg,Fixture f,long run,long step) throws Exception {
         try(var c=connect(cfg)) {
-            c.setAutoCommit(false);
-            Fixture f=fixtureInto(c);c.commit();return f;
+            c.setReadOnly(true);var h=handoff(c,f,run,step);
+            require(count(c,"select count(*) from workflow_run")==1&&count(c,"select count(*) from gateway_command")==1,"DUPLICATE_OR_UNEXPECTED_EXECUTION");return h;
         }
     }
-    static Fixture fixtureInto(Connection c) throws Exception {
-            long owner=insert(c,"insert into account(email,full_name,status,system_role,email_verified_at,created_at,updated_at) values(?,'C7 isolated test owner','ACTIVE','USER',now(),now(),now()) returning account_id","c7-"+UUID.randomUUID()+"@example.test");
-            long house=insert(c,"insert into house(owner_account_id,house_name,status,created_at,updated_at) values(?,'C7 WAIT fixture','ACTIVE',now(),now()) returning house_id",owner);
-            insert(c,"insert into house_member(house_id,account_id,role,status,display_name,joined_at,created_at,updated_at) values(?,?,'OWNER','ACTIVE','C7 test owner',now(),now(),now()) returning house_member_id",house,owner);
-            long robot=insert(c,"insert into robot(house_id,robot_name,serial_number,status,created_at,updated_at) values(?,'hsmibot',?,'OFFLINE',now(),now()) returning robot_id",house,"C7-"+UUID.randomUUID());
-            long workflow=insert(c,"insert into workflow(house_id,workflow_key,version_no,variable_contract,created_by_account_id,updated_by_account_id,workflow_name,workflow_type,version,status,is_template,created_at,updated_at) values(?,?::uuid,1,'{}'::jsonb,?,?,'C7 one second WAIT','MQTT_WAIT','1','ACTIVE',false,now(),now()) returning workflow_id",house,UUID.randomUUID().toString(),owner,owner);
-            long task=insert(c,"insert into workflow_task(workflow_id,task_name,task_type,sequence_no,is_required,status,created_at,updated_at) values(?,'C7 WAIT task','SEQUENCE',1,true,'ENABLED',now(),now()) returning workflow_task_id",workflow);
-            insert(c,"insert into task_step(workflow_task_id,step_name,step_type,action,sequence_no,param_in,timeout_seconds,retry_count,retry_delay_seconds,status,static_config,input_contract,output_mapping,created_at,updated_at) values(?,'C7 WAIT one second','CONDITION','WAIT',1,'{\"duration_seconds\":1}',120,0,0,'ENABLED','{\"schemaVersion\":1,\"durationSeconds\":1}'::jsonb,'{}'::jsonb,'{}'::jsonb,now(),now()) returning task_step_id",task);
-            return new Fixture(owner,robot,workflow);
+    static ObjectNode handoff(Connection c,Fixture f,long run,long step) throws Exception {
+            try(var s=c.prepareStatement("select g.command_id,g.expires_at,r.status,s.status,g.status,g.attempts,g.transport from gateway_command g join step_run s on s.step_run_id=g.step_run_id join task_run t on t.task_run_id=s.task_run_id join workflow_run r on r.run_id=t.workflow_run_id where r.run_id=? and s.step_run_id=? and r.workflow_id=? and r.robot_id=? and r.requested_by_account_id=?")) {
+                s.setLong(1,run);s.setLong(2,step);s.setLong(3,f.workflow());s.setLong(4,f.robot());s.setLong(5,f.owner());
+                try(var r=s.executeQuery()) {
+                    require(r.next()&&"QUEUED".equals(r.getString(3))&&"QUEUED".equals(r.getString(4))&&"QUEUED".equals(r.getString(5))&&r.getInt(6)==0&&"MQTT".equals(r.getString(7)),"RUN_NOT_COMMITTED_AND_UNDISPATCHED");
+                    var h=JSON.createObjectNode().put("schemaVersion",1).put("robotId","hsmibot").put("brokerUri",URI)
+                            .put("sessionId",UUID.randomUUID().toString()).put("at",Instant.now().toString())
+                            .put("commandId",r.getLong(1)).put("workflowRunId",run).put("stepRunId",step)
+                            .put("ownerAccountId",f.owner()).put("robotDatabaseId",f.robot()).put("workflowId",f.workflow())
+                            .put("expiresAt",r.getTimestamp(2).toLocalDateTime().toInstant(ZoneOffset.UTC).toString());
+                    require(!r.next(),"DUPLICATE_OR_UNEXPECTED_EXECUTION");return h;
+                }
+            }
+    }
+    /** Resolve even an ambiguous HTTP-create response by its previously persisted fixture scope. */
+    static java.util.List<Long> scopedRuns(Config cfg,Fixture f) throws Exception {
+        try(var c=connect(cfg);var s=c.prepareStatement("select run_id from workflow_run where workflow_id=? and robot_id=? and requested_by_account_id=?")) {
+            c.setReadOnly(true);s.setLong(1,f.workflow());s.setLong(2,f.robot());s.setLong(3,f.owner());
+            var ids=new java.util.ArrayList<Long>();try(var r=s.executeQuery()){while(r.next())ids.add(r.getLong(1));}
+            require(ids.size()<=1,"DUPLICATE_OR_UNEXPECTED_EXECUTION");return ids;
+        }
+    }
+    static long insert(Connection c,String sql,Object...values) throws Exception {
+        try(var s=c.prepareStatement(sql)){for(int i=0;i<values.length;i++)s.setObject(i+1,values[i]);try(var r=s.executeQuery()){require(r.next(),"FIXTURE_INSERT_FAILED");return r.getLong(1);}}
     }
     static ObjectNode committed(Config cfg,long run,long step,long command) throws Exception {
         try(var c=connect(cfg)) {

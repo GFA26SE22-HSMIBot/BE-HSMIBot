@@ -1,9 +1,10 @@
 # C7: one real MQTT WAIT on Mac
 
-Status (2026-10-24): **NO-GO for live execution**. The operator confirmed exclusive use of
-`hsmibot-backend-active`. Its raw client password, the verified Mac CA/truststore, and the
-standalone Mock Robot launcher/readiness/evidence are still unavailable. No live Backend,
-workflow, broker/container, ROS Agent, MQTT Gateway or hardware was started for this preparation.
+Status (2026-10-24): **GO for offline orchestration; NO-GO for live execution** until the
+Backend password is provisioned and the coordinated Pi observer is staged. The supplied public CA
+and Mac PKCS12 truststore are verified; the operator confirmed exclusive use of
+`hsmibot-backend-active`. Robot Mock b86a42b reports 335 offline tests passed. No live Backend,
+workflow, broker/container, ROS Agent, MQTT Gateway or hardware was started for this task.
 
 The harness runs the real Spring Boot application, production HTTP controllers, JWT/House
 authorization, PostgreSQL repositories/state machine, C4 outbox/inbox and the existing Paho
@@ -45,9 +46,10 @@ python3 scripts/c7.py inspect /private/tmp/hsmibot-c7/c7.json
 
 `offline` executes the affected MQTT/contract/discovery/guard tests, then real PostgreSQL
 readiness and migration regressions. PostgreSQL tests create unique compatibility schemas
-and retain them. The fixture compatibility test inserts definition rows in a transaction
-and rolls them back; PostgreSQL sequence values may advance. It creates no WorkflowRun.
-It never invokes Spring Boot's application runtime or opens MQTT connections. Successful
+and retain them. New PostgreSQL orchestration tests run production services and MockMvc against
+a fresh `mqtt_c7_*` schema, retaining synthetic fixtures and runtime rows there for review.
+They do not create fixture/runtime rows in public. Spring test contexts and local TLS fixtures
+exercise offline behavior; no C7 Backend runtime or real broker connection is started. Successful
 completion writes a private, source-fingerprinted `offline-passed.json` marker. Failures
 leave private `offline.log`, `database-inspect.log` or `postgres.log` for local diagnosis.
 
@@ -76,14 +78,14 @@ privately before OS cleanup. The generated bootstrap secrets are only for this i
 
 2. Obtain only the public CA from the verified Pi file
    `/srv/hsmibot/c6-broker/tls/ca.pem`, using an authenticated channel and the actual approved
-   Pi SSH login. Place it at `/private/tmp/hsmibot-c7/ca.pem`, mode 0600. No Pi SSH login
+   Pi SSH login. Place it at `/private/tmp/hsmibot-c7/broker-ca.pem`, mode 0600. No Pi SSH login
    or transfer command is assumed here. Do not copy server private keys or password hashes.
    Compare the following fingerprint with the same command run on the Pi's verified file:
 
    ```sh
-   openssl x509 -in /private/tmp/hsmibot-c7/ca.pem -noout -fingerprint -sha256
+   openssl x509 -in /private/tmp/hsmibot-c7/broker-ca.pem -noout -fingerprint -sha256
    keytool -importcert -noprompt -alias hsmibot-c7-ca \
-     -file /private/tmp/hsmibot-c7/ca.pem \
+     -file /private/tmp/hsmibot-c7/broker-ca.pem \
      -keystore /private/tmp/hsmibot-c7/truststore.p12 -storetype PKCS12 \
      -storepass:file /private/tmp/hsmibot-c7/truststore.password
    chmod 600 /private/tmp/hsmibot-c7/truststore.p12
@@ -100,54 +102,20 @@ privately before OS cleanup. The generated bootstrap secrets are only for this i
    this DB; it cannot fence another laptop/database. Broker principal ACLs and exclusive
    credential custody establish command ownership. MQTT client IDs do not establish it.
 
-4. Robot Codex must supply a standalone **Mock only**, using principal `hsmibot-robot`,
-   the canonical contract below and durable deduplication. Its actual launcher/config paths
-   remain a blocker. It must be subscribed and ready for exactly one CONDITION/WAIT with
-   integer duration 1 before it supplies this fresh local readiness artifact:
-
-   ```json
-   {"ready":true,"at":"<current RFC3339 UTC timestamp>",
-    "brokerUri":"ssl://hsmibot.tailefcec3.ts.net:8883",
-    "robotId":"hsmibot","capability":"CONDITION/WAIT:1"}
-   ```
-
-   Place the Robot-confirmed artifact at `/private/tmp/hsmibot-c7/mock-ready.json`, mode
-   0600, within ten minutes of launch. Do not manufacture readiness before its offline
-   regression/subscription checks pass. `mock-evidence.json` must not exist before the attempt.
-
-5. Arrange a wrapper/transfer from the Mock's actual evidence path to
-   `/private/tmp/hsmibot-c7/mock-evidence.json`. The Mock must produce the complete JSON
-   within the harness's 45-second result window. Write to a mode 0600 temporary file then
-   atomically rename on Mac, so readers never see partial JSON. This is an **operator evidence
-   format**, not a new MQTT payload or a change to the v1 contract:
-
-   ```json
-   {"schemaVersion":1,"robotId":"hsmibot","commandId":101,
-    "workflowRunId":102,"stepRunId":103,
-    "brokerUri":"ssl://hsmibot.tailefcec3.ts.net:8883",
-    "executionCount":1,"waitElapsedMillis":1000,
-    "messages":[
-      {"topic":"hsmibot/v1/robots/hsmibot/commands","qos":1,"retain":false,"payload":{}},
-      {"topic":"hsmibot/v1/robots/hsmibot/command-acks","qos":1,"retain":false,"payload":{}},
-      {"topic":"hsmibot/v1/robots/hsmibot/step-results","qos":1,"retain":false,"payload":{}},
-      {"topic":"hsmibot/v1/robots/hsmibot/result-acks","qos":1,"retain":false,"payload":{}}
-    ]}
-   ```
-
-   Replace the example IDs with the actual command IDs and every `{}` with the exact observed
-   canonical JSON payload. Report actual elapsed wait time, at least 1000 ms; do not replace
-   it with the requested duration. For this first happy-path acceptance, require exactly
-   these four messages in order and one execution. Any retransmission makes this attempt
-   NO-GO for review even though the production transport supports idempotent redelivery.
-
-Artifact-only preflight (no TLS/MQTT socket, no Backend, no fixture writes):
+4. No running Mock is required by artifact-only `check`. Readiness must **not exist** before
+   the attempt: a new `sessionId` and committed IDs are generated later. Existing
+   `dispatch.json`, `attempt.json`, `mock-ready.json` or `mock-evidence.json` block a new run.
+   Preserve prior attempts; never remove these files to force a retry.
 
 ```sh
 python3 scripts/c7.py check /private/tmp/hsmibot-c7/c7.json
 ```
 
-Passing `check` means only `ARTIFACTS_READY_ONLY_TLS_AND_MQTT_NOT_CONNECTED`. It is not an
-E2E GO. Credential authentication and real TLS are verified only by the later live attempt.
+Passing prints `ARTIFACTS_READY_ONLY_TLS_AND_MQTT_NOT_CONNECTED`. Authentication and the
+actual server chain/hostname are verified only during a separately authorized live attempt.
+The `c7.json` schema and its existing keys are unchanged. Its two handoff paths remain:
+`mockReadyFile=/private/tmp/hsmibot-c7/mock-ready.json` and
+`mockEvidenceFile=/private/tmp/hsmibot-c7/mock-evidence.json`.
 
 ## Supported production configuration
 
@@ -191,93 +159,228 @@ COMMAND carries `stepType=CONDITION`, `action=WAIT`, `input={"duration_seconds":
 Use integer JSON 1, not 1.0 or a string. Refer to the canonical schema for the complete
 required/rejected field rules and expiry/reconnect behavior.
 
-## One future live attempt, only after all prerequisites pass
+## Phased orchestration and fixture boundaries
 
-Do not run this while Mock readiness or private artifacts remain unverified:
+The future runner opens a short MQTT-disabled Spring context to provision only the fixture,
+closes it, then opens the real MQTT-enabled context. Both use production admin bootstrap,
+the pinned C41 public database, Flyway disabled and Hibernate validate. No fixture is
+provisioned by `check`, `inspect` or the commands run during this implementation task.
+
+Audit of supported paths found:
+
+- Runtime create requires an eligible USER, ACTIVE House membership, a Robot in that House,
+  and one Task/Step carrying execution input. ADMIN cannot be the owner.
+- `HouseService.create` creates the House, OWNER and default AwayMode correctly.
+  `WorkflowService.create/addTask/addStep` creates the WAIT definition as DRAFT.
+- No robot provisioning API exists. Account verification would require a separate Auth/OTP
+  integration. The test-only fixture uses existing Account/Robot repositories to bootstrap
+  a fictitious verified USER and OFFLINE Robot. No credentials are assigned to that USER.
+- The definition API has no `paramIn` setter and activation only supports NAVIGATE + a READY
+  Map. The fixture sets the legacy WAIT execution input through `TaskStepRepository` and
+  deliberately retains DRAFT; the existing runtime create API accepts it. It never fabricates
+  an ACTIVE definition, creates a fake Map or changes production validation.
+
+These limited repository fixture exceptions are tested on PostgreSQL and H2. This is a
+transport acceptance, not registration/OTP, robot pairing or WAIT definition activation
+acceptance. Production code, migration SQL and the canonical MQTT v1 contract are unchanged.
+
+After TLS/authentication succeeds, the runner calls exactly once:
+
+```text
+POST /api/workflows/{fixtureWorkflowId}/runs
+Authorization: Bearer <in-memory USER JWT from production JwtService>
+Content-Type: application/json
+{"robotId":<fixture robot database ID>}
+```
+
+It proves the independently committed run, step and MQTT command are QUEUED, attempts=0,
+then atomically writes `/private/tmp/hsmibot-c7/dispatch.json`. This nonsecret artifact
+contains the actual `commandId`, `workflowRunId`, `stepRunId`, broker URI, exact canonical
+command/expiry, fixture scope and a fresh `sessionId`. It contains no JWT or password.
+The workflow remains QUEUED while the operator starts the Mock with these IDs.
+
+There is a 75-second readiness window within the step's 120-second expiry. Only fresh,
+session/ID-bound evidence of successful CONNACK and QoS 1 SUBACK for **both** `commands`
+and `result-acks` permits the existing `POST /api/workflow-runs/{runId}/start`. Readiness
+must be no more than ten seconds old and expiry must have more than ten seconds remaining.
+`SESSION_CLAIMED`, operator-created `ready:true`, and connection without both SUBACKs
+are insufficient. A test-only publication observer additionally fences the existing Paho
+outbox wire until this gate passes. It creates no MQTT client or transport.
+
+## Observer and evidence adapter
+
+The unchanged Pi Mock b86a42b does not expose SUBACK or inbound flags in its JSONL.
+`scripts/c7_mock_observer.py` imports that Mock and subclasses its existing Evidence and
+MqttTransport classes. It observes their actual Paho callbacks, emits connection/SUBACK and
+validated wire events into the **same** durable Mock JSONL, and writes a separate atomic
+readiness snapshot. It reuses the single C5 client, credentials, TLS, subscriptions and
+one-shot timer. It imports no ROS, Agent or hardware. Failed/disconnected callbacks write
+`ready:false`; the Backend waits boundedly for a successful snapshot.
+
+The wrapper adds operator evidence only, never wire fields. A successful readiness snapshot
+carries `sessionId`, actual IDs/robot, `brokerUri`, `capability=CONDITION/WAIT:1`,
+`ready=true`, `connected=true`, `connackCode=0`, `connackAt`, SUBACK `at`, and exactly these
+subscriptions with actual granted QoS: `hsmibot/v1/robots/hsmibot/commands` (1) and
+`hsmibot/v1/robots/hsmibot/result-acks` (1).
+
+The small `c7_evidence.py` adapter validates actual JSONL: strict JSON/IDs, connection and
+both SUBACKs, exact canonical command, real four payloads/topics/flags, elapsed time,
+matching ACCEPTED ACK, one successful SESSION_END and the actual zero Mock exit code after
+transport cleanup (`MOCK_EXIT`). Missing/partial/malformed,
+rejected, duplicate or reconnect evidence is NO-GO for this first strict happy-path test.
+The summary preserves all original event timestamps/payloads, real elapsed seconds,
+integer elapsed milliseconds and the source JSONL SHA-256. It atomically publishes
+`mock-evidence.json` without overwriting an existing artifact. It never manufactures
+success, ACKs, topics or QoS evidence from a bare unobserved Mock log.
+
+## Exact preparation and future coordination commands
+
+**Do not run the live commands during offline preparation.** First provision the Backend
+credential, then run `offline`, `inspect`, and `check` above. Confirm synchronized Mac/Pi UTC
+clocks and exclusive use of both Backend and Robot principals before the live session. The following Pi preparation
+and SCP commands are for the coordinated session; they were not executed by this task.
+
+On Mac, use the dedicated host-key file already verified against the Pi ED25519 fingerprint
+`SHA256:2lkrWt+kUrsahKl8umSyxPP1jIWCBvn37v/y9zSbyuQ`:
+
+```sh
+C7_SSH=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519
+        -o UserKnownHostsFile=/private/tmp/hsmibot-c7/pi-known-hosts
+        -o GlobalKnownHostsFile=/dev/null)
+```
+
+Before a live attempt, the Pi owner prepares the existing pinned venv using the Robot
+runbook and a separate owner-only observer directory (no sudo):
+
+```sh
+python3 -m venv "$HOME/.local/share/hsmibot-c7-venv"
+"$HOME/.local/share/hsmibot-c7-venv/bin/python" -m pip install \
+  -r /home/hsmibot/GFA26SE22-HSMIBot/ros2_ws/src/robot_mqtt_gateway/requirements-mqtt.txt
+mkdir -p "$HOME/.local/share/hsmibot-c7-observer" "$HOME/.local/state/hsmibot-c7-observer"
+chmod 700 "$HOME/.local/share/hsmibot-c7-observer" "$HOME/.local/state/hsmibot-c7-observer"
+```
+
+Stage only these public harness files from Mac, outside the Robot Git tree:
+
+```sh
+scp "${C7_SSH[@]}" scripts/c7_mock_observer.py scripts/c7_evidence.py \
+  hsmibot@hsmibot.tailefcec3.ts.net:/home/hsmibot/.local/share/hsmibot-c7-observer/
+```
+
+After separate authorization, Mac terminal A starts the bounded phased runner:
 
 ```sh
 python3 scripts/c7.py run /private/tmp/hsmibot-c7/c7.json
 ```
 
-The runner reserves an exclusive `attempt.json`, holds a C7 PostgreSQL advisory lock,
-validates TLS, provisions one isolated definition/owner/robot, and starts real Spring Boot
-with production admin bootstrap enabled. It waits for successful Paho authentication and
-QoS 1 subscription before creating a run. Invalid credentials cannot launch a workflow.
+Terminal B waits for the **new** `dispatch.json`, then copies its nonsecret actual IDs:
 
-The fixture is one ACTIVE definition with one CONDITION/WAIT step, duration integer 1,
-timeout 120 seconds and no retries. A fictitious, verified USER and OWNER membership are
-created directly in the integration fixture. The runner issues its access JWT through the
-production `JwtService` in memory; this tests runtime Bearer/House authorization, not live
-registration, OTP or login. The separate production bootstrap ADMIN cannot run this workflow.
-
-The exact existing HTTP trigger sequence is:
-
-```text
-POST http://127.0.0.1:18087/api/workflows/{workflowId}/runs
-Authorization: Bearer <eligible OWNER access JWT>
-Content-Type: application/json
-{"robotId":<fixture robot database ID>}
-
-POST http://127.0.0.1:18087/api/workflow-runs/{runId}/start
-Authorization: Bearer <same access JWT>
-(no body)
-
-GET http://127.0.0.1:18087/api/workflow-runs/{runId}
-Authorization: Bearer <same access JWT>
+```sh
+scp "${C7_SSH[@]}" /private/tmp/hsmibot-c7/dispatch.json \
+  hsmibot@hsmibot.tailefcec3.ts.net:/home/hsmibot/.local/state/hsmibot-c7-observer/dispatch.json
 ```
 
-Each returns HTTP 200 with the existing `data` envelope. Creation commits a newly created
-WorkflowRun/TaskRun/StepRun and command; dispatch waits for `/start` to commit RUNNING.
-The harness makes each POST once. Do not manually duplicate them or retry after an ambiguous
-HTTP response. A previous attempt marker blocks another launch until explicit review.
+Pi terminal starts exactly one observed Mock. Supply the existing absolute public CA and
+Robot password-file paths privately; never pass the password itself. The wrapper reads
+all three IDs from the Backend artifact, avoiding manual ID substitution:
 
-GO requires all four real wire payloads, exact common IDs and one Mock execution, matching
-the command reconstructed from the committed command row and Backend-observed replies.
-Immediately before the existing inbox publishes RESULT_ACK, an observer opens an independent
-PostgreSQL connection and proves the committed result, SUCCEEDED run/task/step, receipt/result
-rows and ACKED outbox. No active transaction may remain. It then delegates publication to
-the same production Paho client. The Mock's observed ACCEPTED ACK proves delivery; no second
-Backend MQTT client or broad observer ACL is used. After another retry interval, the runner
-rechecks exactly one run/step/command and one dispatch attempt. Unexpected messages, wrong IDs,
-duplicates, missing committed result, missing Mock ACK evidence or timeout cause NO-GO and shutdown.
+```sh
+umask 077
+PYTHONDONTWRITEBYTECODE=1 "$HOME/.local/share/hsmibot-c7-venv/bin/python" \
+  "$HOME/.local/share/hsmibot-c7-observer/c7_mock_observer.py" \
+  --mock-script /home/hsmibot/GFA26SE22-HSMIBot/ops/mqtt/mock_robot.py \
+  --handoff "$HOME/.local/state/hsmibot-c7-observer/dispatch.json" \
+  --readiness-file "$HOME/.local/state/hsmibot-c7-observer/ready.json" \
+  --ca-file "${C7_CA_FILE:?set verified absolute public CA path}" \
+  --password-file "${C7_PASSWORD_FILE:?set existing absolute Robot password-file path}" \
+  --state-dir "$HOME/.local/state/hsmibot-c7-mock" --backend-ready &
+C7_MOCK_PID=$!
+```
 
-Private evidence: `attempt.json`, `db-before-result-ack.json`, `mock-evidence.json`,
-`go-evidence.json`, `backend.log`. Console success contains only IDs and settled outbox state.
-The application closes automatically after GO or failure. Do not share raw private logs
-without local review/redaction.
+Watch for **MQTT_SUBSCRIBED**, not SESSION_CLAIMED. On Mac terminal B, promptly copy the
+snapshot using a temporary local name and atomic rename. A transient `ready:false` will
+not start a workflow; copy again after successful SUBACK, within ten seconds of its `at`:
 
-## Stop / rollback
+```sh
+scp "${C7_SSH[@]}" \
+  hsmibot@hsmibot.tailefcec3.ts.net:/home/hsmibot/.local/state/hsmibot-c7-observer/ready.json \
+  /private/tmp/hsmibot-c7/ready-transfer.json
+chmod 600 /private/tmp/hsmibot-c7/ready-transfer.json
+mv /private/tmp/hsmibot-c7/ready-transfer.json /private/tmp/hsmibot-c7/mock-ready.json
+```
 
-From another Mac terminal, while the runner is active:
+The Backend now calls `/start` automatically, once. Do not call it separately. The Mock
+must finish with `SESSION_END/GO_RESULT_ACK_ACCEPTED` and exit 0. On Pi use
+`wait "$C7_MOCK_PID"`. Then transfer its complete durable JSONL and adapt it within the
+Backend's 45-second result/evidence window (Mac terminal B):
+
+```sh
+C7_COMMAND_ID=$(python3 -c 'import json; print(json.load(open("/private/tmp/hsmibot-c7/dispatch.json"))["commandId"])')
+scp "${C7_SSH[@]}" \
+  "hsmibot@hsmibot.tailefcec3.ts.net:/home/hsmibot/.local/state/hsmibot-c7-mock/command-${C7_COMMAND_ID}.jsonl" \
+  /private/tmp/hsmibot-c7/mock-session.jsonl
+chmod 600 /private/tmp/hsmibot-c7/mock-session.jsonl
+python3 scripts/c7.py adapt /private/tmp/hsmibot-c7/c7.json \
+  --input /private/tmp/hsmibot-c7/mock-session.jsonl
+```
+
+The retained original is `$HOME/.local/state/hsmibot-c7-mock/command-<commandId>.jsonl` on Pi.
+It remains the consumed-command tombstone. Do not delete it or retry that command ID.
+A partial copied log is rejected without creating the summary; transfer the completed
+original again before the deadline. An already-published summary is never overwritten.
+
+## Verification and stop / rollback
+
+GO requires the actual four-message chain, Mock one-second execution and all common IDs,
+an independent PostgreSQL snapshot **before** RESULT_ACK publication, SUCCEEDED run/task/step,
+one receipt/result, one command/dispatch attempt, and the Mock-observed ACCEPTED ACK.
+`GET /api/workflow-runs/{runId}` supplies existing HTTP status evidence. After another retry
+interval, the runner verifies no duplicate dispatch and closes automatically.
+
+Private state includes `attempt.json`, nonsecret `dispatch.json`, `db-before-result-ack.json`,
+`mock-ready.json`, raw `mock-session.jsonl`, adapted `mock-evidence.json`, `go-evidence.json`,
+`cleanup.json`, and `backend.log`. No tokens/passwords are printed. Console GO includes IDs
+and settled outbox only. MQTT remains disabled by default outside this test harness.
+
+On Mac, stop only the owned runner (PID/command checked):
 
 ```sh
 python3 scripts/c7.py stop /private/tmp/hsmibot-c7/c7.json
 ```
 
-This verifies that the recorded PID belongs to this C7 main/config before SIGTERM. If no
-PID file exists, the runner has not started or has already closed. Do not use broad `pkill`.
-Stop the standalone Mock using its owner-provided launcher command; that command is still
-pending. No broker/container/hardware shutdown is part of this Backend task.
+SIGTERM, timeout, invalid readiness, failed start and other failures fence publications and
+cancel the scoped run/command through the existing WorkflowRunService before closing Spring.
+The persisted fixture scope also resolves an ambiguous create/start response. Cleanup is
+idempotent and verifies no scoped QUEUED/DELIVERED command remains. Successful terminal
+results are retained. A failed cancellation records CLEANUP_REQUIRED and never reports GO.
 
-Rollback is to stop this isolated Backend and preserve its database/evidence. Normal application
-MQTT stays disabled by default. Never reset, truncate, drop, edit migration history, repair,
-delete the attempt marker to force a retry, or point a regular MQTT-enabled Backend at this
-database after a partial attempt. A pending command remains durable; review its IDs/status
-and expiry before authorizing recovery or another isolated test. No source rollback is needed
-for production: all C7 executable Java is test-only.
+After SIGKILL, power loss or DB failure, do not restart with MQTT enabled. The unstarted
+workflow remains QUEUED and production outbox cannot dispatch it; C7 also refuses an existing
+attempt. After the DB is available, explicitly cancel through an MQTT-disabled Backend
+context (this command starts a local Spring context, so requires live-session authorization):
 
-## Verification recorded for this preparation
+```sh
+python3 scripts/c7.py cancel /private/tmp/hsmibot-c7/c7.json
+```
 
-- Affected offline tests: **36 passed, 0 failed/errors/skipped** (MQTT contract, transaction,
-  authorization, invalid payload, deduplication, expiry, reconnect/restart, legacy transport
-  exclusion, migration discovery and C7 guards).
-- Real PostgreSQL tests against the isolated C4.1 DB: **6 passed, 0 failed/errors/skipped**:
-  database/history identity, production Hibernate schema validation, fixture rollback, and
-  three C4.1 compatibility regressions. No PostgreSQL skip is counted as a pass.
-- The already-prepared-public bootstrap test and the broader historical PostgreSQL suite
-  were not selected or rerun. The original V18 raw-chain failure remains an expected regression
-  assertion, not a successful unsupported empty-DB bootstrap.
-- Artifact-only `check`: **NO_GO MISSING_PRIVATE_FILE** at missing Mock readiness, with
-  operator exclusivity recorded. No attempt marker, Backend runtime or live workflow was created.
-- Real broker authentication, TLS from this Mac and the live four-message E2E remain
-  **not run** pending the private artifacts and Robot Codex readiness.
+This uses the persisted fixture scope, existing authorization/state machine and C41 lock;
+it never subscribes/publishes MQTT. Preserve the attempt, DB, logs and proof. Never reset,
+truncate, drop, repair, edit history, delete markers/tombstones or retry an old command.
+If no fixture scope was committed, stop and review the reserved attempt rather than invent IDs.
+
+On Pi, stop only the Mock started in that shell:
+
+```sh
+kill -TERM "$C7_MOCK_PID"
+wait "$C7_MOCK_PID"
+```
+
+No broker/container, ROS, Gateway, Agent or hardware action is part of rollback.
+
+## Verification recorded
+
+Final focused results: **46 Java offline + 13 Python passed**, and **9 real PostgreSQL
+tests passed**, with zero failures/errors/skips. The PostgreSQL tests actually ran; no
+skipped test is counted as a pass. The broader historical PostgreSQL suite and already-prepared-public bootstrap are not
+selected. Raw empty-database V18 bootstrap remains the documented compatibility limitation.
+Real broker authentication, deployed observer/Mock and live E2E have **not** been run.

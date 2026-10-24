@@ -635,6 +635,8 @@ C4.1 preserves admin V34 and moves the conflicting seed unchanged to V39. See th
 [nonprivileged Raspberry Pi broker templates](deploy/mqtt/README.md).
 Legacy WSS/G4 is a separate database lineage; raw empty-DB setup still requires the documented V18 preparation.
 
-C7 Mac preparation and the guarded real Spring Boot/PostgreSQL/MQTT test are documented in
-[the C7 runbook](docs/c7-mqtt-e2e.md). Offline prerequisites passed; live execution remains
-NO-GO until private credentials, verified CA/truststore and standalone Mock Robot readiness are supplied.
+C7 Mac preparation and the phased Spring Boot/PostgreSQL/MQTT test are documented in
+[the C7 runbook](docs/c7-mqtt-e2e.md). The harness exports committed QUEUED IDs, waits for actual
+Mock CONNACK/both SUBACKs, then starts once. A test-only observer and JSONL adapter preserve
+real wire evidence. Offline checks passed; live execution requires private credentials,
+the staged Pi observer and explicit authorization. Production transport/contracts are unchanged.
