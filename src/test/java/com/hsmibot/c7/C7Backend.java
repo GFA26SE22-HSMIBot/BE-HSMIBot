@@ -33,6 +33,7 @@ public final class C7Backend {
                 case "check" -> {liveGate(cfg);System.out.println("ARTIFACTS_READY_ONLY_TLS_AND_MQTT_NOT_CONNECTED");}
                 case "run" -> run(cfg);
                 case "cancel" -> recover(cfg);
+                case "fenced" -> {C7History.fenced(cfg);System.out.println("C7_ATTEMPT_FENCED");}
                 default -> throw new IllegalStateException("UNKNOWN_MODE");
             }
         } catch(Throwable e) {
@@ -70,9 +71,18 @@ public final class C7Backend {
             var params=socket.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");socket.setSSLParameters(params);socket.startHandshake();
         }
     }
+    static Object preserveHistoricalEvents(Object bean) {
+        if(!(bean instanceof com.hsmibot.workflow.service.WorkflowEventPublisher))return bean;
+        var proxy=new ProxyFactory(bean);proxy.setProxyTargetClass(true);
+        proxy.addAdvice((MethodInterceptor)call->call.getMethod().getName().equals("publishPending")?null:call.proceed());
+        return proxy.getProxy();
+    }
     static org.springframework.context.ConfigurableApplicationContext boot(Config c,Fixture f,boolean enabled,Probe probe) throws Exception {
         var env=new StandardEnvironment();env.getPropertySources().addFirst(new MapPropertySource("c7-guarded",application(c,f,enabled)));
         var builder=new SpringApplicationBuilder(HsmibotApplication.class).environment(env).profiles("c7-live");
+        if(c.n.path("previousAttempts").size()>0)builder.initializers(ctx->ctx.getBeanFactory().addBeanPostProcessor(new BeanPostProcessor(){
+            @Override public Object postProcessAfterInitialization(Object bean,String name){return preserveHistoricalEvents(bean);}
+        }));
         if(probe!=null)builder.initializers(ctx->ctx.getBeanFactory().addBeanPostProcessor(probe));
         builder.application().setRegisterShutdownHook(false);return builder.run();
     }
@@ -105,7 +115,7 @@ public final class C7Backend {
         Path pid=c.state.resolve("backend.pid");Files.createFile(pid,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));Files.writeString(pid,Long.toString(ProcessHandle.current().pid()));
         try {
         try(var lock=connect(c);var s=lock.createStatement();var r=s.executeQuery("select pg_try_advisory_lock(70820261024)")) {
-            require(r.next()&&r.getBoolean(1),"ANOTHER_C7_BACKEND");tls(c);
+            require(r.next()&&r.getBoolean(1),"ANOTHER_C7_BACKEND");requireEmptyRuntime(c);tls(c);
             Fixture f;
             // A short MQTT-disabled context provisions ORM fixtures through existing services/repositories.
             try(var setup=boot(c,new Fixture(0,0,0),false,null)){f=C7Fixtures.create(setup);}

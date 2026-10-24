@@ -1,18 +1,130 @@
 # C7: one real MQTT WAIT on Mac
 
-Status (2026-10-24): **GO for offline orchestration; NO-GO for live execution** until the
-Backend password is provisioned and the coordinated Pi observer is staged. The supplied public CA
-and Mac PKCS12 truststore are verified; the operator confirmed exclusive use of
-`hsmibot-backend-active`. Robot Mock 4caef9c adds native SUBSCRIPTIONS_READY evidence to its
-offline-tested one-shot (335 baseline tests, 118 readiness/C5 follow-up tests reported). No live Backend,
-workflow, broker/container, ROS Agent, MQTT Gateway or hardware was started for this task.
+Status (2026-10-25): attempt-01 is consumed and durably canceled with zero dispatches.
+**Use the attempt-02 commands below; do not rerun setup/offline/run in the attempt-01 directory.**
+The new coordinator is offline preparation only. Live execution still requires separate approval,
+exclusive use of `hsmibot-backend-active`, and staging all three public coordinator scripts on Pi.
+Robot baseline remains 4caef9c. No live attempt-02 has been started.
 
 The harness runs the real Spring Boot application, production HTTP controllers, JWT/House
 authorization, PostgreSQL repositories/state machine, C4 outbox/inbox and the existing Paho
 MQTT 5 client. It adds no transport, endpoint or wire-contract change. It lives on the test
 classpath and is absent from the production JAR. Java 21, Maven and Python 3.9+ are required.
 
-## Database and offline prerequisites
+## Attempt-02: retained history and automatic coordination
+
+The only accepted historical runtime is an explicit list of hash-pinned C7 attempts whose run,
+task, step and MQTT WAIT command are all CANCELED, never started/dispatched (attempts=0,
+no delivery/ACK timestamps or inbox receipts). Unknown rows, additional tasks/steps/commands,
+nonterminal records, changed evidence, missing cleanup proof and leftover PID markers fail closed.
+This deliberately does not authorize reuse of successfully executed or previously dispatched runs.
+The same checks run under the C41 advisory lock before provisioning and before dispatch.
+Current IDs must exceed every approved historical command/run/step ID. Mock tombstone existence
+is checked independently on Pi before launching its one-shot. Only in these C7 contexts, the SSE notification publisher is suppressed so even historical
+pending notification rows remain untouched; event persistence and MQTT workers are unchanged.
+No migration, sequence reset,
+history deletion, general activation change or MQTT protocol change is involved.
+
+Prepare once on Mac (already prepared during this task):
+
+```sh
+python3 scripts/c7_coordinate.py prepare \
+  --previous /private/tmp/hsmibot-c7/c7.json \
+  --state /private/tmp/hsmibot-c7-attempt-02
+python3 scripts/c7.py offline /private/tmp/hsmibot-c7-attempt-02/c7.json
+python3 scripts/c7_coordinate.py check /private/tmp/hsmibot-c7-attempt-02/c7.json
+```
+
+Expected final preflight lines:
+
+```text
+ARTIFACTS_READY_ONLY_TLS_AND_MQTT_NOT_CONNECTED
+C7_ATTEMPT_02_ARTIFACTS_PASS (no SSH/MQTT/runtime started)
+```
+
+`prepare` never reads MQTT passwords: it references existing private credential/truststore/bootstrap
+paths, creates only the new 0700 directory and 0600 config, and hashes nonsecret prior evidence.
+The existing Backend artifact check validates credentials privately. `previousAttempts` contains
+`stateDirectory` and a `files` map of SHA-256 digests; never edit it to conceal a history mismatch.
+`coordinator` pins the existing SSH known-hosts file and the already verified Pi paths. State,
+markers, dispatch, readiness, raw/adapted evidence and logs are separate on each host. Preparation
+allocates no public runtime IDs; only the future production create-run API allocates committed IDs.
+Offline tests create runtime rows only in fresh retained PostgreSQL test schemas.
+
+Stage the public scripts before live authorization, using the already verified ED25519 key:
+
+```sh
+C7_SSH=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519
+        -o UserKnownHostsFile=/private/tmp/hsmibot-c7/pi-known-hosts
+        -o GlobalKnownHostsFile=/dev/null)
+ssh-keygen -lf /private/tmp/hsmibot-c7/pi-known-hosts -E sha256
+# Must be SHA256:2lkrWt+kUrsahKl8umSyxPP1jIWCBvn37v/y9zSbyuQ (ED25519).
+scp "${C7_SSH[@]}" scripts/c7_coordinate.py scripts/c7_mock_observer.py scripts/c7_evidence.py \
+  hsmibot@hsmibot.tailefcec3.ts.net:/home/hsmibot/.local/share/hsmibot-c7-observer/
+ssh "${C7_SSH[@]}" hsmibot@hsmibot.tailefcec3.ts.net \
+  'chmod 600 /home/hsmibot/.local/share/hsmibot-c7-observer/c7_coordinate.py /home/hsmibot/.local/share/hsmibot-c7-observer/c7_mock_observer.py /home/hsmibot/.local/share/hsmibot-c7-observer/c7_evidence.py && sha256sum /home/hsmibot/.local/share/hsmibot-c7-observer/c7_coordinate.py /home/hsmibot/.local/share/hsmibot-c7-observer/c7_mock_observer.py /home/hsmibot/.local/share/hsmibot-c7-observer/c7_evidence.py'
+shasum -a 256 scripts/c7_coordinate.py scripts/c7_mock_observer.py scripts/c7_evidence.py
+```
+
+Compare all three hashes. These files stay outside the Robot repository. No Robot credential
+is copied, retrieved or displayed. Do not create the Pi attempt-02 directory manually: the
+coordinator creates it exclusively at `/home/hsmibot/.local/state/hsmibot-c7-observer/attempt-02`.
+The original Mock state directory and `command-1.jsonl` tombstone are never removed or replaced.
+The coordinator rechecks script hashes and Robot HEAD/script baseline 4caef9c before launch.
+
+After **separate live approval**, the complete coordinated execution is one Mac command:
+
+```sh
+python3 scripts/c7_coordinate.py run /private/tmp/hsmibot-c7-attempt-02/c7.json
+```
+
+It owns the Backend launcher, observes committed dispatch.json, and opens one pinned SSH
+connection. The Pi session persists the new handoff, arms/polls its readiness watcher, reports
+WATCHING, and waits for a session-bound START control reply before launching the existing Mock
+observer. This control reply only starts the Mock; it never calls the Backend `/start` API.
+The persistent Pi process polls readiness every 100 ms. Native SUBSCRIPTIONS_READY and actual
+QoS 1 grants are validated with `c7_evidence.ready(...)` on both hosts, including IDs, session,
+connection epoch and remaining Mock lifetime. The Mac also requires transfer age <2 seconds
+and command lifetime >10 seconds before atomic, no-clobber readiness publication. A bounded
+one-second wait accommodates the previously measured sub-second Pi clock lead; greater skew
+or stale readiness fails closed. The Backend retains its authoritative 10-second freshness,
+75-second handoff wait, >10-second remaining lifetime and publication deadline checks.
+
+The Pi streams the completed, original Mock JSONL after its owned process exits. Mac retains
+it verbatim and calls the existing adapter; missing/mismatched ACKs or nonzero Mock exit never
+produce success evidence. This removes both time-sensitive manual SCP steps. Backend alone
+calls the production create/start APIs and uses the existing MQTT outbox/inbox/result-ACK path.
+GO still requires Backend go-evidence.json and its independent committed-before-ACK proof.
+
+The coordinator and Mock are single-use and bounded. On timeout, SSH failure, interruption or
+invalid evidence, the coordinator stops only its verified Java child, closes the SSH control
+pipe (the Pi terminates only its owned Mock), and checks the database fence. If necessary and
+only after its Backend exits, it invokes the existing scoped MQTT-disabled `cancel`. Cleanup
+has bounded waits, preserves all files and records `coordinator-cleanup.json`; any ownership,
+process or database uncertainty returns NO_GO/CLEANUP_REQUIRED, never successful cleanup.
+Do not relaunch the same command after failure. `backend.log` and `cancel.log` refuse overwrite.
+
+Stop with Ctrl-C in the owning Mac terminal. For independent recovery after coordinator loss:
+
+```sh
+python3 scripts/c7.py stop /private/tmp/hsmibot-c7-attempt-02/c7.json
+python3 scripts/c7.py fenced /private/tmp/hsmibot-c7-attempt-02/c7.json
+# Only if the Backend is stopped and the read-only fence fails; starts MQTT-disabled Spring:
+python3 scripts/c7.py cancel /private/tmp/hsmibot-c7-attempt-02/c7.json
+python3 scripts/c7.py fenced /private/tmp/hsmibot-c7-attempt-02/c7.json
+```
+
+A missing PID after normal exit makes `stop` return NO_GO; it is never proof of cleanup.
+`fenced` is read-only and must report C7_ATTEMPT_FENCED. No attempt-01 cancel is required.
+Keep its artifacts and database records intact. Reconfirm Backend principal exclusivity and
+clock synchronization before authorizing live execution; preflight PASS is artifact readiness,
+not proof of a broker connection, remote staging, fresh clocks or live E2E success.
+
+## First-attempt reference only: database and offline prerequisites
+
+The remaining first-attempt commands describe the original harness. Do not execute them in
+`/private/tmp/hsmibot-c7`; that directory now holds consumed evidence. Use the attempt-02
+commands above for all new preparation and execution.
 
 Use only the existing PostgreSQL server at `127.0.0.1:55432`, database
 `hsmibot_mqtt_integration_c41`, non-superuser owner `hsmibot_mqtt_c41`, schema `public`.
@@ -411,8 +523,12 @@ No broker/container, ROS, Gateway, Agent or hardware action is part of rollback.
 
 ## Verification recorded
 
-Final focused results: **54 Java offline + 16 Python passed**, and **10 real PostgreSQL
-tests passed**, with zero failures/errors/skips. The PostgreSQL tests actually ran; no
-skipped test is counted as a pass. The broader historical PostgreSQL suite and already-prepared-public bootstrap are not
-selected. Raw empty-database V18 bootstrap remains the documented compatibility limitation.
-Real broker authentication, deployed observer/Mock and live E2E have **not** been run.
+Attempt-02 preparation: **61 Java offline + 27 Python tests passed**, and **12 real PostgreSQL
+tests passed**, with zero final failures/errors/skips. PostgreSQL tests actually ran; none is
+counted as passed because it was skipped. Initial loopback socket tests were denied by the
+sandbox; the complete regression cycle passed with loopback/PostgreSQL permissions. A final
+Python-only recheck covers coordinator process isolation after review. The public C41 checks
+are read-only; production service execution in these tests uses a separate retained schema.
+The broader historical PostgreSQL suite and already-prepared-public bootstrap were not selected.
+Raw empty-database V18 bootstrap remains the documented compatibility limitation.
+Attempt-01 was a failed live session and is consumed. **No live attempt-02 was started.**

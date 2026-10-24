@@ -12,6 +12,9 @@ class C7DatabaseReadinessTest {
     @Test void selectedDatabaseHasExactIsolatedIdentityAndCommittedMigrationInventory() throws Exception {
         var status=inspect(config());assertThat(status.path("database").asText()).isEqualTo(DB);assertThat(status.path("migrationVersion").asInt()).isEqualTo(39);
     }
+    @Test void reviewedHistoricalRuntimeIsFencedWithoutMutatingSelectedPublicSchema() throws Exception {
+        requireEmptyRuntime(config());
+    }
     @Test void productionEntitiesValidateAgainstSelectedSchemaWithoutStartingBackend() throws Exception {
         var cfg=config();inspect(cfg);
         var factory=new org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean();

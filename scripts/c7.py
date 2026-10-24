@@ -49,7 +49,7 @@ def init(state, db):
 
 def call(command, state, name, env=None):
     path = state / (name + ".log")
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as log:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | (os.O_EXCL if name in ("backend", "cancel") else os.O_TRUNC), 0o600), "w") as log:
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
         raise RuntimeError(name.upper().replace("-", "_") + "_FAILED_PRIVATE_LOG_" + str(path))
@@ -62,7 +62,7 @@ def java(mode, config):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["init", "offline", "inspect", "check", "adapt", "run", "stop", "cancel"])
+    parser.add_argument("mode", choices=["init", "offline", "inspect", "check", "adapt", "run", "stop", "cancel", "fenced"])
     parser.add_argument("config", help="private c7.json; for init, use the private state directory")
     parser.add_argument("--db", default="/private/tmp/hsmibot-mqtt-c41/db.env")
     parser.add_argument("--input", help="adapt: actual transferred Mock JSONL path, mode 0600")
@@ -91,7 +91,7 @@ def main():
             if key.startswith(("PG_AUTH_", "MQTT_", "C7_", "DB_", "SUPABASE_", "SPRING_")):
                 del env[key]
         call([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-v"], state, "python-offline", env)
-        call(["mvn", "-q", "clean", "-Dtest=C7SupportTest,C7PhasesTest,C7OrchestrationTest,WorkflowIntegrationTest,MigrationDiscoveryTest,MqttContractTest,MqttIntegrationContractTest,MqttIntegrationTest,MqttMigrationTest,MqttRestartTest", "test",
+        call(["mvn", "-q", "clean", "-Dtest=C7SupportTest,C7HistoryTest,C7PhasesTest,C7OrchestrationTest,WorkflowIntegrationTest,MigrationDiscoveryTest,MqttContractTest,MqttIntegrationContractTest,MqttIntegrationTest,MqttMigrationTest,MqttRestartTest", "test",
               "dependency:build-classpath", "-DincludeScope=test", "-Dmdep.outputFile=target/c7-classpath.txt"], state, "offline", env)
         call(java("inspect", config), state, "database-inspect", env)
         db = dict(line.split("=", 1) for line in Path(settings["dbProperties"]).read_text().splitlines() if line and not line.startswith("#"))

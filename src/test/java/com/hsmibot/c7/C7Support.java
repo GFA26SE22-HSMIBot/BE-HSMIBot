@@ -78,12 +78,12 @@ final class C7Support {
         }
     }
     static void requireEmptyRuntime(Config c) throws Exception {
-        var result=inspect(c);require(result.path("workflowRuns").asLong()==0&&result.path("commands").asLong()==0,"EXISTING_RUNTIME_REQUIRES_REVIEW");
+        inspect(c);try(var db=connect(c)){db.setReadOnly(true);C7History.runtime(c,db,0,0,0);}
     }
     static String fingerprint() throws Exception {
         var files=new ArrayList<Path>();
         for(String root:List.of("src/main","src/test/java/com/hsmibot/c7"))try(var walk=Files.walk(Path.of(root))){files.addAll(walk.filter(Files::isRegularFile).toList());}
-        files.add(Path.of("pom.xml"));files.add(Path.of("scripts/c7.py"));files.add(Path.of("scripts/c7_evidence.py"));files.add(Path.of("scripts/c7_mock_observer.py"));
+        files.add(Path.of("scripts/c7_coordinate.py"));files.add(Path.of("pom.xml"));files.add(Path.of("scripts/c7.py"));files.add(Path.of("scripts/c7_evidence.py"));files.add(Path.of("scripts/c7_mock_observer.py"));
         try(var walk=Files.walk(Path.of("scripts/tests"))){files.addAll(walk.filter(p->Files.isRegularFile(p)&&(p.toString().endsWith(".py")||p.toString().endsWith(".json"))).toList());}
         files.sort(Comparator.comparing(Path::toString));
         var digest=MessageDigest.getInstance("SHA-256");
@@ -132,7 +132,7 @@ final class C7Support {
     static ObjectNode handoff(Config cfg,Fixture f,long run,long step) throws Exception {
         try(var c=connect(cfg)) {
             c.setReadOnly(true);var h=handoff(c,f,run,step);
-            require(count(c,"select count(*) from workflow_run")==1&&count(c,"select count(*) from gateway_command")==1,"DUPLICATE_OR_UNEXPECTED_EXECUTION");return h;
+            C7History.runtime(cfg,c,run,step,h.path("commandId").asLong());return h;
         }
     }
     static ObjectNode handoff(Connection c,Fixture f,long run,long step) throws Exception {
@@ -171,7 +171,7 @@ final class C7Support {
                     require("ACKED".equals(r.getString(5))&&r.getInt(6)==1&&r.getInt(7)==1&&r.getInt(8)==1,"OUTBOX_OR_RECEIPTS_NOT_SETTLED");
                 }
             }
-            require(count(c,"select count(*) from workflow_run")==1&&count(c,"select count(*) from step_run")==1&&count(c,"select count(*) from gateway_command")==1,"DUPLICATE_OR_UNEXPECTED_EXECUTION");
+            C7History.runtime(cfg,c,run,step,command);
             c.rollback();return JSON.createObjectNode().put("workflowRunId",run).put("stepRunId",step).put("commandId",command).put("committed",true).put("outbox","ACKED");
         }
     }

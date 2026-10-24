@@ -38,6 +38,18 @@ class C7OrchestrationTest {
     @AfterEach void close(){settings.setEnabled(false);}
     void startApi() throws Exception {mvc.perform(post("/api/workflow-runs/"+run+"/start").header("Authorization","Bearer "+token)).andExpect(status().isOk());}
     void cancelApi() throws Exception {mvc.perform(post("/api/workflow-runs/"+run+"/cancel").header("Authorization","Bearer "+token)).andExpect(status().isOk());}
+    @Test void secondCanceledAttemptCannotReplayTheFirstCommand() throws Exception {
+        long oldRun=run,oldStep=step,oldCommand=command;var oldFixture=fixture;
+        cancelApi();
+        prepareOnlySyntheticFixtureAndQueuedApiRun();
+        assertThat(run).isGreaterThan(oldRun);assertThat(step).isGreaterThan(oldStep);assertThat(command).isGreaterThan(oldCommand);
+        assertThat(service.prepare(oldCommand,true)).isNull();
+        startApi();assertThat(service.prepare(command,true)).isNotNull();cancelApi();
+        assertThat(service.prepare(oldCommand,true)).isNull();assertThat(service.prepare(command,true)).isNull();
+        try(var c=app.getBean(javax.sql.DataSource.class).getConnection()) {
+            c.setReadOnly(true);C7History.canceled(c,new C7History.Prior(oldRun,oldStep,oldCommand,oldFixture));
+        }
+    }
     @Test void committedQueuedRunHasRealIdsButCannotDispatchUntilStart() throws Exception {
         assertThat(run).isPositive();assertThat(step).isPositive();assertThat(command).isPositive();
         try(var c=app.getBean(javax.sql.DataSource.class).getConnection()) {
