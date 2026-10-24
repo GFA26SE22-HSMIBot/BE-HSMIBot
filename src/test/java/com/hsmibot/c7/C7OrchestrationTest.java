@@ -70,4 +70,48 @@ class C7OrchestrationTest {
         assertThat(runs.findById(run).orElseThrow().getStatus()).isEqualTo("SUCCEEDED");
         assertThat(commands.findById(command).orElseThrow().getStatus()).isEqualTo("ACKED");
     }
+    @Test void draftWaitCompletesThroughProductionOutboxAndInboxWithoutActivation() throws Exception {
+        var workflows=app.getBean(WorkflowRepository.class);
+        assertThat(workflows.findById(fixture.workflow()).orElseThrow().getStatus()).isEqualTo(com.hsmibot.workflow.entity.WorkflowStatus.DRAFT);
+        assertThat(app.getBean(com.hsmibot.workflow.service.WorkflowService.class).validate(fixture.owner(),
+                app.getBean(com.hsmibot.robot.repository.RobotRepository.class).findById(fixture.robot()).orElseThrow().getHouse().getHouseId(),fixture.workflow()).issues())
+                .anyMatch(issue->issue.path().endsWith("stepType")&&issue.code().equals("WORKFLOW_STATIC_CONFIG_INVALID"));
+        var publications=new java.util.ArrayList<JsonNode>();var acks=new java.util.ArrayList<JsonNode>();
+        MqttWire observed=new MqttWire(){
+            public boolean ready(){return true;}
+            public void publish(String topic,String payload,long expiry){
+                assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                try(var c=app.getBean(javax.sql.DataSource.class).getConnection();var s=c.prepareStatement("select r.status,t.status,s.status,g.status,g.attempts from gateway_command g join step_run s on s.step_run_id=g.step_run_id join task_run t on t.task_run_id=s.task_run_id join workflow_run r on r.run_id=t.workflow_run_id where g.command_id=?")) {
+                    c.setReadOnly(true);s.setLong(1,command);
+                    try(var r=s.executeQuery()) {
+                        assertThat(r.next()).isTrue();assertThat(r.getInt(5)).isEqualTo(1);
+                        if(topic.equals(PREFIX+"commands")) {
+                            assertThat(r.getString(1)).isEqualTo("RUNNING");assertThat(r.getString(3)).isEqualTo("DISPATCHED");assertThat(r.getString(4)).isEqualTo("DELIVERED");publications.add(JSON.readTree(payload));
+                        }else {
+                            assertThat(topic).isEqualTo(PREFIX+"result-acks");
+                            assertThat(r.getString(1)).isEqualTo("SUCCEEDED");assertThat(r.getString(2)).isEqualTo("SUCCEEDED");assertThat(r.getString(3)).isEqualTo("SUCCEEDED");assertThat(r.getString(4)).isEqualTo("ACKED");acks.add(JSON.readTree(payload));
+                        }
+                    }
+                }catch(Exception e){throw new AssertionError("committed state must precede publication",e);}
+            }
+        };
+        var probe=new C7Backend.Probe(null);var gated=(MqttWire)probe.postProcessAfterInitialization(observed,"offline-wire");
+        var outbox=new MqttOutbox(service,gated,settings);
+        outbox.drain();assertThat(publications).isEmpty();
+        tools.jackson.databind.node.ObjectNode h;
+        try(var c=app.getBean(javax.sql.DataSource.class).getConnection()){c.setReadOnly(true);h=handoff(c,fixture,run,step);}
+        probe.phases.queued(h);probe.phases.start(C7PhasesTest.ready(h),Instant.now(),()->{try{startApi();}catch(Exception e){throw new AssertionError(e);}});
+        outbox.drain();assertThat(publications).hasSize(1);var cmd=publications.getFirst();
+        assertThat(cmd.path("stepType").asText()).isEqualTo("CONDITION");assertThat(cmd.path("action").asText()).isEqualTo("WAIT");
+        assertThat(cmd.path("input").path("duration_seconds").isIntegralNumber()).isTrue();assertThat(cmd.path("input").toString()).isEqualTo("{\"duration_seconds\":1}");
+        var common=JSON.createObjectNode().put("schemaVersion",1).put("robotId","hsmibot").put("commandId",command).put("workflowRunId",run).put("stepRunId",step);
+        var inbox=app.getBean(MqttInbound.class);
+        inbox.accept(PREFIX+"command-acks",JSON.writeValueAsBytes(common.deepCopy().put("type","COMMAND_ACK").put("status","RECEIVED")),false,1,gated);
+        var result=common.deepCopy().put("type","STEP_RESULT").put("status","SUCCEEDED");result.putObject("output").put("duration_seconds",1);result.putNull("error");
+        inbox.accept(PREFIX+"step-results",JSON.writeValueAsBytes(result),false,1,gated);
+        assertThat(acks).hasSize(1);assertThat(acks.getFirst().path("status").asText()).isEqualTo("ACCEPTED");
+        assertThat(service.pending()).doesNotContain(command);outbox.drain();assertThat(publications).hasSize(1);
+        assertThat(workflows.findById(fixture.workflow()).orElseThrow().getStatus()).isEqualTo(com.hsmibot.workflow.entity.WorkflowStatus.DRAFT);
+        mvc.perform(get("/api/workflow-runs/"+run).header("Authorization","Bearer "+token)).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SUCCEEDED"));
+    }
 }

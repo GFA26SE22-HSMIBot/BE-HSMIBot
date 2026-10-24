@@ -581,3 +581,21 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
 - CA Mac/truststore đã xác minh; Pi host key verified trước read-only SSH public runbook/source.
   Live vẫn NO-GO khi chưa provision Backend password/stage observer/confirm coordinated principals và clocks.
   Không start live Backend, Mock, MQTT Gateway, ROS, broker/container hoặc hardware; không truy cập DB WSS/G4.
+
+## C7 final unblock / Robot 4caef9c — 2026-10-24
+
+- Xác minh read-only SSH public source/runbook khớp commit Robot 4caef9c. Readiness bắt buộc actual
+  SUBSCRIPTIONS_READY với ba ID đã commit, broker/port, epoch >0, qos=1 và đúng hai topic commands/result-acks;
+  đối chiếu callback cùng epoch và giữ sourceEvent nguyên dạng. SESSION_CLAIMED hay callback SUBACK riêng không đủ.
+- Activation production đúng là chỉ NAVIGATE, nhưng không chặn DRAFT tại C4 runtime/outbox. Regression mới
+  chứng minh DRAFT WAIT qua API create/start -> production MqttOutbox -> MqttInbound -> DB SUCCEEDED -> ACCEPTED,
+  kiểm tra commit bằng connection riêng trước publish và đúng một command duration_seconds integer 1.
+  Không gọi activate, đổi ACTIVE giả hoặc mở rộng production activation; fixture C7 hiện có là đủ.
+- Gate còn kiểm tra thời điểm SESSION_CLAIMED cho bounded session 60s; phải còn >10s lúc start. Publish bị chặn
+  trước session deadline/command expiry 2s và lỗi publication được latch để cancel ngay, không replay sau timeout.
+- Kiểm chứng cuối: 54 Java offline (gồm 5 NAVIGATE definition regression) + 16 Python pass;
+  10 PostgreSQL test thực chạy pass trong schema riêng, 0 failure/error/skip. Không chạy broader historical PG suite
+  hay public bootstrap. Public C41 giữ 39 migration; không tạo fixture/run live trong public.
+- Live chưa chạy; cần Backend password, stage observer mới kèm c7_evidence.py trên Pi chạy Mock 4caef9c,
+  Robot credential/venv, clock sync và coordinated authorization. Giữ CA/truststore/config private ngoài Git.
+  MQTT v1, toàn bộ production source/migration và legacy WSS/G4 không đổi.

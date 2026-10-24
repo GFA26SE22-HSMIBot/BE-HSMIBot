@@ -91,7 +91,7 @@ def main():
             if key.startswith(("PG_AUTH_", "MQTT_", "C7_", "DB_", "SUPABASE_", "SPRING_")):
                 del env[key]
         call([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-v"], state, "python-offline", env)
-        call(["mvn", "-q", "clean", "-Dtest=C7SupportTest,C7PhasesTest,C7OrchestrationTest,MigrationDiscoveryTest,MqttContractTest,MqttIntegrationContractTest,MqttIntegrationTest,MqttMigrationTest,MqttRestartTest", "test",
+        call(["mvn", "-q", "clean", "-Dtest=C7SupportTest,C7PhasesTest,C7OrchestrationTest,WorkflowIntegrationTest,MigrationDiscoveryTest,MqttContractTest,MqttIntegrationContractTest,MqttIntegrationTest,MqttMigrationTest,MqttRestartTest", "test",
               "dependency:build-classpath", "-DincludeScope=test", "-Dmdep.outputFile=target/c7-classpath.txt"], state, "offline", env)
         call(java("inspect", config), state, "database-inspect", env)
         db = dict(line.split("=", 1) for line in Path(settings["dbProperties"]).read_text().splitlines() if line and not line.startswith("#"))

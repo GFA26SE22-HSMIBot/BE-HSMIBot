@@ -637,6 +637,8 @@ Legacy WSS/G4 is a separate database lineage; raw empty-DB setup still requires 
 
 C7 Mac preparation and the phased Spring Boot/PostgreSQL/MQTT test are documented in
 [the C7 runbook](docs/c7-mqtt-e2e.md). The harness exports committed QUEUED IDs, waits for actual
-Mock CONNACK/both SUBACKs, then starts once. A test-only observer and JSONL adapter preserve
+Mock CONNACK/both SUBACKs and Robot 4caef9c's native SUBSCRIPTIONS_READY, then starts once.
+The DRAFT WAIT fixture completes through the existing outbox/inbox without an activation call.
+A test-only observer and JSONL adapter preserve
 real wire evidence. Offline checks passed; live execution requires private credentials,
 the staged Pi observer and explicit authorization. Production transport/contracts are unchanged.

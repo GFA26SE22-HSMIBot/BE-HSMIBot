@@ -181,7 +181,10 @@ public final class C7Backend {
             if(bean instanceof MqttWire) {
                 var wireProxy=new ProxyFactory(bean);wireProxy.setProxyTargetClass(true);
                 wireProxy.addAdvice((MethodInterceptor)call->{
-                    if(call.getMethod().getName().equals("publish")&&(PREFIX+"commands").equals(call.getArguments()[0]))phases.publication();
+                    if(call.getMethod().getName().equals("publish")&&(PREFIX+"commands").equals(call.getArguments()[0])) {
+                        try{phases.publication();return call.proceed();}
+                        catch(Throwable e){failure.set("PUBLICATION_FAILED");throw e;}
+                    }
                     return call.proceed();
                 });return wireProxy.getProxy();
             }

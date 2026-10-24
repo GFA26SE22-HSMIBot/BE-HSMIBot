@@ -10,8 +10,10 @@ import static org.assertj.core.api.Assertions.*;
 class C7PhasesTest {
     static ObjectNode handoff(){return JSON.createObjectNode().put("sessionId","a-test-session").put("at",Instant.now().minusSeconds(2).toString()).put("expiresAt",Instant.now().plusSeconds(120).toString()).put("commandId",1L).put("workflowRunId",2L).put("stepRunId",3L);}
     static ObjectNode ready(ObjectNode h){
-        var r=h.deepCopy().put("ready",true).put("connected",true).put("brokerUri",URI).put("robotId","hsmibot").put("capability","CONDITION/WAIT:1").put("connackCode",0).put("connackAt",Instant.now().minusSeconds(1).toString()).put("at",Instant.now().toString());
-        r.putArray("subscriptions").add(JSON.createObjectNode().put("topic",PREFIX+"commands").put("qos",1)).add(JSON.createObjectNode().put("topic",PREFIX+"result-acks").put("qos",1));return r;
+        var r=h.deepCopy().put("ready",true).put("connected",true).put("brokerUri",URI).put("robotId","hsmibot").put("capability","CONDITION/WAIT:1").put("connackCode",0).put("connackAt",h.path("at").asText()).put("sessionStartedAt",h.path("at").asText()).put("at",Instant.now().toString()).put("connection_epoch",1);
+        r.putArray("subscriptions").add(JSON.createObjectNode().put("topic",PREFIX+"commands").put("qos",1)).add(JSON.createObjectNode().put("topic",PREFIX+"result-acks").put("qos",1));
+        var nativeEvent=JSON.createObjectNode().put("event","SUBSCRIPTIONS_READY").put("at",r.path("at").asText()).put("broker","hsmibot.tailefcec3.ts.net").put("port",8883).put("robotId","hsmibot").put("commandId",h.path("commandId").asLong()).put("workflowRunId",h.path("workflowRunId").asLong()).put("stepRunId",h.path("stepRunId").asLong()).put("connection_epoch",1).put("qos",1);
+        nativeEvent.putArray("subscriptions").add(PREFIX+"commands").add(PREFIX+"result-acks");r.set("sourceEvent",nativeEvent);return r;
     }
     @Test void publicationRequiresQueuedRunAndBothSuccessfulSubacksBeforeOneStart(){
         var p=new C7Phases();var h=handoff();var called=new AtomicInteger();
@@ -64,5 +66,28 @@ class C7PhasesTest {
         wire.publish(PREFIX+"commands","{}",10);assertThat(original.sent).isEqualTo(1);
         assertThatThrownBy(()->observer.phases.close(()->{throw new IllegalStateException("db unavailable");})).hasMessage("db unavailable");
         assertThatThrownBy(()->wire.publish(PREFIX+"commands","{}",10)).hasMessage("PUBLISH_BEFORE_MOCK_READINESS");
+    }
+    @Test void exactRobot4caef9cEventIsAcceptedAndClaimOrBadBindingNeverAuthorizes() throws Exception {
+        var source=(ObjectNode)JSON.readTree(java.nio.file.Files.readString(java.nio.file.Path.of("scripts/tests/fixtures/subscriptions-ready-4caef9c.json")));
+        var at=Instant.parse(source.path("at").asText());
+        var h=handoff().put("at",at.minusSeconds(1).toString()).put("expiresAt",at.plusSeconds(120).toString());
+        for(String key:java.util.List.of("commandId","workflowRunId","stepRunId"))h.put(key,source.path(key).asLong());
+        var r=ready(h).put("at",source.path("at").asText());r.set("sourceEvent",source);
+        C7Phases.readiness(h,r,at.plusMillis(1));
+        for(String key:java.util.List.of("commandId","workflowRunId","stepRunId","qos","connection_epoch")){
+            var bad=r.deepCopy();((ObjectNode)bad.path("sourceEvent")).put(key,0);
+            assertThatThrownBy(()->C7Phases.readiness(h,bad,at.plusMillis(1))).isInstanceOf(IllegalStateException.class);
+        }
+        var claim=r.deepCopy();((ObjectNode)claim.path("sourceEvent")).put("event","SESSION_CLAIMED");
+        assertThatThrownBy(()->C7Phases.readiness(h,claim,at.plusMillis(1))).hasMessage("MOCK_NATIVE_READINESS_REQUIRED");
+        r.put("sessionStartedAt",at.minusSeconds(51).toString()).put("connackAt",at.minusSeconds(50).toString());h.put("at",at.minusSeconds(52).toString());
+        assertThatThrownBy(()->C7Phases.readiness(h,r,at.plusMillis(1))).hasMessage("MOCK_SESSION_TOO_CLOSE_TO_TIMEOUT");
+    }
+    @Test void delayedOutboxCannotPublishBeyondTheBoundedMockSession(){
+        var h=handoff();var r=ready(h);var p=new C7Phases();p.queued(h);p.start(r,Instant.now(),()->{});
+        p.publication();
+        assertThatThrownBy(()->p.publication(Instant.parse(r.path("sessionStartedAt").asText()).plusSeconds(59))).hasMessage("MOCK_PUBLICATION_DEADLINE");
+        assertThatThrownBy(p::publication).hasMessage("PUBLISH_BEFORE_MOCK_READINESS");
+        var canceled=new AtomicInteger();p.close(canceled::incrementAndGet);assertThat(canceled.get()).isEqualTo(1);
     }
 }

@@ -84,7 +84,7 @@ final class C7Support {
         var files=new ArrayList<Path>();
         for(String root:List.of("src/main","src/test/java/com/hsmibot/c7"))try(var walk=Files.walk(Path.of(root))){files.addAll(walk.filter(Files::isRegularFile).toList());}
         files.add(Path.of("pom.xml"));files.add(Path.of("scripts/c7.py"));files.add(Path.of("scripts/c7_evidence.py"));files.add(Path.of("scripts/c7_mock_observer.py"));
-        try(var walk=Files.walk(Path.of("scripts/tests"))){files.addAll(walk.filter(p->Files.isRegularFile(p)&&p.toString().endsWith(".py")).toList());}
+        try(var walk=Files.walk(Path.of("scripts/tests"))){files.addAll(walk.filter(p->Files.isRegularFile(p)&&(p.toString().endsWith(".py")||p.toString().endsWith(".json"))).toList());}
         files.sort(Comparator.comparing(Path::toString));
         var digest=MessageDigest.getInstance("SHA-256");
         for(Path p:files){digest.update((p+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));digest.update(Files.readAllBytes(p));}

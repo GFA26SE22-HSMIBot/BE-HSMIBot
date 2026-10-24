@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test-only observer for Pi b86a42b Mock. Reuses its one existing C5 client.
+"""Test-only observer for Pi 4caef9c Mock. Reuses its one existing C5 client.
 
 Copy this file and c7_evidence.py outside Git on Pi. Importing performs no I/O.
 Only explicit main() starts the Mock; offline tests use injected fake transports.
@@ -11,11 +11,13 @@ import json
 import os
 from pathlib import Path
 import threading
-from c7_evidence import PREFIX, URI, atomic, ids, load_handoff, private, require
+from contextlib import nullcontext
+from c7_evidence import PREFIX, URI, atomic, ids, load_handoff, native_ready, private, require
 
 
 def install(mock, handoff, readiness):
     evidence = []
+    transports = []
     original_evidence, original_transport = mock.Evidence, mock.MqttTransport
 
     def report(value):
@@ -28,24 +30,45 @@ def install(mock, handoff, readiness):
     class Evidence(original_evidence):
         def __init__(self, *args, **kwargs):
             self.observation_lock = threading.RLock()
+            self.session_started_at = None
             super().__init__(*args, **kwargs)
             evidence.append(self)
 
         def emit(self, event, **fields):
-            with self.observation_lock:
+            native = event == 'SUBSCRIPTIONS_READY'
+            require(not native or len(transports) == 1, 'NATIVE_TRANSPORT_REQUIRED')
+            # Same lock order as the C5 callbacks and Mock.run: transport gate, then evidence.
+            with (transports[0].gate if native else nullcontext()), self.observation_lock:
                 value = dict(event=event, at=datetime.now(timezone.utc).isoformat(), **fields)
+                if native:
+                    native_ready(handoff, value)
+                    t = transports[0]
+                    require(t.connected and t.ready and t.epoch == value['connection_epoch']
+                            and t.subscription is not None
+                            and t.subscription['connection_epoch'] == t.epoch, 'NATIVE_CALLBACK_MISMATCH')
                 line = json.dumps(value, sort_keys=True, allow_nan=False)
                 self.file.write(line + '\n'); self.file.flush(); os.fsync(self.file.fileno())
                 self.output(line)
+                if event == 'SESSION_CLAIMED':
+                    self.session_started_at = value['at']
+                if native:
+                    require(self.session_started_at is not None, 'SESSION_CLAIM_REQUIRED')
+                    report(dict(t.subscription, at=value['at'], sessionStartedAt=self.session_started_at, sourceEvent=value))
                 return value
 
     class Transport(original_transport):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.subscription = None
+            transports.append(self)
+
         def emit(self, event, **fields):
             return evidence[0].emit(event, **fields)
 
         def on_connect(self, client, userdata, flags, reason, properties):
             with self.gate:
                 self.connection_at = None
+                self.subscription = None
                 super().on_connect(client, userdata, flags, reason, properties)
                 record = self.emit('MQTT_CONNECTED', sessionId=handoff['sessionId'], connackCode=reason.value)
                 if self.connected and reason.value == 0:
@@ -58,12 +81,13 @@ def install(mock, handoff, readiness):
                 if not self.ready or not self.connected or not self.connection_at:
                     self.emit('SUBACK_REJECTED'); report(dict(ready=False)); return
                 value = {key: handoff[key] for key in ('robotId', 'commandId', 'workflowRunId', 'stepRunId', 'sessionId')}
-                value.update(ready=True, connected=True, brokerUri=URI, capability='CONDITION/WAIT:1',
+                value.update(ready=True, connected=True, brokerUri=URI, capability='CONDITION/WAIT:1', connection_epoch=self.epoch,
                              connackCode=0, connackAt=self.connection_at,
                              subscriptions=[{'topic': self.topics['COMMAND'], 'qos': reasons[0].value},
                                             {'topic': self.topics['RESULT_ACK'], 'qos': reasons[1].value}])
                 record = self.emit('MQTT_SUBSCRIBED', **value)
-                report({key: value for key, value in record.items() if key != 'event'})
+                self.subscription = {key: value for key, value in record.items() if key != 'event'}
+                # Authorization waits for the Robot's own durable SUBSCRIPTIONS_READY event.
 
         def on_disconnect(self, *args):
             with self.gate:

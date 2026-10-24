@@ -68,7 +68,22 @@ def load_handoff(path):
     return h
 
 
-def ready(h, value, now):
+def native_ready(h, value):
+    """Exact Robot 4caef9c JSONL shape; this is evidence, never an MQTT wire message."""
+    require(set(value) == {'event', 'at', 'broker', 'port', 'robotId', 'commandId',
+                          'workflowRunId', 'stepRunId', 'connection_epoch', 'qos', 'subscriptions'}, 'NATIVE_READINESS_FIELDS')
+    ids(value, h)
+    require(value['event'] == 'SUBSCRIPTIONS_READY' and value['broker'] == 'hsmibot.tailefcec3.ts.net'
+            and type(value['port']) is int and value['port'] == 8883, 'NATIVE_READINESS_BROKER')
+    require(type(value['qos']) is int and value['qos'] == 1
+            and type(value['connection_epoch']) is int and value['connection_epoch'] > 0, 'NATIVE_READINESS_GRANTS')
+    subs = value['subscriptions']
+    require(isinstance(subs, list) and len(subs) == 2 and all(isinstance(s, str) for s in subs)
+            and set(subs) == {PREFIX + 'commands', PREFIX + 'result-acks'}, 'NATIVE_READINESS_GRANTS')
+    require(instant(value['at']) >= instant(h['at']), 'STALE_READINESS')
+
+
+def callback_ready(h, value, now):
     ids(value, h)
     require(value.get('ready') is True and value.get('connected') is True
             and value.get('sessionId') == h['sessionId'] and value.get('brokerUri') == URI
@@ -80,6 +95,16 @@ def ready(h, value, now):
     require(isinstance(subs, list) and len(subs) == 2
             and all(type(s.get('qos')) is int and s['qos'] == 1 for s in subs)
             and {s.get('topic') for s in subs} == {PREFIX + 'commands', PREFIX + 'result-acks'}, 'SUBACK_REQUIRED')
+
+
+def ready(h, value, now):
+    callback_ready(h, value, now)
+    source = value.get('sourceEvent', {})
+    native_ready(h, source)
+    require(source['at'] == value['at'] and source['connection_epoch'] == value.get('connection_epoch'), 'NATIVE_CALLBACK_MISMATCH')
+    started = instant(value['sessionStartedAt'])
+    require(instant(h['at']) <= started <= instant(value['connackAt'])
+            and (now - started).total_seconds() < 50, 'SESSION_TOO_CLOSE_TO_TIMEOUT')
 
 
 def atomic(path, value):
@@ -107,7 +132,7 @@ def convert(h, raw):
     require(len(raw) <= 1024 * 1024 and raw.endswith(b'\n'), 'INCOMPLETE_OR_OVERSIZED_JSONL')
     rows = [decode(line) for line in raw.decode('utf-8').splitlines()]
     require(1 <= len(rows) <= 64 and all(isinstance(r, dict) for r in rows), 'INVALID_EVENT_COUNT')
-    allowed = {'SESSION_CLAIMED', 'MQTT_CONNECTED', 'MQTT_SUBSCRIBED', 'WIRE_RECEIVED',
+    allowed = {'SESSION_CLAIMED', 'MQTT_CONNECTED', 'MQTT_SUBSCRIBED', 'SUBSCRIPTIONS_READY', 'WIRE_RECEIVED',
                'COMMAND_ADMITTED', 'WIRE_PUBLISH_QUEUED', 'PUBLISH_QUEUED', 'WAIT_STARTED',
                'RESULT_CACHED', 'RESULT_ACK_MATCHED', 'SESSION_END', 'MQTT_DISCONNECTED', 'MOCK_EXIT'}
     require(all(r.get('event') in allowed for r in rows), 'UNEXPECTED_EVENT')
@@ -133,8 +158,10 @@ def convert(h, raw):
     require(connection.get('sessionId') == h['sessionId'] and type(connection.get('connackCode')) is int
             and connection['connackCode'] == 0, 'CONNACK_REQUIRED')
     subscription = event('MQTT_SUBSCRIBED')
-    ready(h, subscription, instant(subscription['at']))
+    callback_ready(h, subscription, instant(subscription['at']))
     require(subscription['connackAt'] == connection['at'], 'CONNECTION_EVIDENCE_MISMATCH')
+    native = event('SUBSCRIPTIONS_READY'); native_ready(h, native)
+    require(native['connection_epoch'] == subscription.get('connection_epoch'), 'NATIVE_CALLBACK_MISMATCH')
     expected = {k: h[k] for k in COMMON}
     command = h['command']
     require(type(command.get('input', {}).get('duration_seconds')) is int
@@ -178,7 +205,7 @@ def convert(h, raw):
     exited = event('MOCK_EXIT')
     require(type(exited.get('exitCode')) is int and exited['exitCode'] == 0
             and indexes['MOCK_EXIT'] == len(rows) - 1, 'MOCK_EXIT_NOT_SUCCESSFUL')
-    order = ['SESSION_CLAIMED', 'MQTT_CONNECTED', 'MQTT_SUBSCRIBED', 'WIRE_RECEIVED:COMMAND',
+    order = ['SESSION_CLAIMED', 'MQTT_CONNECTED', 'MQTT_SUBSCRIBED', 'SUBSCRIPTIONS_READY', 'WIRE_RECEIVED:COMMAND',
              'COMMAND_ADMITTED', 'WIRE_PUBLISH_QUEUED:COMMAND_ACK', 'PUBLISH_QUEUED:COMMAND_ACK',
              'WAIT_STARTED', 'RESULT_CACHED', 'WIRE_PUBLISH_QUEUED:STEP_RESULT',
              'PUBLISH_QUEUED:STEP_RESULT', 'RESULT_ACK_MATCHED', 'SESSION_END', 'MOCK_EXIT']
@@ -186,7 +213,7 @@ def convert(h, raw):
             and indexes['RESULT_CACHED'] < indexes['WIRE_RECEIVED:RESULT_ACK'] < indexes['RESULT_ACK_MATCHED'], 'EVENT_ORDER')
     if 'MQTT_DISCONNECTED' in indexes:
         require(indexes['SESSION_END'] < indexes['MQTT_DISCONNECTED'] < indexes['MOCK_EXIT'], 'EARLY_DISCONNECT')
-    require(len(rows) == 15 + int('MQTT_DISCONNECTED' in indexes), 'UNEXPECTED_EVENT_COUNT')
+    require(len(rows) == 16 + int('MQTT_DISCONNECTED' in indexes), 'UNEXPECTED_EVENT_COUNT')
     return dict(expected, brokerUri=URI, sessionId=h['sessionId'], executionCount=1,
                 waitElapsedMillis=int(Decimal(str(elapsed)) * 1000), waitElapsedSeconds=elapsed,
                 messages=messages, events=rows, sourceJsonlSha256=hashlib.sha256(raw).hexdigest())

@@ -1,0 +1,1 @@
+{"event":"SUBSCRIPTIONS_READY","at":"2026-10-24T12:00:00+00:00","broker":"hsmibot.tailefcec3.ts.net","port":8883,"robotId":"hsmibot","commandId":7001,"workflowRunId":7002,"stepRunId":7003,"connection_epoch":1,"qos":1,"subscriptions":["hsmibot/v1/robots/hsmibot/commands","hsmibot/v1/robots/hsmibot/result-acks"]}

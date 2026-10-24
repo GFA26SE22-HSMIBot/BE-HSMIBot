@@ -3,7 +3,8 @@
 Status (2026-10-24): **GO for offline orchestration; NO-GO for live execution** until the
 Backend password is provisioned and the coordinated Pi observer is staged. The supplied public CA
 and Mac PKCS12 truststore are verified; the operator confirmed exclusive use of
-`hsmibot-backend-active`. Robot Mock b86a42b reports 335 offline tests passed. No live Backend,
+`hsmibot-backend-active`. Robot Mock 4caef9c adds native SUBSCRIPTIONS_READY evidence to its
+offline-tested one-shot (335 baseline tests, 118 readiness/C5 follow-up tests reported). No live Backend,
 workflow, broker/container, ROS Agent, MQTT Gateway or hardware was started for this task.
 
 The harness runs the real Spring Boot application, production HTTP controllers, JWT/House
@@ -184,6 +185,15 @@ These limited repository fixture exceptions are tested on PostgreSQL and H2. Thi
 transport acceptance, not registration/OTP, robot pairing or WAIT definition activation
 acceptance. Production code, migration SQL and the canonical MQTT v1 contract are unchanged.
 
+The NAVIGATE-only activation restriction is real, but **DRAFT is not a C4 MQTT dispatch
+blocker**: the existing runtime create/start and mqttPending/prepare paths do not require
+an ACTIVE definition. `draftWaitCompletesThroughProductionOutboxAndInboxWithoutActivation`
+now proves the whole path on H2 and real isolated PostgreSQL: production outbox sends exactly
+one integer WAIT 1 command after readiness/start, production inbox commits SUCCEEDED states
+before publishing ACCEPTED, and the outbox settles. The definition remains DRAFT throughout.
+No `/activate` call, fake ACTIVE update or new production action support is needed by
+`python3 scripts/c7.py run ...`. This proof uses an offline wire double, not a live broker.
+
 After TLS/authentication succeeds, the runner calls exactly once:
 
 ```text
@@ -201,19 +211,28 @@ The workflow remains QUEUED while the operator starts the Mock with these IDs.
 
 There is a 75-second readiness window within the step's 120-second expiry. Only fresh,
 session/ID-bound evidence of successful CONNACK and QoS 1 SUBACK for **both** `commands`
-and `result-acks` permits the existing `POST /api/workflow-runs/{runId}/start`. Readiness
+and `result-acks`, followed by the Robot's exact native `SUBSCRIPTIONS_READY` event, permits
+the existing `POST /api/workflow-runs/{runId}/start`. Readiness
 must be no more than ten seconds old and expiry must have more than ten seconds remaining.
+The actual SESSION_CLAIMED time must also leave more than ten seconds within the Mock's
+60-second session; a late connection cannot authorize an already nearly timed-out Mock.
+The publication fence rechecks the session/command deadline before network publication,
+reserving two seconds for execution/result transit. A publication failure latches NO-GO
+and triggers cancellation rather than allowing a later outbox replay.
 `SESSION_CLAIMED`, operator-created `ready:true`, and connection without both SUBACKs
 are insufficient. A test-only publication observer additionally fences the existing Paho
 outbox wire until this gate passes. It creates no MQTT client or transport.
 
 ## Observer and evidence adapter
 
-The unchanged Pi Mock b86a42b does not expose SUBACK or inbound flags in its JSONL.
-`scripts/c7_mock_observer.py` imports that Mock and subclasses its existing Evidence and
+Pi Mock 4caef9c emits `SUBSCRIPTIONS_READY` after successful authentication and both granted
+QoS 1 subscriptions; its native JSONL still omits inbound flags. `scripts/c7_mock_observer.py`
+imports that Mock and subclasses its existing Evidence and
 MqttTransport classes. It observes their actual Paho callbacks, emits connection/SUBACK and
 validated wire events into the **same** durable Mock JSONL, and writes a separate atomic
-readiness snapshot. It reuses the single C5 client, credentials, TLS, subscriptions and
+readiness snapshot **only after** the native event is durably written and matches the
+observed callbacks, IDs and connection epoch. SUBACK callbacks alone never authorize dispatch.
+It reuses the single C5 client, credentials, TLS, subscriptions and
 one-shot timer. It imports no ROS, Agent or hardware. Failed/disconnected callbacks write
 `ready:false`; the Backend waits boundedly for a successful snapshot.
 
@@ -221,10 +240,22 @@ The wrapper adds operator evidence only, never wire fields. A successful readine
 carries `sessionId`, actual IDs/robot, `brokerUri`, `capability=CONDITION/WAIT:1`,
 `ready=true`, `connected=true`, `connackCode=0`, `connackAt`, SUBACK `at`, and exactly these
 subscriptions with actual granted QoS: `hsmibot/v1/robots/hsmibot/commands` (1) and
-`hsmibot/v1/robots/hsmibot/result-acks` (1).
+`hsmibot/v1/robots/hsmibot/result-acks` (1). It additionally preserves `sessionStartedAt`,
+`connection_epoch` and the exact native record as `sourceEvent`. The Robot-native shape
+(illustrative IDs/timestamp, copied from the 4caef9c runbook) is:
+
+```json
+{"event":"SUBSCRIPTIONS_READY","at":"2026-10-24T12:00:00+00:00","broker":"hsmibot.tailefcec3.ts.net","port":8883,"robotId":"hsmibot","commandId":7001,"workflowRunId":7002,"stepRunId":7003,"connection_epoch":1,"qos":1,"subscriptions":["hsmibot/v1/robots/hsmibot/commands","hsmibot/v1/robots/hsmibot/result-acks"]}
+```
+
+Both parsers test this same public fixture at
+`scripts/tests/fixtures/subscriptions-ready-4caef9c.json`. Wrong/missing IDs, grants,
+topics, epoch or a claim-only log cannot authorize dispatch. Raw native evidence stays
+unchanged; the extra callback/session fields belong only to the test observer snapshot.
 
 The small `c7_evidence.py` adapter validates actual JSONL: strict JSON/IDs, connection and
-both SUBACKs, exact canonical command, real four payloads/topics/flags, elapsed time,
+both SUBACKs, the correctly ordered native SUBSCRIPTIONS_READY event, exact canonical command,
+real four payloads/topics/flags, elapsed time,
 matching ACCEPTED ACK, one successful SESSION_END and the actual zero Mock exit code after
 transport cleanup (`MOCK_EXIT`). Missing/partial/malformed,
 rejected, duplicate or reconnect evidence is NO-GO for this first strict happy-path test.
@@ -297,7 +328,8 @@ PYTHONDONTWRITEBYTECODE=1 "$HOME/.local/share/hsmibot-c7-venv/bin/python" \
 C7_MOCK_PID=$!
 ```
 
-Watch for **MQTT_SUBSCRIBED**, not SESSION_CLAIMED. On Mac terminal B, promptly copy the
+Watch for the Robot's **SUBSCRIPTIONS_READY**, not MQTT_SUBSCRIBED or SESSION_CLAIMED.
+On Mac terminal B, promptly copy the
 snapshot using a temporary local name and atomic rename. A transient `ready:false` will
 not start a workflow; copy again after successful SUBACK, within ten seconds of its `at`:
 
@@ -379,7 +411,7 @@ No broker/container, ROS, Gateway, Agent or hardware action is part of rollback.
 
 ## Verification recorded
 
-Final focused results: **46 Java offline + 13 Python passed**, and **9 real PostgreSQL
+Final focused results: **54 Java offline + 16 Python passed**, and **10 real PostgreSQL
 tests passed**, with zero failures/errors/skips. The PostgreSQL tests actually ran; no
 skipped test is counted as a pass. The broader historical PostgreSQL suite and already-prepared-public bootstrap are not
 selected. Raw empty-database V18 bootstrap remains the documented compatibility limitation.
