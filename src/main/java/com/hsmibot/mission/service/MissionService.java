@@ -32,6 +32,18 @@ public class MissionService {
         this.execution=execution;this.executor=executor;this.json=json;
         this.access=access; this.missions=missions; this.robots=robots; this.events=events; this.history=history; this.zones=zones; this.clock=clock;this.policies=policies;this.library=library;this.workflows=workflows;
     }
+    @Transactional(readOnly=true)
+    public java.util.List<MissionDtos.RobotSummaryView> listRobots(Long accountId, Long houseId) {
+        access.member(accountId, houseId);
+        return robots.findByHouseHouseIdOrderByRobotIdAsc(houseId).stream()
+            .map(r -> new MissionDtos.RobotSummaryView(
+                r.getRobotId(), houseId, r.getRobotName(), r.getSerialNumber(), r.getModel(),
+                r.getStatus(), r.getBatteryLevel(),
+                r.getCurrentMap() == null ? null : r.getCurrentMap().getMapId(),
+                r.getCurrentZone() == null ? null : r.getCurrentZone().getZoneId(),
+                r.getLastSeenAt()
+            )).toList();
+    }
     @Transactional
     public MissionDtos.View create(Long accountId, Long houseId, MissionDtos.Create req) { return create(accountId,houseId,req,null); }
     @Transactional
@@ -68,8 +80,12 @@ public class MissionService {
     }
     @Transactional(readOnly=true)
     public Page<MissionDtos.View> list(Long accountId, Long houseId, String status, Long robotId, LocalDateTime from, LocalDateTime to, Pageable page) {
+        return list(accountId, houseId, status, null, robotId, from, to, page);
+    }
+    @Transactional(readOnly=true)
+    public Page<MissionDtos.View> list(Long accountId, Long houseId, String status, String search, Long robotId, LocalDateTime from, LocalDateTime to, Pageable page) {
         policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to); validateStatus(status);
-        return missions.search(houseId,status,robotId,from,to,page).map(this::view);
+        return missions.search(houseId,status,search,robotId,from,to,page).map(this::view);
     }
     private Mission getAccessible(Long accountId, Long id) { var m=missions.findById(id).orElseThrow(()->notFound()); access.member(accountId,m.getRobot().getHouse().getHouseId()); return m; }
     @Transactional(readOnly=true)
@@ -105,14 +121,30 @@ public class MissionService {
         if(req.zoneId()!=null)e.setDetectedZone(zones.findById(req.zoneId()).orElseThrow()); events.save(e); return eventView(e);
     }
     @Transactional(readOnly=true)
-    public Page<MissionDtos.EventView> eventList(Long accountId, Long houseId, String type, LocalDateTime from, LocalDateTime to, Pageable page) { policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to); return events.search(houseId,type,from,to,page).map(this::eventView); }
+    public Page<MissionDtos.EventView> eventList(Long accountId, Long houseId, String type, LocalDateTime from, LocalDateTime to, Pageable page) {
+        return eventList(accountId, houseId, type, null, null, from, to, page);
+    }
+    @Transactional(readOnly=true)
+    public Page<MissionDtos.EventView> eventList(Long accountId, Long houseId, String type, String severity, Long missionId, LocalDateTime from, LocalDateTime to, Pageable page) {
+        policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to);
+        return events.search(houseId,type,severity,missionId,from,to,page).map(this::eventView);
+    }
     @Transactional(readOnly=true)
     public Page<MissionDtos.HistoryView> history(Long accountId, Long id, Pageable page) { var m=getAccessible(accountId,id); policies.require(accountId,m.getRobot().getHouse().getHouseId(),com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);return history.findByMissionMissionIdOrderByOccurredAtDesc(m.getMissionId(),page).map(h->new MissionDtos.HistoryView(h.getHistoryId(),id,h.getFromStatus(),h.getToStatus(),h.getReason(),h.getSource(),h.getChangedBy()==null?null:h.getChangedBy().getAccountId(),h.getOccurredAt(),h.getCreatedAt())); }
     private void record(Mission m,String from,String to,String reason,String source,Long accountId){var h=new MissionStatusHistory();h.setMission(m);h.setFromStatus(from);h.setToStatus(to);h.setReason(reason);h.setSource(source);h.setChangedBy(accountId==null?null:access.account(accountId));h.setOccurredAt(now());h.setCreatedAt(now());history.save(h);}
     public MissionDtos.View view(Mission m){return new MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getMissionType(),m.getPriority(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());}
     private MissionDtos.EventView eventView(MissionEvent e){return new MissionDtos.EventView(e.getMissionEventId(),e.getMission().getMissionId(),e.getMissionStep()==null?null:e.getMissionStep().getMissionStepId(),e.getEventType(),e.getSeverity(),e.getSource(),e.getTitle(),e.getDescription(),e.getDetectedPositionX(),e.getDetectedPositionY(),e.getDetectedZone()==null?null:e.getDetectedZone().getZoneId(),e.getOccurredAt(),e.getIdempotencyKey());}
     private void validateWindow(LocalDateTime from,LocalDateTime to){if(from!=null&&to!=null&&!from.isBefore(to))throw error(400,"INVALID_REQUEST","from phải trước to.");}
-    private void validateStatus(String s){if(s!=null)try{MissionStatus.valueOf(s);}catch(Exception e){throw error(400,"INVALID_REQUEST","status không hợp lệ.");}}
+    private void validateStatus(String s){
+        if(s!=null && !s.isBlank()){
+            try{
+                for(String part : s.split(",")){
+                    String trimmed = part.trim();
+                    if(!trimmed.isEmpty()) MissionStatus.valueOf(trimmed);
+                }
+            }catch(Exception e){throw error(400,"INVALID_REQUEST","status không hợp lệ.");}
+        }
+    }
     private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);} private ApiException notFound(){return error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission.");}
     private ApiException error(int s,String c,String m){return new ApiException(HttpStatus.valueOf(s),c,m);}
 }

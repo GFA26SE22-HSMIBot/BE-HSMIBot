@@ -8,8 +8,10 @@ import java.util.*;
 public interface HouseMemberRepository extends JpaRepository<HouseMember,Long> {
 boolean existsByAccountAccountId(Long accountId);
 List<HouseMember> findByHouseHouseIdAndStatusAndAccountIsNotNull(Long house, MemberStatus status);
+@EntityGraph(attributePaths = {"house", "account"})
 Optional<HouseMember> findByHouseHouseIdAndAccountAccountId(Long house, Long account);
 Optional<HouseMember> findByHouseHouseIdAndAccountEmail(Long house, String email);
+@EntityGraph(attributePaths = {"house", "account"})
 Optional<HouseMember> findByHouseHouseIdAndHouseMemberId(Long house, Long member);
 Page<HouseMember> findByHouseHouseId(Long house, Pageable page);
 Page<HouseMember> findByHouseHouseIdAndStatus(Long house, MemberStatus status, Pageable page);

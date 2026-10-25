@@ -36,7 +36,11 @@ public class WorkflowLibraryService {
     public LibraryVersion publish(Long id,Long did,Long vid){system.admin(id);var v=locked(did,vid);if(!"DRAFT".equals(v.getStatus()))throw error(409,"VERSION_STATE_CONFLICT","Chỉ DRAFT được phát hành.");validate(blueprint(v));v.setStatus("PUBLISHED");audit.record(id,"WORKFLOW_VERSION_PUBLISHED","WORKFLOW_VERSION",vid,null);return versions.save(v);}
     public LibraryVersion withdraw(Long id,Long did,Long vid){system.admin(id);var v=locked(did,vid);if(!"PUBLISHED".equals(v.getStatus()))throw error(409,"VERSION_STATE_CONFLICT","Chỉ PUBLISHED được ngừng cung cấp.");v.setStatus("WITHDRAWN");audit.record(id,"WORKFLOW_VERSION_WITHDRAWN","WORKFLOW_VERSION",vid,null);return versions.save(v);}
     public Page<LibraryVersion> library(Long id,Long houseId,int page,int size){access.owner(id,houseId);return versions.findByStatus("PUBLISHED",page(page,size));}
-    public Page<HouseWorkflowBinding> bindings(Long id,Long hid,int page,int size){var m=access.member(id,hid);return m.getRole()==MemberRole.OWNER?bindings.findByHouseId(hid,page(page,size)):bindings.findByHouseIdAndEnabledTrueAndMemberExecutionEnabledTrue(hid,page(page,size));}
+    public Page<HouseWorkflowBinding> bindings(Long id,Long hid,int page,int size){
+        var m=access.member(id,hid);
+        var result=m.getRole()==MemberRole.OWNER?bindings.findByHouseId(hid,page(page,size)):bindings.findByHouseIdAndEnabledTrueAndMemberExecutionEnabledTrue(hid,page(page,size));
+        return enrichBindings(result);
+    }
     public HouseWorkflowBinding bind(Long id,Long hid,Long bid,BindingWrite body){
         access.lock(hid);access.owner(id,hid);var binding=bid==null?new HouseWorkflowBinding():bindings.findByHouseIdAndBindingId(hid,bid).orElseThrow(()->error(404,"BINDING_NOT_FOUND","Không tìm thấy Binding."));
         if(binding.getRevision()!=body.revision())throw error(409,"BINDING_REVISION_CONFLICT","Binding đã thay đổi.");
@@ -52,7 +56,31 @@ public class WorkflowLibraryService {
         }
         workflows.activate(id,hid,w.workflowId());
         binding.setHouseId(hid);binding.setVersionId(v.getVersionId());binding.setWorkflowId(w.workflowId());binding.setParameters(document(body.parameters()));binding.setEnabled(body.enabled());binding.setMemberExecutionEnabled(body.memberExecutionEnabled());
-        bindings.saveAndFlush(binding);audit.record(id,bid==null?"WORKFLOW_BINDING_CREATED":"WORKFLOW_BINDING_UPDATED","HOUSE",hid,null);return binding;
+        bindings.saveAndFlush(binding);
+        binding.setWorkflowName(w.name());binding.setWorkflowType(w.workflowType());binding.setVersionNo(v.getVersionNo());
+        audit.record(id,bid==null?"WORKFLOW_BINDING_CREATED":"WORKFLOW_BINDING_UPDATED","HOUSE",hid,null);return binding;
+    }
+    private Page<HouseWorkflowBinding> enrichBindings(Page<HouseWorkflowBinding> pageResult){
+        if(pageResult.isEmpty()) return pageResult;
+        var wfIds=pageResult.getContent().stream().map(HouseWorkflowBinding::getWorkflowId).filter(Objects::nonNull).distinct().toList();
+        var wfMap=new HashMap<Long,Workflow>();
+        workflowRepo.findAllById(wfIds).forEach(w->wfMap.put(w.getWorkflowId(),w));
+        var verIds=pageResult.getContent().stream().map(HouseWorkflowBinding::getVersionId).filter(Objects::nonNull).distinct().toList();
+        var verMap=new HashMap<Long,LibraryVersion>();
+        versions.findAllById(verIds).forEach(v->verMap.put(v.getVersionId(),v));
+        pageResult.getContent().forEach(b->{
+            var wf=wfMap.get(b.getWorkflowId());
+            if(wf!=null){
+                b.setWorkflowName(wf.getWorkflowName());
+                b.setWorkflowType(wf.getWorkflowType());
+                b.setVersionNo(wf.getVersionNo());
+            }
+            var ver=verMap.get(b.getVersionId());
+            if(ver!=null){
+                b.setVersionNo(ver.getVersionNo());
+            }
+        });
+        return pageResult;
     }
     public void disable(Long id,Long hid,Long bid){access.lock(hid);access.owner(id,hid);var b=bindings.findByHouseIdAndBindingId(hid,bid).orElseThrow(()->error(404,"BINDING_NOT_FOUND","Không tìm thấy Binding."));b.setEnabled(false);bindings.save(b);audit.record(id,"WORKFLOW_BINDING_DISABLED","HOUSE",hid,null);}
     public HouseWorkflowBinding executable(Long id,Long hid,Long bid){

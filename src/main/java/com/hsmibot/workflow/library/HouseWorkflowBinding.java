@@ -14,6 +14,12 @@ public class HouseWorkflowBinding {
     @Column(nullable=false) private Long versionId;
     @io.swagger.v3.oas.annotations.media.Schema(description="Workflow House được tạo và validate từ Version",accessMode=io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
     @Column(nullable=false) private Long workflowId;
+    @io.swagger.v3.oas.annotations.media.Schema(description="Tên Workflow gắn với Binding",accessMode=io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    @Transient private String workflowName;
+    @io.swagger.v3.oas.annotations.media.Schema(description="Loại Workflow gắn với Binding",accessMode=io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    @Transient private String workflowType;
+    @io.swagger.v3.oas.annotations.media.Schema(description="Số phiên bản thư viện đã gắn",accessMode=io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    @Transient private Integer versionNo;
     @io.swagger.v3.oas.annotations.media.Schema(description="Tham số đã được kiểm tra theo Version",accessMode=io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
     @JdbcTypeCode(SqlTypes.JSON) @Column(nullable=false,columnDefinition="jsonb") private Map<String,Object> parameters;
     @io.swagger.v3.oas.annotations.media.Schema(description="Cho phép tạo Mission mới",accessMode=io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)

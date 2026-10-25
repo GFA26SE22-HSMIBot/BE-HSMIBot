@@ -7,6 +7,12 @@ import java.time.LocalDateTime;
 
 public final class MissionDtos {
     private MissionDtos() {}
+    @Schema(description="Thông tin tóm tắt Robot thuộc House")
+    public record RobotSummaryView(Long robotId, Long houseId, String robotName, String serialNumber,
+                                   String model, String status, BigDecimal batteryLevel,
+                                   Long currentMapId, Long currentZoneId, LocalDateTime lastSeenAt) {}
+    @Schema(description="Envelope danh sách Robot của House")
+    public record RobotListResponse(java.util.List<RobotSummaryView> data) {}
     @Schema(description="Tạo Mission; Binding tạo snapshot và reservation thực thi. Thiếu adapter trả 503; Mission legacy không Binding không được Executor chạy")
     public record Create(@NotNull @Schema(description="Robot thuộc House trên đường dẫn", example="7", requiredMode=Schema.RequiredMode.REQUIRED) Long robotId,
                          @NotBlank @Size(max=255) @Schema(description="Tên Mission, tối đa 255 ký tự", example="Tuần tra tầng một", requiredMode=Schema.RequiredMode.REQUIRED) String name,

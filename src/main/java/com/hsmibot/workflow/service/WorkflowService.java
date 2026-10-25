@@ -38,9 +38,19 @@ public class WorkflowService {
    w.setCreatedAt(now);write(w,body);return view(workflows.saveAndFlush(w),true);
  }
  @Transactional(readOnly=true) public PageView<WorkflowView> list(Long accountId,Long houseId,WorkflowStatus status,int page,int size){
+   return list(accountId,houseId,status,null,null,page,size);
+ }
+ @Transactional(readOnly=true) public PageView<WorkflowView> list(Long accountId,Long houseId,WorkflowStatus status,String workflowType,String search,int page,int size){
    var member=access.member(accountId,houseId);var pageable=HouseAccess.page(page,size);
    if(member.getRole()!=MemberRole.OWNER){ if(status!=null&&status!=WorkflowStatus.ACTIVE) throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");status=WorkflowStatus.ACTIVE; }
-   Page<Workflow> result=member.getRole()==MemberRole.MEMBER?workflows.memberVisible(houseId,pageable):status==null?workflows.findByHouseHouseId(houseId,pageable):workflows.findByHouseHouseIdAndStatus(houseId,status,pageable);
+   String typeFilter=(workflowType==null||workflowType.isBlank())?null:workflowType.trim();
+   String qFilter=(search==null||search.isBlank())?null:search.trim();
+   Page<Workflow> result;
+   if(typeFilter==null&&qFilter==null){
+     result=member.getRole()==MemberRole.MEMBER?workflows.memberVisible(houseId,pageable):status==null?workflows.findByHouseHouseId(houseId,pageable):workflows.findByHouseHouseIdAndStatus(houseId,status,pageable);
+   }else{
+     result=member.getRole()==MemberRole.MEMBER?workflows.searchMemberVisible(houseId,typeFilter,qFilter,pageable):workflows.searchByHouse(houseId,status,typeFilter,qFilter,pageable);
+   }
    var items=result.getContent().stream().map(w->view(w,false)).toList();return new PageView<>(items,page,size,result.getTotalElements(),result.getTotalPages());
  }
  @Transactional(readOnly=true) public WorkflowView get(Long accountId,Long houseId,Long workflowId){
@@ -142,7 +152,7 @@ public class WorkflowService {
  @SuppressWarnings("unchecked") private void remapNode(Object v,Map<Long,Long> ids){if(v instanceof Map<?,?> m){var x=(Map<String,Object>)m;if(x.get("stepId") instanceof Number n&&ids.containsKey(n.longValue()))x.put("stepId",ids.get(n.longValue()));for(var child:x.values())remapNode(child,ids);}else if(v instanceof List<?> l)for(var child:l)remapNode(child,ids);}
  private void compactTasks(Long wid){var list=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(wid);for(int i=0;i<list.size();i++)list.get(i).setSequenceNo(100000+i);tasks.saveAllAndFlush(list);for(int i=0;i<list.size();i++)list.get(i).setSequenceNo(i+1);tasks.saveAllAndFlush(list);}
  private void compactSteps(Long tid){var list=steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(tid);for(int i=0;i<list.size();i++)list.get(i).setSequenceNo(100000+i);steps.saveAllAndFlush(list);for(int i=0;i<list.size();i++)list.get(i).setSequenceNo(i+1);steps.saveAllAndFlush(list);}
- private <T> void reorder(List<Long> ids,List<T> values,java.util.function.Function<T,Long> id,java.util.function.BiConsumer<T,Integer> set,java.util.function.Consumer<List<T>> flush){if(ids.size()!=values.size()||new HashSet<>(ids).size()!=ids.size()||!new HashSet<>(values.stream().map(id).toList()).equals(new HashSet<>(ids)))throw error(400,"WORKFLOW_STEP_ORDER_INVALID","Danh sách thứ tự phải chứa đúng toàn bộ ID một lần.");var byId=new HashMap<Long,T>();values.forEach(v->byId.put(id.apply(v),v));for(int i=0;i<values.size();i++)set.accept(values.get(i),100000+i);flush.accept(values);var ordered=new ArrayList<T>();for(int i=0;i<ids.size();i++){var v=byId.get(ids.get(i));set.accept(v,i+1);ordered.add(v);}flush.accept(ordered);}
+ private <T> void reorder(List<Long> ids,List<T> values,java.util.function.Function<T,Long> id,java.util.function.BiConsumer<T,Integer> set,java.util.function.Consumer<List<T>> flush){if(ids.size()!=values.size()||new HashSet<>(ids).size()!=ids.size()||!new HashSet<>(values.stream().map(id).toList()).equals(new Set[]{new HashSet<>(ids)}[0]))throw error(400,"WORKFLOW_STEP_ORDER_INVALID","Danh sách thứ tự phải chứa đúng toàn bộ ID một lần.");var byId=new HashMap<Long,T>();values.forEach(v->byId.put(id.apply(v),v));for(int i=0;i<values.size();i++)set.accept(values.get(i),100000+i);flush.accept(values);var ordered=new ArrayList<T>();for(int i=0;i<ids.size();i++){var v=byId.get(ids.get(i));set.accept(v,i+1);ordered.add(v);}flush.accept(ordered);}
  private Workflow editable(Long hid,Long wid){var w=workflows.lock(hid,wid).orElseThrow(()->notFound());if(w.getStatus()!=WorkflowStatus.DRAFT)throw error(409,"WORKFLOW_NOT_EDITABLE","Chỉ workflow DRAFT được chỉnh sửa.");return w;}
  private Workflow find(Long h,Long w){return workflows.findByHouseHouseIdAndWorkflowId(h,w).orElseThrow(()->notFound());}
  private WorkflowTask task(Long w,Long t){return tasks.findByWorkflowWorkflowIdAndWorkflowTaskId(w,t).orElseThrow(()->error(404,"WORKFLOW_TASK_NOT_FOUND","Không tìm thấy Task trong Workflow."));}

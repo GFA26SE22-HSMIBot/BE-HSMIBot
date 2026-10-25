@@ -100,7 +100,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/admin/**", "/api/auth/reauthenticate", "/api/workflow-library", "/api/workflow-library/**").authenticated()
                 .requestMatchers("/api/houses", "/api/houses/**").authenticated()
                 .requestMatchers("/api/maps/**").authenticated()
-                .requestMatchers("/api/missions/**").authenticated()
+                .requestMatchers("/api/missions/**", "/api/workflows/**", "/api/workflow-runs/**", "/api/robots/**").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/step-types", "/api/step-types/**").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/workflow-capabilities").authenticated()
                 .anyRequest().denyAll())
