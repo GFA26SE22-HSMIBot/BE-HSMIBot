@@ -599,3 +599,21 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
 - Live chưa chạy; cần Backend password, stage observer mới kèm c7_evidence.py trên Pi chạy Mock 4caef9c,
   Robot credential/venv, clock sync và coordinated authorization. Giữ CA/truststore/config private ngoài Git.
   MQTT v1, toàn bộ production source/migration và legacy WSS/G4 không đổi.
+
+## C8-BE-HANDOFF-PREP — 2026-10-26
+
+- Bổ sung harness test-only C8 dùng lại C7Fixtures và production WorkflowRunService/MQTT outbox/inbox;
+  ID do Backend tạo, run scope mới, chỉ CONDITION/WAIT duration_seconds là integer 1.
+  Guard giới hạn đúng một command/prepare/publication, giữ duplicate inbox và commit trước RESULT_ACK;
+  readiness/result timeout, cancellation, private consumed marker/scope và helper advisory lock cùng C7.
+- `python3 -B scripts/c8.py offline` chỉ chạy test in-process/H2, Maven offline và không import .env.
+  Không chạy PostgreSQL/migration, live Backend/broker/Gateway/ROS, SSH hoặc phần cứng; không sửa C7 evidence.
+- C8-LIVE vẫn NO_GO: source Robot chuẩn ở Pi commit d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3,
+  không phải ../HSMIBot. Chưa có export native readiness/ownership/handoff/result/cleanup contract trên Mac.
+  Không đoán schema/CLI hoặc dùng Mock evidence thay ROS. `check/run/cancel/fenced` C8 đều fail-closed.
+- Cần export source không nhạy cảm và hoàn tất binding/launcher/recovery trước live; danh sách file,
+  gates/evidence/thứ tự shutdown ở docs/c8-backend-handoff.md. Checkout có V39; fact staging chỉ xác nhận
+  V38 nên phải đối soát read-only sau khi được phép, không tự migrate/repair dữ liệu C7.
+- Kiểm chứng cuối: 55 Java + 30 Python pass, 0 failure/error/skip; gồm 21 Java và 3 Python C8 mới.
+  Hai regression socket fixture/listener trong selection ban đầu bị sandbox chặn và đã loại khỏi
+  target C8 offline; không tính là live test thành công. `git diff --check` pass.
