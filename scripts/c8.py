@@ -5,27 +5,28 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, agent_requirements, verify_all
+from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, DEFAULT_LAUNCHER, agent_requirements, verify_launcher
 
 ROOT = Path(__file__).resolve().parents[1]
-ROBOT_COMMIT = "3785029b1d63d8b1bbbddebf7e98803b89bdae22"
+ROBOT_COMMIT = "2cb10262faff7060747d91398a734ca988cba530"
 JAVA_TESTS = ",".join((
-    "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C8ObservationCoordinatorTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
+    "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C8ObservationCoordinatorTest", "C8BoundedLauncherTest", "C8PayloadExportsTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
     "C7OrchestrationTest", "MqttContractTest", "MqttIntegrationContractTest", "MigrationDiscoveryTest"))
 
 
-def offline(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION):
-    verify_all(source,supplement,observation)
+def offline(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION,launcher=DEFAULT_LAUNCHER):
+    verify_launcher(source,supplement,observation,launcher)
     # Allowlist excludes ambient staging DB, MQTT, Spring, Maven option and credential overrides.
     env = {k: v for k, v in os.environ.items()
            if k in ("PATH", "HOME", "JAVA_HOME", "LANG", "LC_ALL", "TMPDIR")}
     env['C8_ROBOT_SOURCE'] = str(Path(source).resolve())
     env['C8_AGENT_SUPPLEMENT'] = str(Path(supplement).resolve())
     env['C8_OBSERVATION_SOURCE'] = str(Path(observation).resolve())
+    env['C8_LAUNCHER_SOURCE'] = str(Path(launcher).resolve())
     subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-v"],
                    cwd=ROOT, env=env, check=True)
     subprocess.run([sys.executable,"-B","scripts/c8_upstream.py","--robot-source",str(Path(source).resolve()),
-                    "--agent-supplement",str(Path(supplement).resolve()),"--observation-source",str(Path(observation).resolve())],cwd=ROOT,env=env,check=True)
+                    "--agent-supplement",str(Path(supplement).resolve()),"--observation-source",str(Path(observation).resolve()),"--launcher-source",str(Path(launcher).resolve())],cwd=ROOT,env=env,check=True)
     subprocess.run(["mvn", "-o", "-q", "-Dspring.config.import=", "-Duser.timezone=UTC",
                     "-Dc8.robot-source=" + str(Path(source).resolve()), "-Dtest=" + JAVA_TESTS, "test"], cwd=ROOT, env=env, check=True)
     print("PASS: offline C8/C7/MQTT checks; no live readiness certification")
@@ -37,17 +38,18 @@ def main(argv=None):
     parser.add_argument("--robot-source", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("--agent-supplement",type=Path,default=DEFAULT_SUPPLEMENT)
     parser.add_argument("--observation-source",type=Path,default=DEFAULT_OBSERVATION)
+    parser.add_argument("--launcher-source",type=Path,default=DEFAULT_LAUNCHER)
     args = parser.parse_args(argv)
     if args.mode == "offline":
-        offline(args.robot_source,args.agent_supplement,args.observation_source)
+        offline(args.robot_source,args.agent_supplement,args.observation_source,args.launcher_source)
         return 0
     if args.mode == "export-list":
-        verify_all(args.robot_source,args.agent_supplement,args.observation_source)
+        verify_launcher(args.robot_source,args.agent_supplement,args.observation_source,args.launcher_source)
         print('\n'.join(agent_requirements(args.robot_source)['missing']))
         return 0
     if args.mode == "check":
-        proof = verify_all(args.robot_source,args.agent_supplement,args.observation_source)
-        print("SOURCE_CONTRACT_VERIFIED_OFFLINE files=" + str(proof['filesVerified']) + " effectiveFiles="+str(proof['effectiveFiles'])+" agentModules="+str(len(proof['agentImportGraph']))+" observationCommit=" + proof['observationCommit'])
+        proof = verify_launcher(args.robot_source,args.agent_supplement,args.observation_source,args.launcher_source)
+        print("SOURCE_CONTRACT_VERIFIED_OFFLINE files=" + str(proof['filesVerified']) + " effectiveFiles="+str(proof['effectiveFiles'])+" agentModules="+str(len(proof['agentImportGraph']))+" launcherCommit=" + proof['launcherCommit'])
     # No config, flag, environment variable or synthetic readiness can bypass this interlock.
     print("NO_GO: runtime operations blocked; owned live observation/recovery evidence unverified; "
           "see docs/c8-backend-handoff.md (Robot baseline " + ROBOT_COMMIT + ").", file=sys.stderr)

@@ -719,3 +719,28 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
   runtime health/identity/TLS/ACL/DB/clock/DDS và actual acceptance evidence chưa kiểm chứng.
 - Venv/build files đã dọn, giữ test/dependency summaries ngoài Git. Production/migrations/C7 evidence,
   Robot exports và staging config giữ nguyên. Không SSH/start service/MQTT/staging write/hardware.
+
+
+## C8 Bounded Launcher Alignment — 2026-10-26
+
+- Backend baseline 8ea0347815b0dce11b2c83818b76842e4b257af7; Robot launcher source
+  2cb10262faff7060747d91398a734ca988cba530 reviewed read-only. Four-file individual SHA256 lock,
+  no archive supplied; newest overlay wins (50 supplied entries / 43 effective files).
+- Test-scope C8BoundedLauncher requires C8_OWNED_READY + actual ready.json and matching native helper,
+  IDs/process/instance/epoch/readiness/freshness. Conservative local 60-second deadline includes startup;
+  no cross-host monotonic subtraction. Preserves two 10-second startup windows and stricter expiry.
+- One request-stop STOP newline delegates all normal Robot cleanup to the retained launcher; bounded
+  post-stop wait/inspection, primary + cleanup failures retained, no second native cleanup owner.
+- C8PayloadExports observes actual production COMMAND/inbound STEP_RESULT/post-commit RESULT_ACK,
+  raw immutable private bodies. Inbox callback wire capture covers Paho raw-this proxy bypass;
+  no synthetic result/ACK or blind resend. Explicit collector-host path mapping avoids Mac/Pi path assumptions.
+- Selected offline: 108 Java + 50 Backend Python + 11 Agent + 107 Gateway pass, 0 failure/error/skip.
+  Gateway includes all 13 Paho transport and 14 launcher/collector tests. Exact approved dependency pins
+  and pip check verified in disposable /private/tmp venv, removed afterward; no global/project/Pi install.
+- Full Gateway still incomplete: six Linux/owner-path, five deployment tests, missing test_journal.py;
+  strict Gateway gate exits 2. Three Agent historical/normal tests remain outside WAIT closure.
+- C8-LIVE NO_GO. Default Channel/CLI remain blocked; an authorized owned runtime binding, current
+  live preflight/readiness and actual post-run evidence are still required. No SSH/services/live MQTT,
+  staging DB/migration, hardware, private runtime state, production MQTT or C7 evidence changes.
+- Current source mapping, commands, pre-run vs post-run gates and recovery: docs/c8-backend-handoff.md,
+  docs/c8-preflight.md; exact counts/exclusions: docs/c8-upstream-verification.json.

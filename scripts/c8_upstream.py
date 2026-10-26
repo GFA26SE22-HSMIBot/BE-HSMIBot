@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, LOCK, SUPPLEMENT_LOCK, OBSERVATION_LOCK, verify_all
+from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, DEFAULT_LAUNCHER, LOCK, SUPPLEMENT_LOCK, OBSERVATION_LOCK, LAUNCHER_LOCK, verify_launcher
 import json
 
 DEPENDENCIES={'jsonschema':'4.19.2','PyYAML':'6.0.2','paho-mqtt':'2.1.0'}
@@ -23,7 +23,7 @@ GATEWAY_EXCLUSIONS={
     'test_c8_observation.ObservationTests.test_owner_change_missing_pidfd_poll_error_and_timeout_never_prove_exit': 'Linux pidfd APIs absent on Mac',
     'test_c8_observation.ObservationTests.test_gateway_snapshot_lifecycle_and_cleanup_preserve_original_failure': 'actual /proc process metadata unavailable on Mac and blocked by offline guard',
 }
-GATEWAY_MODULES=('test_protocol','test_engine','test_config_and_ros','test_transport','test_c8','test_c8_observation')
+GATEWAY_MODULES=('test_protocol','test_engine','test_config_and_ros','test_transport','test_c8','test_c8_observation','test_c8_run')
 
 
 def dependency_status():
@@ -81,15 +81,15 @@ def forbid_runtime(event,args):
             raise RuntimeError('C8_UPSTREAM_PRIVATE_OR_DEVICE_IO_FORBIDDEN')
 
 
-def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION,require_gateway=False):
-    verify_all(source,supplement,observation)
+def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION,require_gateway=False,launcher=DEFAULT_LAUNCHER):
+    verify_launcher(source,supplement,observation,launcher)
     sys.dont_write_bytecode=True
     dependencies=dependency_status();gateway_result=None
-    # Latest reviewed observation files overwrite old copies in this temporary tree only.
-    # .git, credentials or runtime state. Fixture __file__/ROOT then resolve naturally.
+    # Newest reviewed layer wins in this temporary tree; no .git/credentials/runtime state.
+    # Fixture __file__/ROOT resolve naturally without modifying the source exports.
     with tempfile.TemporaryDirectory(prefix='c8-reviewed-upstream-',dir='/private/tmp') as directory:
         staged=Path(directory)
-        for root,lock in ((Path(source),LOCK),(Path(supplement),SUPPLEMENT_LOCK),(Path(observation),OBSERVATION_LOCK)):
+        for root,lock in ((Path(source),LOCK),(Path(supplement),SUPPLEMENT_LOCK),(Path(observation),OBSERVATION_LOCK),(Path(launcher),LAUNCHER_LOCK)):
             for name in json.loads(lock.read_text())['files']:
                 target=staged/name;target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copyfile(root/name,target)
@@ -133,10 +133,11 @@ if __name__=='__main__':
     parser.add_argument('--robot-source',type=Path,default=DEFAULT_SOURCE)
     parser.add_argument('--agent-supplement',type=Path,default=DEFAULT_SUPPLEMENT)
     parser.add_argument('--observation-source',type=Path,default=DEFAULT_OBSERVATION)
+    parser.add_argument('--launcher-source',type=Path,default=DEFAULT_LAUNCHER)
     parser.add_argument('--require-gateway',action='store_true',help='Exit 2 if full Gateway verification remains blocked')
     args=parser.parse_args()
     sys.addaudithook(forbid_runtime)
-    try:raise SystemExit(run(args.robot_source,args.agent_supplement,args.observation_source,args.require_gateway))
+    try:raise SystemExit(run(args.robot_source,args.agent_supplement,args.observation_source,args.require_gateway,args.launcher_source))
     except Exception:
         print('NO_GO: reviewed upstream verification failed.',file=sys.stderr)
         raise SystemExit(1)

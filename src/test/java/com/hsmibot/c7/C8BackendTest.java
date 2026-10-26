@@ -28,8 +28,12 @@ class C8BackendTest {
     @Autowired WorkflowRunRepository runs;
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean com.hsmibot.workflow.service.WorkflowRunService runService;
     C8Session session;C8Backend backend;C8Backend.Guard guard;JsonNode h;
-    @BeforeEach void setup() {
-        session=new C8Session(Clock.systemUTC());guard=new C8Backend.Guard(session);backend=new C8Backend(app,guard);
+    @org.junit.jupiter.api.io.TempDir java.nio.file.Path exportRoot;
+    C8PayloadExports exports;
+    @BeforeEach void setup() throws Exception {
+        var state=java.nio.file.Files.createDirectory(exportRoot.resolve("hsmibot-c8-exports"),java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+        exports=new C8PayloadExports(C8Attempt.reserve(state));
+        session=new C8Session(Clock.systemUTC());guard=new C8Backend.Guard(session,exports);backend=new C8Backend(app,guard);
         settings.setEnabled(true);
     }
     @AfterEach void cleanup(){try{session.close(backend::cancelAndFence);}finally{settings.setEnabled(false);}}
@@ -59,9 +63,9 @@ class C8BackendTest {
             assertThat(recorded).containsExactly(f);prepared.assertQueued();
         }finally{prepared.cancelAndFence();}
     }
-    @Test void fourMessagesUseProductionOutboxInboxWithDurabilityBeforeAckAndIdempotentDuplicates() {
-        queued();var observed=new C8ObservationCoordinatorTest.Simulated(h,Instant.now());
-        var robotSide=observed.side();robotSide.requireVerifiedContract();
+    @Test void fourMessagesUseProductionOutboxInboxWithDurabilityBeforeAckAndIdempotentDuplicates() throws Exception {
+        queued();var observed=new C8BoundedLauncherTest.Simulated(h,Instant.now(),exports,exportRoot.resolve("robot-run"));
+        var robotSide=observed.side();robotSide.requireVerifiedContract();robotSide.begin(h);
         var permit=robotSide.poll(h);session.start(permit,backend::start);var published=new ArrayList<JsonNode>();
         MqttWire recording=new MqttWire(){
             public boolean ready(){return true;}
@@ -81,14 +85,19 @@ class C8BackendTest {
         inbox.accept(PREFIX+"command-acks",JSON.writeValueAsBytes(received),false,1,wire);
         inbox.accept(PREFIX+"command-acks",JSON.writeValueAsBytes(received),false,1,wire);
         var result=message("STEP_RESULT","SUCCEEDED");result.putObject("output").put("duration_seconds",1);result.putNull("error");
-        inbox.accept(PREFIX+"step-results",JSON.writeValueAsBytes(result),false,1,wire);
-        inbox.accept(PREFIX+"step-results",JSON.writeValueAsBytes(result),false,1,wire);
+        // Paho's real callback passes its unproxied `this`, not the Spring MqttWire proxy.
+        inbox.accept(PREFIX+"step-results",JSON.writeValueAsBytes(result),false,1,recording);
+        inbox.accept(PREFIX+"step-results",JSON.writeValueAsBytes(result),false,1,recording);
         assertThat(published).hasSize(3);assertThat(published.get(1).path("status").asText()).isEqualTo("ACCEPTED");assertThat(published.get(2)).isEqualTo(published.get(1));
         outbox.drain();assertThat(published).hasSize(3);assertThat(backend.committed()).isTrue();guard.healthy();
         assertThat(commands.findById(h.path("commandId").asLong()).orElseThrow().getAttempts()).isEqualTo(1);
         // Native observation is simulated; numeric tuple and result are from the real production fixture/inbox.
-        assertThat(robotSide.resultAckPersisted(h)).isTrue();robotSide.stopAndFence();
-        assertThat(observed.count("acked")).isEqualTo(1);assertThat(observed.count("stop")).isEqualTo(1);
+        backend.verifyTerminal();assertThat(exports.complete()).isTrue();
+        assertThat(JSON.readTree(java.nio.file.Files.readString(exports.command())).toString()).isEqualTo(C8NativeRobotSide.sorted(published.getFirst()).toString());
+        assertThat(JSON.readTree(java.nio.file.Files.readString(exports.result())).toString()).isEqualTo(C8NativeRobotSide.sorted(result).toString());
+        assertThat(JSON.readTree(java.nio.file.Files.readString(exports.ack())).toString()).isEqualTo(C8NativeRobotSide.sorted(published.get(1)).toString());
+        robotSide.acceptAfterStop(h);assertThat(robotSide.resultAckPersisted(h)).isTrue();robotSide.stopAndFence();
+        assertThat(observed.stopWrites).isEqualTo(1);assertThat(observed.collectArgs).contains("--backend-command","--backend-result","--backend-ack");
     }
     @Test void mismatchedIdsCannotReachProductionInbox() {
         started();session.prepare(h.path("commandId").asLong(),true);service.prepare(h.path("commandId").asLong(),true);session.publication(h.path("command").toString());
@@ -97,6 +106,16 @@ class C8BackendTest {
         var wrong=message("STEP_RESULT","SUCCEEDED").put("stepRunId",Long.MAX_VALUE);wrong.putObject("output").put("duration_seconds",1);wrong.putNull("error");
         assertThatThrownBy(()->inbox.accept(PREFIX+"step-results",JSON.writeValueAsBytes(wrong),false,1,noPublish)).hasMessage("C8_INBOUND_SCOPE");
         assertThat(backend.committed()).isFalse();assertThatThrownBy(guard::healthy).hasMessage("C8_BACKEND_GUARD_FAILED");
+    }
+    @Test void ambiguousProductionWireSubmissionNeverExportsSuccessOrRepeatsDispatch() {
+        started();var calls=new java.util.concurrent.atomic.AtomicInteger();
+        MqttWire uncertain=new MqttWire(){public boolean ready(){return true;}public void publish(String t,String p,long e){calls.incrementAndGet();throw new IllegalStateException("AMBIGUOUS_PUBLICATION");}};
+        var wire=(MqttWire)guard.postProcessAfterInitialization(uncertain,"uncertain");
+        var gated=(MqttCommandService)guard.postProcessAfterInitialization(service,"service");
+        var outbox=new MqttOutbox(gated,wire,settings);outbox.drain();outbox.drain();
+        assertThat(calls).hasValue(1);assertThat(commands.findById(h.path("commandId").asLong()).orElseThrow().getAttempts()).isEqualTo(1);
+        assertThat(exports.complete()).isFalse();assertThat(java.nio.file.Files.exists(exports.command())).isFalse();
+        assertThatThrownBy(guard::healthy).hasMessage("C8_BACKEND_GUARD_FAILED");
     }
     @Test void cancellationFencesPartiallyDispatchedRunAndGuardCannotBlindlyRetry() {
         started();long id=h.path("commandId").asLong();

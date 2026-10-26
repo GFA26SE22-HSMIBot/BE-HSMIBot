@@ -1,5 +1,5 @@
 {
-  "backendBaseline": "1218e08478869f16724f13cb1a5d57ff260d0272",
+  "backendBaseline": "8ea0347815b0dce11b2c83818b76842e4b257af7",
   "robotObservationCommit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
   "robotBaseCommit": "d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3",
   "python": "3.14.6",
@@ -21,13 +21,13 @@
   "pipCheck": "PASS",
   "results": {
     "backendJava": {
-      "passed": 92,
+      "passed": 108,
       "failures": 0,
       "errors": 0,
       "skipped": 0
     },
     "backendPython": {
-      "passed": 47,
+      "passed": 50,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -39,7 +39,7 @@
       "skipped": 0
     },
     "upstreamGatewaySelected": {
-      "passed": 93,
+      "passed": 107,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -51,7 +51,8 @@
     "test_config_and_ros": 14,
     "test_transport": 13,
     "test_c8": 15,
-    "test_c8_observation": 10
+    "test_c8_observation": 10,
+    "test_c8_run": 14
   },
   "schemaReference": "Backend docs/mqtt-v1.schema.json staged as upstream docs/contracts/mqtt-v1/mqtt-v1.schema.json; bytes verified equal pinned Robot packaged schema",
   "gatewayNotSelected": {
@@ -81,5 +82,15 @@
   },
   "strictGatewayExit": 2,
   "liveStatus": "NO_GO",
-  "temporaryEnvironment": "removed after verification; logs retained outside Git"
+  "temporaryEnvironment": "removed after verification; logs retained outside Git",
+  "robotLauncherCommit": "2cb10262faff7060747d91398a734ca988cba530",
+  "launcherSourceProvenance": "Four operator-supplied files individually hashed; no launcher archive supplied",
+  "sourceFilesVerified": 50,
+  "effectiveSourceFiles": 43,
+  "offlineLogs": [
+    "/private/tmp/c8-bounded-regression.log",
+    "/private/tmp/c8-bounded-gateway-strict.log",
+    "/private/tmp/c8-bounded-install.log",
+    "/private/tmp/c8-bounded-pip-check.log"
+  ]
 }

@@ -48,6 +48,7 @@ final class C8Backend implements C8Session.Backend {
             return scope();
         });
         C8Session.validateCommand(h);assertQueued();
+        if(guard.exports!=null)guard.exports.bind(h);
         guard.command=command;return h; // committed IDs only; scheduler sees no scope before commit
     }
     JsonNode scope() {
@@ -86,6 +87,14 @@ final class C8Backend implements C8Session.Backend {
             return true;
         }));
     }
+    public void verifyTerminal() {
+        // Same authorized canonical query as GET /api/workflow-runs/{runId}, independent of Robot evidence.
+        var view=app.getBean(WorkflowRunService.class).get(fixture.owner(),run);
+        require(view.runId()==run&&"SUCCEEDED".equals(view.status())&&view.tasks().size()==1
+                &&"SUCCEEDED".equals(view.tasks().getFirst().status())&&view.tasks().getFirst().steps().size()==1
+                &&view.tasks().getFirst().steps().getFirst().stepRunId()==step
+                &&"SUCCEEDED".equals(view.tasks().getFirst().steps().getFirst().status()),"C8_CANONICAL_TERMINAL_GET_FAILED");
+    }
     public void cancelAndFence() {
         if(fixture==null)return;
         // Resolve by unique workflow fixture even if create/start returned an ambiguous response.
@@ -108,8 +117,11 @@ final class C8Backend implements C8Session.Backend {
     static final class Guard implements BeanPostProcessor {
         final C8Session session;
         final AtomicReference<String> failure=new AtomicReference<>();
+        final C8PayloadExports exports;
+        final ThreadLocal<JsonNode> receiving=new ThreadLocal<>();
         volatile long command;
-        Guard(C8Session session){this.session=session;}
+        Guard(C8Session session){this(session,null);}
+        Guard(C8Session session,C8PayloadExports exports){this.session=session;this.exports=exports;}
         void healthy(){require(failure.get()==null,"C8_BACKEND_GUARD_FAILED");}
         @Override public Object postProcessAfterInitialization(Object bean,String name) {
             if(bean instanceof com.hsmibot.workflow.service.WorkflowEventPublisher)return C7Backend.preserveHistoricalEvents(bean);
@@ -126,8 +138,30 @@ final class C8Backend implements C8Session.Backend {
                         if((PREFIX+"commands").equals(a[0]))session.publication((String)a[1]);
                         else require((PREFIX+"result-acks").equals(a[0]),"C8_WRONG_PUBLICATION_TOPIC");
                     }
-                    if(bean instanceof MqttInbound&&method.equals("accept"))session.inbound(JSON.readTree((byte[])a[1]));
-                    return call.proceed();
+                    if(bean instanceof MqttInbound&&method.equals("accept")) {
+                        var value=JSON.readTree((byte[])a[1]);session.inbound(value);
+                        if(exports!=null&&"STEP_RESULT".equals(value.path("type").asText())) {
+                            require(receiving.get()==null,"C8_EXPORT_NESTED_INBOUND");
+                            receiving.set(exports.inbound((byte[])a[1]));
+                            // Paho passes its raw `this` wire, bypassing Spring's publish proxy.
+                            // Observe that exact callback wire; never create a second MQTT client.
+                            var actual=(MqttWire)a[4];var received=receiving.get();
+                            a[4]=new MqttWire(){
+                                public boolean ready(){return actual.ready();}
+                                public void publish(String topic,String payload,long expiry) {
+                                    require((PREFIX+"result-acks").equals(topic),"C8_WRONG_PUBLICATION_TOPIC");
+                                    actual.publish(topic,payload,expiry);
+                                    exports.acknowledged(received,payload);
+                                }
+                            };
+                            try{return call.proceed();}finally{receiving.remove();}
+                        }
+                    }
+                    Object result=call.proceed();
+                    if(exports!=null&&bean instanceof MqttWire&&method.equals("publish")) {
+                        if((PREFIX+"commands").equals(a[0]))exports.commandPublished((String)a[1]);
+                    }
+                    return result;
                 } catch(Throwable e){failure.compareAndSet(null,"FAILED");throw e;}
             });return proxy.getProxy();
         }

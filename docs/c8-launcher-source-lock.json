@@ -1,0 +1,14 @@
+{
+  "robotRepository": "GFA26SE22-HSMIBot",
+  "branch": "feat/mqtt-robot-integration",
+  "commit": "2cb10262faff7060747d91398a734ca988cba530",
+  "baseObservationCommit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
+  "archiveSha256": null,
+  "provenance": "Operator-supplied four-file source export; no archive supplied. Individual reviewed file hashes pinned locally.",
+  "files": {
+    "ops/mqtt/C8-WAIT-GATEWAY.md": "5aa341aa6d55e8804a26af3cd8756de2ed8a8b45ac8a4f5b389406bf46f41ab4",
+    "ops/mqtt/c8_agent_owner.py": "2ea7aa612460218d767b01b557081d8cc32b7dd1f78768c7cb6964fe1d2a8590",
+    "ops/mqtt/c8_run.py": "7daa2e5b84e4ae802567024afb79e1355b1b1c64044a8f177656069eb5b96e68",
+    "ros2_ws/src/robot_mqtt_gateway/test/test_c8_run.py": "5ff073e109d88698b7ba7075bb0f240cc1df381f685384363930a3357bceeb9a"
+  }
+}

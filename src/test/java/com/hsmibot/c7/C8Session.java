@@ -13,9 +13,14 @@ final class C8Session {
     record Permit(JsonNode handoff, Instant observedAt, Instant validUntil, String owner) {}
     interface RobotSide {
         void requireVerifiedContract();
+        default void begin(JsonNode handoff) {}
+        default long observationDeadlineNanos(){return Long.MAX_VALUE;}
+        default void observationActive() {}
         Permit poll(JsonNode committedHandoff);
         void healthy(Permit permit);
         boolean resultAckPersisted(JsonNode handoff);
+        default boolean exchangeReady(JsonNode handoff){return resultAckPersisted(handoff);}
+        default void acceptAfterStop(JsonNode handoff) {}
         void stopAndFence();
     }
     interface Backend {
@@ -24,6 +29,7 @@ final class C8Session {
         void start();
         void healthy();
         boolean committed();
+        default void verifyTerminal() {}
         void cancelAndFence();
     }
     enum Phase { NEW, QUEUED, STARTING, RUNNING, SUCCEEDED, CLOSING, CLOSED }
@@ -31,6 +37,7 @@ final class C8Session {
     private JsonNode handoff;
     private Permit permit;
     private boolean prepared, published, consumed, dispatchClosed;
+    private Runnable observationFence=()->{};
     private final Clock clock;
     C8Session(Clock clock) { this.clock=clock; }
     synchronized void queued(JsonNode value) {
@@ -69,6 +76,7 @@ final class C8Session {
                 &&Instant.parse(handoff.path("expiresAt").asText()).isAfter(now.plusSeconds(10)),"C8_READINESS_EXPIRY");
     }
     synchronized void active() {
+        observationFence.run();
         require(phase==Phase.STARTING||phase==Phase.RUNNING,"C8_NOT_RUNNING");
         Instant now=clock.instant();
         require(now.isBefore(permit.validUntil().minusSeconds(2))
@@ -105,26 +113,30 @@ final class C8Session {
         Throwable primary=null;
         try {
             scoped=true;queued(backend.createQueued());
-            long deadline=nanos.getAsLong()+Duration.ofSeconds(30).toNanos();
+            robot.begin(handoff.deepCopy());observationFence=robot::observationActive;
+            long deadline=Math.min(nanos.getAsLong()+Duration.ofSeconds(30).toNanos(),robot.observationDeadlineNanos());
             Permit ready=null;
             while(ready==null) {
                 backend.healthy();require(nanos.getAsLong()<deadline,"C8_READINESS_TIMEOUT");
                 ready=robot.poll(handoff.deepCopy());if(ready==null)pause.run();
             }
             backend.assertQueued();robot.healthy(ready);start(ready,backend::start);
-            deadline=nanos.getAsLong()+Duration.ofSeconds(20).toNanos();
+            deadline=Math.min(nanos.getAsLong()+Duration.ofSeconds(20).toNanos(),robot.observationDeadlineNanos());
             while(true) {
                 active();backend.healthy();robot.healthy(ready);
                 require(nanos.getAsLong()<deadline,"C8_RESULT_TIMEOUT");
                 if(backend.committed()) {
                     // Stop command publication before post-stop Robot inspection. Never reopen/retry.
                     synchronized(this){dispatchClosed=true;}
-                    if(robot.resultAckPersisted(handoff.deepCopy())) {
+                    if(robot.exchangeReady(handoff.deepCopy())) {
                         active();require(nanos.getAsLong()<deadline,"C8_RESULT_TIMEOUT");break;
                     }
                 }
                 pause.run();
             }
+            // The launcher bounds cleanup separately, after the observation window. No more dispatch.
+            backend.verifyTerminal();active();require(nanos.getAsLong()<deadline,"C8_RESULT_TIMEOUT");
+            robot.acceptAfterStop(handoff.deepCopy());
             synchronized(this){phase=Phase.SUCCEEDED;}
         } catch(RuntimeException|Error e) {
             primary=e;throw e;

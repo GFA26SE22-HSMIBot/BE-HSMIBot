@@ -13,9 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = Path(os.environ.get('C8_ROBOT_SOURCE', ROOT.parent / 'C8-robot-source-handoff' / 'source'))
 DEFAULT_SUPPLEMENT = Path(os.environ.get('C8_AGENT_SUPPLEMENT', ROOT.parent / 'C8-robot-source-handoff' / 'agent-supplement-source'))
 DEFAULT_OBSERVATION = Path(os.environ.get('C8_OBSERVATION_SOURCE', ROOT.parent / 'C8-robot-source-handoff' / 'observation-source'))
+DEFAULT_LAUNCHER = Path(os.environ.get('C8_LAUNCHER_SOURCE', ROOT.parent / 'C8-robot-source-handoff' / 'launcher-source'))
 LOCK = ROOT / 'docs/c8-robot-source-lock.json'
 SUPPLEMENT_LOCK = ROOT / 'docs/c8-agent-supplement-lock.json'
 OBSERVATION_LOCK = ROOT / 'docs/c8-observation-source-lock.json'
+LAUNCHER_LOCK = ROOT / 'docs/c8-launcher-source-lock.json'
 AGENT = 'ros2_ws/src/robot_agent/robot_agent/'
 
 
@@ -71,6 +73,9 @@ def _verify_export(source,lock_path,archive_name):
                     for target in node.targets:
                         sensitive = isinstance(target, ast.Name) and re.search(r'(?i)(password|secret|token|private_key)$', target.id)
                         require(not sensitive or not node.value.value, 'C8_SOURCE_SENSITIVE_LITERAL_REVIEW')
+    if archive_name is None:
+        require(lock['archiveSha256'] is None,'C8_SOURCE_ARCHIVE_PROVENANCE')
+        return lock,files
     archive = source.parent / archive_name
     require(archive.is_file() and not archive.is_symlink(), 'C8_SOURCE_ARCHIVE_REQUIRED')
     require(hashlib.sha256(archive.read_bytes()).hexdigest() == lock['archiveSha256'], 'C8_ARCHIVE_HASH_MISMATCH')
@@ -154,3 +159,13 @@ def verify_all(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=D
     return dict(proof,observationCommit=lock['commit'],observationArchiveSha256=lock['archiveSha256'],
                 filesVerified=proof['filesVerified']+len(files),effectiveFiles=len(base|set(files)),
                 supersededFiles=superseded)
+
+
+def verify_launcher(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION,launcher=DEFAULT_LAUNCHER):
+    proof=verify_all(source,supplement,observation)
+    lock,files=_verify_export(launcher,LAUNCHER_LOCK,None)
+    require(lock['baseObservationCommit']==proof['observationCommit'],'C8_LAUNCHER_BASE_MISMATCH')
+    require(set(files)=={'ops/mqtt/c8_run.py','ops/mqtt/c8_agent_owner.py','ops/mqtt/C8-WAIT-GATEWAY.md',
+                        'ros2_ws/src/robot_mqtt_gateway/test/test_c8_run.py'},'C8_LAUNCHER_INVENTORY')
+    return dict(proof,launcherCommit=lock['commit'],filesVerified=proof['filesVerified']+4,
+                effectiveFiles=proof['effectiveFiles']+2,live_ready=False)
