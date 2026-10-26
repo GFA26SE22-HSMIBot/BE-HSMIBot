@@ -31,12 +31,15 @@ class C8InterlockTest(unittest.TestCase):
                                     "MAVEN_OPTS": "forbidden", "JAVA_TOOL_OPTIONS": "forbidden"}):
             with patch.object(c8.subprocess, "run") as launch:
                 c8.offline()
-                self.assertEqual(launch.call_count, 2)
+                self.assertEqual(launch.call_count, 3)
                 for call in launch.call_args_list:
                     self.assertTrue(call.kwargs["check"])
                     for key in ("DB_URL", "MQTT_ENABLED", "MAVEN_OPTS", "JAVA_TOOL_OPTIONS"):
                         self.assertNotIn(key, call.kwargs["env"])
-                maven = launch.call_args_list[1].args[0]
+                upstream = launch.call_args_list[1].args[0]
+                self.assertIn('scripts/c8_upstream.py',upstream)
+                self.assertIn('--agent-supplement',upstream)
+                maven = launch.call_args_list[2].args[0]
                 self.assertIn("-o", maven)
                 self.assertIn("-Dspring.config.import=", maven)
                 self.assertFalse(any("Postgres" in arg or "Tls" in arg for arg in maven))

@@ -659,3 +659,22 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
   migration không thay đổi; không SSH/runtime/credentials/private config/journal hoặc staging writes.
 - Kiểm chứng cuối: 80 Java + 38 Python pass, 0 failure/error/skip; `git diff --check` pass,
   27 file export vẫn khớp archive. CLI live vẫn bị chặn; chưa nhập/chạy Agent pipeline thực.
+
+## C8 Agent Source Verification — 2026-10-26
+
+- Supplement 11 file khớp archive SHA256 8fcb234177520c6c7aa01b9c743363c8a92a0b52751dca5e7125450509aff5de;
+  review nội dung/path/type/hash và xác minh đủ 9 module runtime + 2 file test. Cả 38 file của hai export
+  giữ nguyên ngoài Git Backend; lock chỉ chứa provenance/path/hash. Không đọc secrets/config/journal runtime.
+- Đã đóng import graph 10 module WAIT-only (gồm entrypoint và package init); external chỉ stdlib,
+  rclpy/std_msgs, không adapter/hardware. Không còn thiếu source runtime Agent. Pipeline thực giữ private
+  ROS IDs; Gateway journal ánh xạ numeric tuple. WAIT chỉ int 1, actual ConditionStep/StepResult;
+  duplicate Agent là in-memory FAILED, cancellation WAIT không được hỗ trợ và không chứng minh exit.
+- Runner mới chạy 11 upstream Agent test không sửa source, dùng fake ROS/manual executor/sleep đã export
+  trong temp tree ngoài Git, chặn network/process/device/private-state I/O. Ba test normal/historical không
+  được chọn vì thiếu source ngoài WAIT closure. Gateway suite chưa chạy: thiếu jsonschema/PyYAML/Paho;
+  không cài dependency hoặc thay protocol validator. rclpy/std_msgs local cũng không có.
+- Kiểm chứng selected: 80 Java + 42 Python Backend + 11 Python upstream Agent pass, 0 failure/error/skip
+  trong selection. Production MQTT/migration/C7 code/evidence giữ nguyên; không SSH/start runtime/DB writes.
+- C8-LIVE vẫn NO_GO: chưa có authorized owned collector/launcher, durable ACKED observation, actual Agent
+  exit và same-container Gateway stopped proof. Runbook nêu path observation hiện có và đề xuất Robot helper
+  tối thiểu có điều kiện nếu chỉ dùng stdout/status; không sửa Agent execution/MQTT để tạo evidence giả.

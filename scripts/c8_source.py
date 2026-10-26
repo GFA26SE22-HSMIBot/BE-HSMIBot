@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 import re
 import shlex
+import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = Path(os.environ.get('C8_ROBOT_SOURCE', ROOT.parent / 'C8-robot-source-handoff' / 'source'))
+DEFAULT_SUPPLEMENT = Path(os.environ.get('C8_AGENT_SUPPLEMENT', ROOT.parent / 'C8-robot-source-handoff' / 'agent-supplement-source'))
 LOCK = ROOT / 'docs/c8-robot-source-lock.json'
+SUPPLEMENT_LOCK = ROOT / 'docs/c8-agent-supplement-lock.json'
 AGENT = 'ros2_ws/src/robot_agent/robot_agent/'
 
 
@@ -40,12 +43,12 @@ def agent_requirements(source=DEFAULT_SOURCE):
     return dict(missing=missing, directImports=imports, declaredStagingClosure=staged)
 
 
-def verify(source=DEFAULT_SOURCE):
+def _verify_export(source,lock_path,archive_name):
     source = Path(source)
     require(not source.is_symlink() and source.is_dir(), 'C8_SOURCE_DIRECTORY_REQUIRED')
     source = source.resolve()
     require(not source.is_relative_to(ROOT), 'C8_SOURCE_MUST_REMAIN_EXTERNAL')
-    lock = json.loads(LOCK.read_text())
+    lock = json.loads(lock_path.read_text())
     entries = list(source.rglob('*'))
     require(not any(p.is_symlink() for p in entries), 'C8_SOURCE_SYMLINK')
     files = {str(p.relative_to(source)): p for p in entries if p.is_file()}
@@ -66,7 +69,7 @@ def verify(source=DEFAULT_SOURCE):
                     for target in node.targets:
                         sensitive = isinstance(target, ast.Name) and re.search(r'(?i)(password|secret|token|private_key)$', target.id)
                         require(not sensitive or not node.value.value, 'C8_SOURCE_SENSITIVE_LITERAL_REVIEW')
-    archive = source.parent / 'hsmibot-c8-source-d4bb6548.tar.gz'
+    archive = source.parent / archive_name
     require(archive.is_file() and not archive.is_symlink(), 'C8_SOURCE_ARCHIVE_REQUIRED')
     require(hashlib.sha256(archive.read_bytes()).hexdigest() == lock['archiveSha256'], 'C8_ARCHIVE_HASH_MISMATCH')
     archived = set()
@@ -79,8 +82,59 @@ def verify(source=DEFAULT_SOURCE):
             archived.add(entry.name)
             require(hashlib.sha256(bundle.extractfile(entry).read()).hexdigest() == lock['files'][entry.name], 'C8_ARCHIVE_SOURCE_MISMATCH')
     require(archived == set(files), 'C8_ARCHIVE_INVENTORY_MISMATCH')
+    return lock,files
+
+
+def verify(source=DEFAULT_SOURCE):
+    source = Path(source)
+    lock,files = _verify_export(source,LOCK,'hsmibot-c8-source-d4bb6548.tar.gz')
     schema = 'ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/schema/mqtt-v1.schema.json'
     require(files[schema].read_bytes() == (ROOT / 'docs/mqtt-v1.schema.json').read_bytes(), 'C8_MQTT_SCHEMA_MISMATCH')
     missing = agent_requirements(source)['missing']
     return dict(commit=lock['commit'], archiveSha256=lock['archiveSha256'], filesVerified=len(files),
                 missingAgentClosure=missing, live_ready=False)
+
+
+def verify_pair(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT):
+    original=verify(source)
+    lock,extra=_verify_export(supplement,SUPPLEMENT_LOCK,'hsmibot-c8-agent-supplement-d4bb6548.tar.gz')
+    require(lock['commit']==original['commit'],'C8_SOURCE_COMMIT_MISMATCH')
+    expected=set((ROOT/'docs/c8-agent-source-export.txt').read_text().splitlines())|{
+        'ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py','ros2_ws/src/robot_mqtt_gateway/test/helpers.py'}
+    require(set(extra)==expected,'C8_AGENT_SUPPLEMENT_INVENTORY')
+    files={name:Path(source)/name for name in json.loads(LOCK.read_text())['files']}
+    require(not set(extra)&set(files),'C8_SOURCE_OVERLAP')
+    files.update(extra)
+    modules={}
+    prefix='ros2_ws/src/robot_agent/'
+    for name,path in files.items():
+        if name.startswith(AGENT) and name.endswith('.py'):
+            module=name[len(prefix):-3].replace('/','.')
+            if module.endswith('.__init__'):module=module[:-9]
+            modules[module]=path
+    pending=['robot_agent.wait_only_test_node'];visited=set();edges={};externals=set()
+    while pending:
+        module=pending.pop()
+        if module in visited:continue
+        require(module in modules,'C8_AGENT_IMPORT_MISSING')
+        visited.add(module);tree=ast.parse(modules[module].read_text());imports=set()
+        for n in ast.walk(tree):
+            if isinstance(n,ast.ImportFrom):
+                require(n.level==0 and n.module is not None,'C8_AGENT_RELATIVE_IMPORT_REVIEW')
+                imports.add(n.module)
+            elif isinstance(n,ast.Import):imports.update(a.name for a in n.names)
+            elif isinstance(n,ast.Call):
+                require(not (isinstance(n.func,ast.Name) and n.func.id in ('exec','eval','__import__')),'C8_AGENT_DYNAMIC_IMPORT_REVIEW')
+        internal=sorted(name for name in imports if name=='robot_agent' or name.startswith('robot_agent.'))
+        for name in imports:
+            if name not in internal:
+                root=name.split('.')[0];externals.add(root)
+                require(root in sys.stdlib_module_names or root in ('rclpy','std_msgs'),'C8_AGENT_EXTERNAL_IMPORT_REVIEW')
+        edges[module]=internal
+        pending.extend(internal)
+        parts=module.split('.')
+        pending.extend('.'.join(parts[:i]) for i in range(1,len(parts)))
+    require(visited==set(modules),'C8_AGENT_UNREVIEWED_STAGING_MODULE')
+    return dict(commit=original['commit'],filesVerified=original['filesVerified']+len(extra),
+                archiveSha256=original['archiveSha256'],supplementArchiveSha256=lock['archiveSha256'],
+                missingAgentClosure=[],agentImportGraph=edges,agentExternalImports=sorted(externals),live_ready=False)

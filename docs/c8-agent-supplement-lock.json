@@ -1,0 +1,19 @@
+{
+  "robotRepository": "GFA26SE22-HSMIBot",
+  "branch": "feat/mqtt-robot-integration",
+  "commit": "d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3",
+  "archiveSha256": "8fcb234177520c6c7aa01b9c743363c8a92a0b52751dca5e7125450509aff5de",
+  "files": {
+    "ros2_ws/src/robot_agent/robot_agent/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "ros2_ws/src/robot_agent/robot_agent/dispatcher.py": "99ab5a3930db43487f4c07612ce9a2a2f7dfa24a1bcec2221e9ff4286183e463",
+    "ros2_ws/src/robot_agent/robot_agent/isolated_wait.py": "454aa8349929ef5fbb98497715d41c402b5d0a5ec6d40de3d79775acaa776ab4",
+    "ros2_ws/src/robot_agent/robot_agent/models.py": "631f8aef056d1d98e682c0afb390a8109cb1f1c62076d2cd8875eb28fbf73bc2",
+    "ros2_ws/src/robot_agent/robot_agent/registry.py": "d472dfba9b511b4c82fe5ac7029115d183e7d7dc9fb1ffbe67d5d86db28520bc",
+    "ros2_ws/src/robot_agent/robot_agent/request_pipeline.py": "ed081d8ad8dce10156138ade18a80c05be63881d4229973821ebc8f63be7027f",
+    "ros2_ws/src/robot_agent/robot_agent/steps/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "ros2_ws/src/robot_agent/robot_agent/steps/base.py": "86d1da294c87bddfd1e5497b58b768f6087ee803f802a068963830c12863d400",
+    "ros2_ws/src/robot_agent/robot_agent/steps/condition.py": "ee3835ff6761594aad9c550eb590600f4ccd3dff136da92af624aba3cecac0ee",
+    "ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py": "12ba28eaddb0f9c86dd323c3e4d6e887671f0a1d229b1bcc0472b4b80f7adccc",
+    "ros2_ws/src/robot_mqtt_gateway/test/helpers.py": "fc144f8158b4295870b19d7895bfc4329a5b28cf772fa4ea993bdbf1bce2cffb"
+  }
+}
