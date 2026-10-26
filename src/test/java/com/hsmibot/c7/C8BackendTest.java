@@ -60,7 +60,10 @@ class C8BackendTest {
         }finally{prepared.cancelAndFence();}
     }
     @Test void fourMessagesUseProductionOutboxInboxWithDurabilityBeforeAckAndIdempotentDuplicates() {
-        started();var published=new ArrayList<JsonNode>();
+        queued();var observed=new C8NativeRobotSideTest.Observed(h);
+        observed.now=observed.at=observed.gateway=observed.agent=Instant.now();
+        var robotSide=new C8NativeRobotSide(observed,observed.clock());robotSide.requireVerifiedContract();
+        var permit=robotSide.poll(h);session.start(permit,backend::start);var published=new ArrayList<JsonNode>();
         MqttWire recording=new MqttWire(){
             public boolean ready(){return true;}
             public void publish(String topic,String payload,long expiry){
@@ -84,6 +87,8 @@ class C8BackendTest {
         assertThat(published).hasSize(3);assertThat(published.get(1).path("status").asText()).isEqualTo("ACCEPTED");assertThat(published.get(2)).isEqualTo(published.get(1));
         outbox.drain();assertThat(published).hasSize(3);assertThat(backend.committed()).isTrue();guard.healthy();
         assertThat(commands.findById(h.path("commandId").asLong()).orElseThrow().getAttempts()).isEqualTo(1);
+        observed.result("RESULT");assertThat(robotSide.resultAckPersisted(h)).isFalse();
+        observed.row.put("state","ACKED");assertThat(robotSide.resultAckPersisted(h)).isTrue();robotSide.healthy(permit);
     }
     @Test void mismatchedIdsCannotReachProductionInbox() {
         started();session.prepare(h.path("commandId").asLong(),true);service.prepare(h.path("commandId").asLong(),true);session.publication(h.path("command").toString());

@@ -635,9 +635,10 @@ C4.1 preserves admin V34 and moves the conflicting seed unchanged to V39. See th
 [nonprivileged Raspberry Pi broker templates](deploy/mqtt/README.md).
 Legacy WSS/G4 is a separate database lineage; raw empty-DB setup still requires the documented V18 preparation.
 
-C8 real Gateway/ROS handoff preparation and its current **NO_GO** interlock are documented in
-[the C8 Backend runbook](docs/c8-backend-handoff.md). Its test command is strictly offline;
-native Robot contracts and an executable live launch/recovery sequence remain required.
+C8's source-pinned Gateway/ROS contract binding and **NO_GO** interlock are documented in
+[the C8 Backend runbook](docs/c8-backend-handoff.md). Offline tests verify the external Robot export,
+native readiness/result correlation and production Backend persistence. The missing Agent import
+closure and owned live collection/launch/recovery wiring remain required before live execution.
 
 C7 Mac preparation and the phased Spring Boot/PostgreSQL/MQTT test are documented in
 [the C7 runbook](docs/c7-mqtt-e2e.md). The harness exports committed QUEUED IDs, waits for actual

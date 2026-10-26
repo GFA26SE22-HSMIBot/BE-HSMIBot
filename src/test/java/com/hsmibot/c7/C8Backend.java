@@ -134,6 +134,6 @@ final class C8Backend implements C8Session.Backend {
     }
     public static void main(String[] args) {
         // There is deliberately no reflection/config switch to a fake verifier or C7 Mock adapter.
-        System.err.println("NO_GO C8_NATIVE_GATEWAY_ROS_CONTRACT_UNAVAILABLE");System.exit(2);
+        System.err.println("NO_GO C8_NATIVE_LIVE_COLLECTOR_UNAVAILABLE");System.exit(2);
     }
 }

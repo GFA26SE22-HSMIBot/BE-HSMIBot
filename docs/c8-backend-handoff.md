@@ -1,222 +1,233 @@
-# C8 Backend handoff preparation — 2026-10-26
+# C8 Backend ↔ verified Robot source handoff — 2026-10-26
 
-**NO_GO.** This change prepares and tests Backend orchestration offline. It does not authorize or
-implement an executable live launcher. Native Gateway/ROS contracts are not available on this Mac.
-`scripts/c8.py check`, `run`, `cancel` and `fenced` deliberately exit **2**, before any connection,
-process launch, configuration access or database write. Configuration and environment flags cannot
-override this interlock. Do not replace it with a Boolean “ready” file or a C7 evidence adapter.
+**Offline contract integration implemented; C8-LIVE remains NO_GO.** No live launcher or observation
+collector is enabled. `scripts/c8.py run`, `cancel` and `fenced` refuse execution before starting any
+process or reading runtime settings. `check` verifies the source export, then exits 2 because it
+cannot certify live readiness. No configuration, environment flag or Mock evidence bypasses this.
 
-Backend baseline: `20fd9ead7b638a1ad536823196f1c257ca9fb0bd`, branch
-`feat/mqtt-robot-integration`. The authoritative Robot baseline supplied by the operator is
-`d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3` at
-`/home/hsmibot/GFA26SE22-HSMIBot` on Pi host `hsmibot.tailefcec3.ts.net`, user `hsmibot`.
-That commit and its source have **not** been independently inspected by this change.
-The sibling `../HSMIBot` checkout is not authoritative for C8.
+## Provenance and source-content review
 
-## Implemented preparation
+Backend baseline: `10a14c5039fc262be7357c166ad9556faa6d2023`, branch
+`feat/mqtt-robot-integration`. Authoritative Robot repository: `GFA26SE22-HSMIBot`, same branch,
+operator-supplied commit `d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3`.
+Reviewed export: `/Users/thanhnh/MyComputer/CapstoneFa26/C8-robot-source-handoff/source`.
+Archive SHA256 independently verified:
+`591ebc58091d869612cface04e110b983b1543f24a8d76f4a176f7abe88e4834`.
+All 27 regular files match their archive bytes; the ten directory entries are ordinary directories.
+No symlinks, devices, unsafe archive paths, unexpected file types or oversized files were found.
+Static review found no private-key blocks, JWT literals, credential-bearing URLs or nonempty
+sensitive-named string assignments. Runtime-reading/startup code was inspected, never executed.
 
-All Java additions are test-scope and remain outside the production JAR. They share package `c7`
-to reuse its package-private fixture/helpers without altering existing C7 source or behavior.
+The association with the Git commit is supplied provenance; the archive contains no Git object database.
+[The source lock](c8-robot-source-lock.json) records file hashes, not source, credentials or runtime data.
+`c8_source.py` checks inventory, source/archive hashes, sensitive-content patterns and exact Backend/Robot
+MQTT schema bytes without importing the export. The source tree remains outside Backend Git and unchanged.
+No credentials, private config, certificates or journals were opened. `../HSMIBot` is not authoritative.
 
-| File | Responsibility |
-| --- | --- |
-| `C8Session.java` | One-use lifecycle; exact WAIT validation; bounded readiness/result windows; ID/lease checks; one prepare/publication; independent cleanup branches |
-| `C8Backend.java` | Existing `C7Fixtures`, `WorkflowRunService`, `MqttCommandService`, `MqttOutbox` and `MqttInbound`; scoped guard; persisted terminal checks; cancellation; shared PostgreSQL ownership lock helper |
-| `C8Attempt.java` | Fresh external private directory; exclusive consumed marker; scope before run creation; committed handoff; retained cleanup status |
-| `scripts/c8.py` | Network-offline test command and unconditional live interlock |
+## Verified interface mapping
 
-`RobotSide` and `Permit` are **internal Java test seams**, not a Gateway wire contract or readiness
-file schema. Offline fakes cannot be selected by CLI, environment, reflection or private JSON config.
-There is no native readiness parser, evidence converter, Pi process controller or live Spring launcher.
-Those parts remain blocked pending the source export below. Do not call this production-ready.
+References below are relative to the exported Robot source root. `G/` abbreviates
+`ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/`; `A/` abbreviates
+`ros2_ws/src/robot_agent/robot_agent/`. References identify the actual functions and line locations
+in the pinned export, not inferred interfaces.
 
-The Backend port creates a fresh verified fictitious owner, House, Robot and DRAFT one-second WAIT
-definition using the existing C7 fixture implementation, then creates the run through the existing
-transactional production service. It does not activate a fake definition, insert run/step/command IDs,
-publish from a CLI, synthesize a result or alter the protocol. A failed create rolls back its new
-fixture and run together. It rejects an ambient transaction so returned handoff IDs are committed.
+| Interface | Verified source | Backend binding / rule |
+| --- | --- | --- |
+| Startup/selection | `G/__main__.py:80` | `--config` plus exactly one of `--check-config`, `--run-wait-only-staging`, `--run-c8-wait-only`; C8 requires non-null IDs before authority/runtime opens |
+| Configuration | `G/config.py:32`, `ops/mqtt/gateway.c8.json.example` | Exact Config fields; disabled example; integral positive signed-64-bit `[commandId,workflowRunId,stepRunId]`; `gatewayConfig()` projects committed IDs and retains `enabled:false` |
+| Authority | `G/config.py:84` | `enabled:true` and independently reviewed exact authority record; UTC `valid_until` >now and <=24h; no blanket auto-attestation |
+| Gateway readiness report | `G/__main__.py:55` | Every 5 seconds: exactly `mqtt_connected`, `ros_wait_graph_ready`, `mqtt_epoch`, `expected_command_ids`, `diagnostics`, `full_ready:false`, `minimal_ready:false` |
+| MQTT readiness meaning | `G/mqtt_transport.py:56`, `:78`, `:86` | Report's `mqtt_connected` actually reflects `transport.ready`: successful CONNACK plus two QoS-1 SUBACK grants; epoch changes on connect/disconnect; no C7 `SUBSCRIPTIONS_READY` event |
+| ROS graph | `G/ros_bridge.py:15` | Exactly `/robot_agent_wait_only_test` and `/robot_mqtt_gateway`, one Agent request subscriber/result publisher and one Gateway request publisher; no `/cmd_vel` endpoints |
+| Gateway ownership | `G/journal.py:16`, `ops/mqtt/compose.c8.yaml` | Persistent dedicated directory, same-directory flock, fixed container `hsmibot-c8-mqtt-gateway`; not a distributed lease |
+| Agent ownership | `A/wait_only_test_node.py:40`, `ops/mqtt/c8_agent_owner.py:14` | Lock before ROS init; mode/uid checks; `/proc` PID/start-time/cmdline correlation; status prints `OWNED_WAIT_AGENT_RUNNING; READINESS_UNVERIFIED` |
+| Agent launch | `ops/mqtt/c8-agent.sh:6`, `A/wait_only_test_node.py:79` | Explicit approval env, domain 78, CycloneDDS and fixed staged XML/source paths; sources only Humble setup; selects isolated entrypoint |
+| Agent stop | `ops/mqtt/c8_agent_owner.py:31` | `down` revalidates owner, sends SIGTERM by pidfd; `status` exit 2 / `NO_VERIFIED_WAIT_AGENT_OWNER` after stop; never broad kill/pkill |
+| Staging topology | `ops/mqtt/compose.c8.yaml`, `ops/mqtt/entrypoint.sh`, `ops/mqtt/cyclonedds.c8.xml` | Host network, loopback-only domain 78, uid 10001, read-only root/no devices/capabilities/Docker socket, restart disabled, persistent journal; entrypoint only Humble setup + Gateway module |
+| Command admission | `G/engine.py:57`, `G/protocol.py:74` | QoS 1, retain false, authority and current epoch; exact MQTT schema; fresh new unexpired command and exact expected tuple before journal/ACK/ROS |
+| ROS ID mapping | `G/journal.py:98` | `workflow_id=mqtt-v1:<sha256(namespace)[:16]>:<workflowRunId>`; `step_id=mqtt-v1:<commandId>:<random uuid hex>`; numeric stepRunId exists only in journal mapping |
+| ROS request/result | `G/engine.py:139`, `:172` | Request: `workflow_id,step_id,type,action,params`; result: `workflow_id,step_id,status,output,error`; SUCCEEDED output exactly `{action:WAIT,duration_seconds:1,reason:DELAY}`, error null, >=1 monotonic second since dispatch |
+| Native result log | `G/__main__.py:43` | `ROS_WAIT_RESULT_ACCEPTED` contains only event/workflow_id/step_id/status/output; it omits error, timestamp and numeric run/step tuple |
+| Durable ACK | `G/engine.py:69`, `G/journal.py:149` | RESULT_ACK validates journal ownership and marks ACKED before inbound MQTT PUBACK; no native stdout ACK event exists |
+| Uncertainty/recovery | `G/engine.py:16`, `:108`, `:150`, `:215` | Ambiguous receipt/intent is never rerun; failure before deadline, otherwise REVIEW; identical result backoff 0.5–5s, bounded to deadline+86400s, then UNCONFIRMED |
+| Metadata preflight | `ops/mqtt/c8_preflight.py:48` | `--status` always returns 2 / live_ready=false; metadata can reject startup, cannot authorize it |
 
-Isolation uses a **new workflow fixture/run scope in the canonical C41 database**, not reset sequences
-or a copied database. This preserves the numeric identity namespace used by robot deduplication.
-The production outbox normally scans pending rows across runs; the C8 guard instead exposes only the
-new command, and blocks other inbound IDs before the production inbox. Cancellation uses only the
-unique fixture's workflow. Previous C7 rows and evidence are never reset, updated or reclassified.
-The offline tests use a separate disposable H2 database, not C41.
+Authority's exact keys are `broker_host`, `broker_port`, `topic_prefix`, `robot_id`, `robot_username`,
+`backend_username`, `single_backend_acl_verified`, `retained_messages_disabled`,
+`canonical_database_preserved`, `dds_wait_only_isolation_verified`, `valid_until`.
+The review file is external/private; it was not read and is never auto-generated as approved.
 
-The normal production MQTT retry policy is unchanged. The C8 guard allows at most one production
-prepare transaction and one command publication during this attempt. A null/failed/ambiguous prepare,
-lost start response or failed publication cannot cause a blind second attempt. Duplicate inbound
-receipts/results remain the production inbox's responsibility; an identical result can reproduce
-RESULT_ACK without executing again. The one-shot policy is intentionally conservative for C8.
+All four wire messages retain schemaVersion 1, robotId hsmibot and the same three integer IDs:
+COMMAND CONDITION/WAIT input duration_seconds=1; COMMAND_ACK RECEIVED; STEP_RESULT SUCCEEDED output
+`{"duration_seconds":1}`, error null; RESULT_ACK ACCEPTED. Failure is STEP_RESULT FAILED/output null/
+nonblank error <=256 code points. Broker is TLS/MQTT5 at `hsmibot.tailefcec3.ts.net:8883`;
+Robot Config uses prefix `hsmibot/v1`, whereas Backend settings use the full robot topic root.
+The source schema and `docs/mqtt-v1.schema.json` are byte-identical.
 
-## Missing non-sensitive Robot contracts
+## Discrepancies resolved from the earlier preparation
 
-Supply a read-only source export outside Backend Git, pinned to the Robot commit above. Do not export
-`/etc/hsmibot-c8`, actual `gateway.json`, credentials, certificates/private keys, journals or evidence.
-Required source inventory:
+- The native report has no timestamp, Backend session ID, connection time, lease expiry or owner token.
+  C7 Mock readiness and observer formats cannot be reused. Backend collection timestamps are internal
+  observations only; putting `at`/`sessionId` into native JSON would invent a contract.
+- The native report period is 5 seconds. The binding allows <6-second age while monitoring; it waits
+  for a report younger than 2 seconds before start. It pins the MQTT epoch and fails on owner/epoch
+  loss, nonzero diagnostics, stale/future data, wrong IDs, mode or types.
+- Native ownership is local flock/PID identity plus graph checks and external exclusive credential/
+  participant custody. It is not a remotely renewable distributed lease. Status text alone is insufficient.
+- Source's acceptance windows are 60 seconds from Gateway startup and a 90-second Agent hard bound.
+  Backend's internal Permit expires at the earlier bound; it is not a native lease. The existing
+  Backend 30-second readiness/20-second result windows and 2-second safety margin remain conservative.
+- ROS IDs are private strings, not numeric stepRunIds. A result log alone cannot prove all three IDs.
+  The binding checks the actual journal mapping, command fingerprint/deadline, native result event and
+  immutable MQTT result. ACKED journal state is required; PUBACK or a printed success is insufficient.
+- The export includes the isolated Agent entrypoint but omits its import closure. Source-reported
+  historical robot test counts are not rerun/certified by this Backend change.
 
-- `ops/mqtt/C8-WAIT-GATEWAY.md`
-- `ops/mqtt/gateway.c8.json.example`, `compose.c8.yaml`
-- `ops/mqtt/c8-agent.sh`, `c8_agent_owner.py`, `c8_preflight.py`, `cyclonedds.c8.xml`
-- `ros2_ws/src/robot_agent/robot_agent/wait_only_test_node.py`
-- Python Gateway implementation under `ros2_ws/src/robot_mqtt_gateway/`, its referenced launch/entry
-  points, and referenced ROS `.msg` definitions. Start with source only; include another helper only
-  if these files import it for readiness, validation, journal or result handling.
+## Minimum Backend implementation and limits
 
-The export must resolve these questions before any live implementation is enabled:
+`C8NativeRobotSide` now implements the existing `C8Session.RobotSide` against these source-backed
+fields. It rejects unknown fields/duplicate JSON/trailing JSON, checks tuple order and 64-bit integer
+identity, derives the exact namespace/ROS mapping, verifies the canonical command fingerprint and
+expiry, and requires both actual ROS result evidence and ACKED immutable journal result for success.
+Its disabled config projection accepts only the reviewed Config field set and never enables dispatch.
 
-1. Native readiness event/status format and producer; proof of MQTT 5 successful CONNACK and QoS 1
-   SUBACK on exactly commands/result-acks; connection epoch, timestamps and freshness semantics.
-2. Native Gateway singleton lease/owner identity, WAIT Agent owner token or equivalent, mutual
-   exclusion with normal agents and mock clients, lease loss detection and disconnect behavior.
-3. Actual handoff/config mechanism for committed command/run/step IDs and expiry; how
-   `expected_command_ids=null` transitions to one exact command; startup, enable and disarm semantics.
-4. ROS command/result message fields and topics, exact run/step/command mapping, DDS Domain 78 loopback
-   setup, one WAIT execution, monotonic elapsed time and provenance from the real Agent callback.
-5. Gateway journal dedupe key/fingerprint, restart ambiguity policy, native evidence events and
-   durable RESULT_ACK receipt, bounded retransmission and cleanup confirmation.
-6. Exact launch, preflight, stop and reconciliation CLI arguments, compose service names and
-   ownership-safe process/container termination rules. A file name is insufficient evidence of a CLI.
+`C8Backend` continues to use C7 fixtures and production WorkflowRunService/MqttOutbox/MqttInbound;
+no transport, production endpoint, schema, migration or C7 behavior was changed. The H2 production
+outbox/inbox test now uses the native binding with **simulated collection**, Backend-generated IDs,
+commit-before-ACK assertions and duplicate delivery. The C8 guard scopes all work to the fresh run and
+allows only one prepare/publication; failure/ambiguity closes the gate and cancels through the existing
+state machine. C8Attempt retains private consumed scope/handoff/cleanup markers, and the PostgreSQL
+ownership helper uses C7's advisory lock `70820261024`.
 
-No SSH was used to retrieve this information. ARM64 build/dependency checks and disabled staging state
-are operator-reported facts, not readiness evidence for the new Backend run.
+`Observations` and `Sample` are internal collector interfaces, not external evidence schemas. There
+is no live implementation loading them from arbitrary JSON, no C7 Mock adapter and no CLI bypass.
+A future collector must establish sole process/stream ownership and fresh observations before handing
+native report/log/row data to this binding. It must not stamp old log lines with a fresh timestamp.
+Current restrictions forbid opening live journals/config or starting that collector, and no available
+native CLI exposes an application-ACK receipt on stdout. Therefore the launcher remains blocked.
 
-## Offline commands — Mac, executable now
+The exact missing Agent files, under `A/`, are: `__init__.py`, `models.py`, `registry.py`,
+`dispatcher.py`, `request_pipeline.py`, `isolated_wait.py`, `steps/__init__.py`, `steps/base.py`,
+`steps/condition.py`. These are the pure staging closure explicitly named by the Robot runbook; direct
+imports of registry/request_pipeline/isolated_wait in the entrypoint are unresolved in this export.
+Local Python also lacks jsonschema/Paho/PyYAML; no packages were downloaded or protocol validator
+substituted. Upstream Robot Engine/Agent suites were not run. No simulated result is live ROS evidence.
 
-From the Backend repository:
+## V38/V39 compatibility — source and historical evidence only
+
+The previous documentation treated “V38 verified” as a possible V39 conflict. V38 success does not
+imply V39 absence. The existing [C4.1 audit](flyway-v34-c41.md) explicitly records C41 public prepared
+through V39 with matching checksums. `MigrationDiscoveryTest` independently checks unique V1–V39,
+admin V34 checksum 2022882591, unchanged V35–V38 and byte-preserved moved V39 seed.
+V38 is MQTT queue transport; V39 seeds nine DRAFT library versions and has no MQTT runtime dependency.
+Its SHA256 is `42e31b9a75081038109efc142e0f383918e30ce97248180193788d8a7c573b26`.
+
+This resolves the source/history interpretation, not current database state: no DB was connected.
+Before an authorized live run, require the canonical C41 DB and reviewed current history/checksums.
+Admin V34 + matching MQTT V35–V39 is supported; seed-as-V34, WSS/G4 V35/V36 or unknown history is NO_GO.
+Do not repair, baseline, clone/reset sequences, reuse a different database namespace or auto-migrate.
+Use a new isolated workflow/run scope in the canonical database and preserve every C7 row/artifact.
+
+## Offline Mac commands — executable now
 
 ```sh
-python3 -B scripts/c8.py offline
+python3 -B scripts/c8.py offline --robot-source /Users/thanhnh/MyComputer/CapstoneFa26/C8-robot-source-handoff/source
+python3 -B scripts/c8.py check --robot-source /Users/thanhnh/MyComputer/CapstoneFa26/C8-robot-source-handoff/source
 git diff --check
-python3 -B scripts/c8.py check
 ```
 
-The first command runs Python coordination tests and explicitly selected Java in-process tests.
-Maven uses `-o`; environment allowlisting excludes staging DB/MQTT, Spring and JVM/Maven overrides;
-`.env` import is disabled. No `scripts/c7.py offline` invocation: that command includes real
-PostgreSQL inspection/tests and is outside this task's execution boundary.
-No TLS socket fixture or web listener test is selected. H2 contexts are mock-web test contexts.
-The final command is expected to exit **2 / NO_GO**, even when all offline tests pass.
+`offline` reviews the pinned export and runs selected in-process Python/Java/H2 regressions. Maven
+uses `-o`, environment allowlisting and disabled .env imports. No sockets, web listeners, PostgreSQL,
+Docker, SSH, ROS, Gateway or MQTT process is selected. `check` verifies all 27 files then intentionally
+returns 2 / NO_GO. `run/cancel/fenced` also return 2 without launching anything. Do not invoke
+`scripts/c7.py offline`; its PostgreSQL/live-environment checks are outside this task.
 
-Final verification on 2026-10-26: **55 Java + 30 Python tests passed; 0 failures, errors or skips**.
-This includes 21 new C8 Java tests and 3 new Python tests, plus C7/MQTT regressions. Java reports:
-`target/surefire-reports`. `git diff --check` passed. Native robot/live E2E tests were not run.
+Final selected verification: **69 Java + 35 Python passed, 0 failures/errors/skips**, including the
+native binding, production commit-before-ACK/duplicate path, cancellation/reconnect/timeout cases,
+source integrity and V1–V39 discovery/hash checks. `git diff --check` passed. All 27 exported files still
+match the pinned archive. Actual Robot Engine/Agent and live E2E suites were not executed.
 
-An initial broader regression selection contained the existing local TLS fixture and application
-restart/listener tests. Both were blocked by the sandbox's socket restrictions. They were removed
-from this C8 target; no live broker, C41 database, Pi runtime or hardware was involved. New C8 tests
-use recording wires and simulated internal permits only; these are not robot execution evidence.
+## Future Pi commands — verified syntax, NOT authorized/executed here
 
-## Future C8-LIVE commands and ordering
+Use the authoritative Pi repository, not the Mac export. These commands come from
+`ops/mqtt/C8-WAIT-GATEWAY.md`, `compose.c8.yaml`, `c8-agent.sh` and `c8_agent_owner.py`.
+First independently verify benign retained ROS PID1, dependencies, exact staged source closure/XML,
+persistent C8 journal, mounts, DNS/TLS/ACL, clocks and sole principals. The operator-reported existing
+staging config remains disabled with null IDs. Do not repeat first-time initialization or overwrite it.
+Only a separately authorized live task may bind the newly committed tuple and enable it.
+No credentials, authority flags, certificate contents or runtime settings are generated here.
 
-**There is currently no valid complete Mac/Pi live command sequence.** Inventing launch arguments or
-copying C7 Mock commands would violate the handoff requirement. The following exact Mac entry points
-exist, but intentionally refuse execution until a reviewed native binding and launcher are added:
-
-```sh
-python3 -B scripts/c8.py check
-python3 -B scripts/c8.py run
-python3 -B scripts/c8.py cancel
-python3 -B scripts/c8.py fenced
-```
-
-On Pi the only exact source-location commands established by the supplied information are:
+Metadata/check interfaces (even these were not executed during this task):
 
 ```sh
 cd /home/hsmibot/GFA26SE22-HSMIBot
-git branch --show-current
-git rev-parse HEAD
+python3 -B ops/mqtt/c8_preflight.py --status
+PYTHONPATH=ros2_ws/src/robot_mqtt_gateway python3 -B -m robot_mqtt_gateway --config "$HSMIBOT_C8_CONFIG_FILE" --check-config
+docker compose -p hsmibot-c8 -f ops/mqtt/compose.c8.yaml --profile c8-wait config --quiet
 ```
 
-Expected branch is `feat/mqtt-robot-integration`; expected commit is the full Robot SHA above.
-No runtime command for `c8_preflight.py`, `c8-agent.sh` or compose is specified here: their arguments
-and service names must come from the exported source. The remaining deliverable before GO is to
-replace this blocked section with the exact verified two-terminal commands and connect the real
-binding, not merely to set a config flag.
+After the Robot runbook's exact pure-source staging into the retained, verified benign ROS container,
+the approved Agent and Gateway launch interfaces are:
 
-Required implementation/operation order once those contracts are verified and C8-LIVE separately
-authorized:
+```sh
+docker exec -u ubuntu -e HSMIBOT_C8_LIVE_APPROVED=YES -e ROS_DOMAIN_ID=78 -e ROS_LOCALHOST_ONLY=0 -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp -e CYCLONEDDS_URI=file:///tmp/hsmibot-c8-cyclonedds.xml gfa26se22-hsmibot-ros timeout --signal=TERM --kill-after=5s 90s bash /tmp/hsmibot-c8-agent.sh
+docker compose -p hsmibot-c8 -f ops/mqtt/compose.c8.yaml --profile c8-wait up --no-deps -d robot-mqtt-gateway
+docker compose -p hsmibot-c8 -f ops/mqtt/compose.c8.yaml --profile c8-wait logs --tail 30 robot-mqtt-gateway
+docker exec -u ubuntu gfa26se22-hsmibot-ros python3 -B /tmp/hsmibot-c8-agent-owner.py status
+```
 
-1. Reserve a new private `hsmibot-c8-*` directory outside every Git checkout, mode 0700, initially
-   empty. Consume it permanently via `C8Attempt.reserve`; take the same session-level PostgreSQL
-   advisory lock as C7 (`70820261024`) using `C8Backend.claim`. Hold/check that connection throughout
-   the session. Also prove exclusive broker credentials, one active Backend, no Mock and one native
-   Gateway/Agent owner. The advisory lock alone cannot fence an uncooperative credential holder.
-2. Read-only verify C41 DB identity/history and pending work with MQTT disabled. This checkout
-   contains V39 and C7's checker requires 39 checksummed migrations, while the task only establishes
-   V38 successful. Resolve that inventory difference explicitly; never auto-migrate, repair or reset
-   C7 data as part of C8 startup. No PostgreSQL inspection was performed in this task.
-3. Install the C8 guard before enabling any production MQTT scheduler/inbound bean; suppress historical
-   `WorkflowEventPublisher.publishPending` through the existing C7 helper. Keep schedulers, recovery,
-   media/face/map cleanup disabled. Bind only localhost if an HTTP listener is later required.
-   Provision the existing C7 fixture in a disabled context if needed for MQTT's numeric robot mapping;
-   persist its unique scope before commit/any create request. The current offline port provisions
-   fixture+run together; a future two-context launcher must pass that same scope without creating
-   another fixture (`C8Backend` accepts a prepared fixture and checks its numeric mapping). It must
-   test its crash windows before enabling live execution.
-4. Create exactly one queued run, persist the Backend fixture scope before invoking create, resolve
-   ambiguous create by that scope, and export the actual committed command and IDs once. Never import
-   C7 IDs or restart a consumed directory. `C8Attempt` provides the private markers; the future launcher
-   must wire them to creation/shutdown and make scope recovery executable.
-5. Hand off those IDs/expiry through the verified native mechanism. The operator-reported current Pi
-   config (`enabled=false`, `expected_command_ids=null`) is NO_GO. Only an authorized subsequent live
-   task may change it to the exact fresh command. Verify native ownership, DDS/Agent identity,
-   readiness, subscriptions, clocks and the command allowlist; do not use Mock readiness.
-6. Recheck committed QUEUED state, zero attempts, owner health and freshness immediately before the
-   one production start. Internal Backend limits: readiness 30 seconds; start requires readiness age
-   <2 seconds, no future timestamp, >10 seconds of command/owner validity, owner validity <=120 seconds.
-   Result wait is 20 seconds; publication stops 2 seconds before owner/command expiry. Native shorter
-   bounds take precedence. Polls must be bounded/nonblocking; the launcher must enforce this on I/O.
-7. Observe the four native MQTT messages, compare the exact committed command, verify independent
-   durable Backend state before RESULT_ACK, and wait for native Gateway journal confirmation of ACK.
-   Install SIGINT/SIGTERM and process/lease monitoring that closes publication before scoped cancel,
-   including startup and partially dispatched failure windows. SIGKILL cannot run a shutdown hook:
-   recovery must remain MQTT-disabled and never reconnect/replay the old outbox.
+The Agent runs in a dedicated terminal; the Gateway starts in another. Container image build,
+container start and source staging have separate prerequisites in the Robot runbook; the commands
+above do not authorize them. A `logs --tail` snapshot is an operator diagnostic, not fresh/session-bound
+readiness. The Backend must first create/export committed IDs, then coordinate native startup, then
+start its workflow only after native readiness. There is still no executable Mac live command:
+`python3 -B scripts/c8.py run` deliberately fails until a verified owned collector/recovery path exists.
+Do not copy C7 SSH/Mock commands or publish COMMAND from a terminal to bridge this gap.
 
-## GO/NO-GO and evidence
+## Evidence, shutdown and recovery
 
-Every item below must pass; none is waived by offline test success:
+Acceptance requires the exact committed COMMAND; durable native COMMAND_ACK RECEIVED; actual Agent
+private-ID receipt/result and >=1 monotonic second; the Gateway's native ROS_WAIT_RESULT_ACCEPTED event;
+its exact command/fingerprint/deadline/private-ID/result mapping; Backend durable StepRun/TaskRun/
+WorkflowRun SUCCEEDED, one immutable receipt/result and command ACKED/attempts=1; RESULT_ACK ACCEPTED;
+and native journal ACKED. Collection must be owned/fresh and restricted to the new C8 scope.
+No native stdout field supplies ACKED, a source timestamp or numeric stepRunId in the ROS event.
+Do not synthesize these fields or read/transfer actual journals under this task's authorization.
 
-- Source export verified and native binding/launcher implemented and tested, including bounded
-  external I/O, signal cleanup, owned process checks and crash recovery. Exact Pi commands documented.
-- Separate live authorization; authoritative Robot baseline; clocks synchronized; one Backend principal,
-  one Gateway owner, one WAIT-only Agent owner, no normal Agent, Mock, navigation or hardware process.
-- C41 schema compatibility, canonical sequences and prior C7 scope/evidence preservation confirmed;
-  new private consumed scope; matching committed positive 64-bit IDs and exact integer WAIT input.
-- Broker TLS hostname/CA/ACL verified, separate robot credentials mounted privately, one session per
-  principal; no retained messages, queued old command or incompatible robot journal namespace.
-- Native Gateway ready and enabled for only that command; exact ROS subscriptions and ownership;
-  no motors, navigation, camera, sensors or other hardware-capable action path enabled.
+Close the Backend publication gate first. On failure/timeout/owner loss, cancel and fence the unique
+Backend scope independently of native cleanup; an ambiguous command is never blindly retried. Then
+stop Gateway ingress, stop only the verified Agent owner, and confirm cleanup using the actual interfaces:
 
-Retain private, timestamped raw evidence and hashes for: Backend consumed marker/scope/handoff;
-native ownership/readiness/connection epoch; COMMAND; COMMAND_ACK `RECEIVED`; real ROS WAIT receipt,
-one execution with >=1000 ms monotonic elapsed time and matching StepResult; Gateway immutable result
-publication; STEP_RESULT `SUCCEEDED`, output `{"duration_seconds":1}`, error null; Backend committed
-WorkflowRun/TaskRun/StepRun `SUCCEEDED`, one receipt/result fingerprint, command `ACKED`, attempts=1;
-RESULT_ACK `ACCEPTED`; Gateway's durable ACK observation; all cleanup confirmations.
-MQTT flags are QoS 1 / retain false and all four messages carry identical IDs/robot/schema version.
-A broker PUBACK, Backend success alone or a synthesized JSON summary cannot establish C8 success.
+```sh
+docker compose -p hsmibot-c8 -f ops/mqtt/compose.c8.yaml --profile c8-wait stop -t 15 robot-mqtt-gateway
+docker exec -u ubuntu gfa26se22-hsmibot-ros python3 -B /tmp/hsmibot-c8-agent-owner.py down
+docker exec -u ubuntu gfa26se22-hsmibot-ros python3 -B /tmp/hsmibot-c8-agent-owner.py status
+```
 
-## Shutdown and recovery
+After shutdown require `NO_VERIFIED_WAIT_AGENT_OWNER` / exit 2. Close Backend MQTT/application before
+releasing its canonical DB lock. Stop the retained ROS container only if this C8 session started it
+and no other owner adopted it; broker operations remain separately owned/authorized. Leave Gateway
+stopped/restart disabled and restore external enabled=false under live authorization. Preserve C8
+journal/WAL/tombstones and all C7 artifacts. Never use compose down, volume deletion, pkill, credential
+changes, journal deletion or auto-resume of C7 as rollback.
 
-On success: retain Backend commit/ACK and native Gateway ACK evidence, close the C8 publication gate,
-disarm/stop the owned Gateway through its verified native procedure, stop/release the owned WAIT Agent,
-close Backend MQTT/application, then release the DB ownership lock. Stop the broker last only if owned
-and authorized for this session. Keep the Gateway disabled after cleanup; preserve journals/tombstones.
+SIGKILL cannot run cleanup. Recovery must be MQTT-disabled, resolve ambiguous create/start by recorded
+unique fixture scope, cancel only its nonterminal work, verify no scoped QUEUED/DELIVERED command and
+reconcile native state. Failed cleanup remains CLEANUP_REQUIRED; BACKEND_FENCED alone does not certify
+native cleanup. Do not re-enable/retry the old command. A new attempt requires new Backend IDs, a fresh
+private directory and all gates again. Native uncertain restart becomes FAILED or REVIEW, never rerun.
 
-On timeout, stale/incorrect readiness, mismatched IDs, connection/owner loss, Backend termination,
-ambiguous start/dispatch or missing application ACK: close the gate first; attempt scoped production
-cancel+fence independently of native Gateway/Agent cleanup. Confirm Backend stopped before starting any
-MQTT-disabled recovery context. Never kill an unrelated PID/container or treat cancellation as proof
-of a physical stop. If any fence fails, retain `CLEANUP_REQUIRED`, leave live execution NO_GO and stop
-automatic work. `BACKEND_FENCED` alone does not prove native cleanup.
+## Remaining GO/NO-GO gates
 
-Recovery must load the recorded unique fixture scope (even when HTTP/service create had no response),
-query its run/command in the canonical database, cancel only nonterminal work through the existing
-state machine and verify no QUEUED/DELIVERED scoped command remains. Do not fabricate success, send a
-manual result, clear robot dedupe records, reset sequences or re-enable/retry the old command. After
-ambiguous execution compare native journals and Backend persisted state; retain unresolved evidence
-for operator review. A new attempt requires fresh IDs, a fresh directory and renewed readiness gates.
-Executable native recovery and Mac cancellation commands remain blocked pending the source contracts.
+- Obtain/review the nine missing pure Agent files and use reviewed offline dependencies to exercise
+  the actual Agent/Gateway pipeline. Current tests establish Backend and native-shape compatibility.
+- Implement and test an owned, bounded live observation/recovery collector and launcher, including
+  fresh report capture, Agent/Gateway singleton checks, ACKED journal observation, signal/crash cleanup
+  and reconnection fencing. No such native remote collector interface is present in this export.
+- Separately authorize live operations; verify current broker/ACL/TLS/DNS, principal custody, canonical
+  DB/history, clocks, loopback DDS/graph containment, benign ROS PID1 and current robot/process ownership.
+  Reported prior ARM64/dependency success is historical, not current session readiness.
+- Use only new committed Backend IDs, explicit enabled/tuple staging, dedicated persistent C8 state,
+  a single CONDITION/WAIT integer duration_seconds=1, no Mock or hardware-capable action path.
 
-No production endpoint, OpenAPI contract, MQTT protocol or database migration changes in this task.
+No runtime readiness gate has been certified by this source review or offline test run.

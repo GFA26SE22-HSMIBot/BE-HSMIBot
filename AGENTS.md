@@ -617,3 +617,24 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
 - Kiểm chứng cuối: 55 Java + 30 Python pass, 0 failure/error/skip; gồm 21 Java và 3 Python C8 mới.
   Hai regression socket fixture/listener trong selection ban đầu bị sandbox chặn và đã loại khỏi
   target C8 offline; không tính là live test thành công. `git diff --check` pass.
+
+## C8 Verified Robot Source Handoff — 2026-10-26
+
+- Đã review 27 file source export Robot d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3 ngoài Git Backend;
+  SHA256 archive khớp 591ebc58091d869612cface04e110b983b1543f24a8d76f4a176f7abe88e4834.
+  Không có symlink/private-key/JWT/credential URL hoặc literal nhạy cảm được phát hiện; không import/chạy
+  source export, đọc config/journal/credentials runtime hoặc sửa export. Lock chỉ lưu hash/path source.
+- C8NativeRobotSide triển khai binding test-only cho native report 5s/epoch/tuple, Agent owner status,
+  disabled config projection và ROS event + journal mapping/fingerprint/deadline/ACKED. Dùng lại Session,
+  production outbox/inbox và fixture C7; native shape được kiểm thử bằng collection mô phỏng, không phải ROS live.
+- Report native không có timestamp/sessionId/lease; owner status ghi READINESS_UNVERIFIED; stdout không có
+  RESULT_ACK persisted event. Không tái dùng C7 Mock readiness/evidence. Live cần owned collector kiểm tra
+  nguồn/freshness/ownership và ACKED row theo quyền riêng; CLI vẫn fail-closed, không tự bắt đầu runtime.
+- Export thiếu 9 module Agent pure closure (xem docs/c8-backend-handoff.md); chưa chạy pipeline Agent/Gateway
+  thực từ export. Python local thiếu jsonschema/Paho/PyYAML; không tải dependency hoặc thay validator bằng giả.
+- Audit C4.1 đã ghi C41 public qua V39; MigrationDiscoveryTest pin V34/V35–V39 và unique V1–V39.
+  Fact V38 success không đồng nghĩa thiếu V39. Chỉ xác minh source/historical evidence; không query DB hiện tại.
+  Không sửa production source/migration, C7 code/evidence hoặc thực thi live/SSH/Docker/ROS/MQTT.
+- Kiểm chứng selected cuối: 69 Java + 35 Python pass, 0 failure/error/skip; gồm native report/64-bit ID,
+  mapping/fingerprint/ACKED, timeout/epoch/ownership loss, production commit-before-ACK/duplicates và
+  MigrationDiscoveryTest. `git diff --check` pass; 27 file export vẫn khớp archive, live vẫn NO_GO.
