@@ -1,5 +1,5 @@
 {
-  "backendBaseline": "d242536622008c79132024937f9bfd19c37326f1",
+  "backendBaseline": "1b095a71e88b2d7734ca0f604712e37ea8a7daa2",
   "robotObservationCommit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
   "robotBaseCommit": "d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3",
   "python": "3.14.6",
@@ -21,7 +21,7 @@
   "pipCheck": "PASS",
   "results": {
     "backendJava": {
-      "passed": 119,
+      "passed": 121,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -42,7 +42,8 @@
       "passed": 107,
       "failures": 0,
       "errors": 0,
-      "skipped": 0
+      "skipped": 0,
+      "verification": "Historical PASS at Backend baseline 1b095a7; unchanged pinned Robot sources; not rerun in academic MVP revision"
     }
   },
   "gatewaySuiteCounts": {
@@ -91,13 +92,31 @@
     "/private/tmp/c8-runtime-final-regression.log",
     "/private/tmp/c8-runtime-gateway-strict.log",
     "/private/tmp/c8-runtime-install.log",
-    "/private/tmp/c8-runtime-pip-check.log"
+    "/private/tmp/c8-runtime-pip-check.log",
+    "/private/tmp/c8-mvp-python.log",
+    "/private/tmp/c8-mvp-upstream.log",
+    "/private/tmp/c8-mvp-java-retry.log",
+    "/private/tmp/c8-mvp-java-final.log"
   ],
   "runtimeAdapter": {
     "implemented": true,
     "externalDependenciesSimulatedInTests": true,
     "liveActivated": false,
     "liveInputsVerified": false,
-    "activation": "scripts/c8.py preflight|run|launch|cancel --config PRIVATE_CONFIG --live-approved"
+    "activation": "scripts/c8.py preflight|run|launch|cancel --config PRIVATE_CONFIG --live-approved",
+    "ssh": "Existing hsmibot login; standard StrictHostKeyChecking=yes; no hardcoded SSH host fingerprint/custom knownHosts/inspectionSshUser",
+    "acceptance": "Manual post-run local ACKED inspection and native collector mandatory; adapter emits pending only, never final PASS"
+  },
+  "academicMvpVerification": {
+    "backendJavaPassed": 121,
+    "backendPythonPassed": 55,
+    "upstreamAgentPassed": 11,
+    "failures": 0,
+    "errors": 0,
+    "skippedInSelections": 0,
+    "gatewayRerun": false,
+    "gatewayRerunLimitation": "jsonschema==4.19.2, PyYAML==6.0.2 and paho-mqtt==2.1.0 are absent from current interpreter; no install/download performed",
+    "initialJavaInvocation": "Runner setup errors (/var/tmp not writable; missing c8.robot-source) resolved with TMPDIR/java.io.tmpdir=/private/tmp and actual source path; full selected rerun PASS",
+    "liveStatus": "NO_GO"
   }
 }

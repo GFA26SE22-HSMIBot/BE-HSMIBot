@@ -20,6 +20,7 @@ final class C8Session {
         void healthy(Permit permit);
         boolean resultAckPersisted(JsonNode handoff);
         default boolean exchangeReady(JsonNode handoff){return resultAckPersisted(handoff);}
+        default boolean acceptancePending(){return false;}
         default void acceptAfterStop(JsonNode handoff) {}
         void stopAndFence();
     }
@@ -32,7 +33,7 @@ final class C8Session {
         default void verifyTerminal() {}
         void cancelAndFence();
     }
-    enum Phase { NEW, QUEUED, STARTING, RUNNING, SUCCEEDED, CLOSING, CLOSED }
+    enum Phase { NEW, QUEUED, STARTING, RUNNING, EVIDENCE_PENDING, SUCCEEDED, CLOSING, CLOSED }
     private Phase phase=Phase.NEW;
     private JsonNode handoff;
     private Permit permit;
@@ -105,7 +106,7 @@ final class C8Session {
     }
     synchronized void close(Runnable cancel) {
         if(phase==Phase.CLOSED)return;
-        if(phase!=Phase.SUCCEEDED){phase=Phase.CLOSING;cancel.run();}
+        if(phase!=Phase.SUCCEEDED&&phase!=Phase.EVIDENCE_PENDING){phase=Phase.CLOSING;cancel.run();}
         phase=Phase.CLOSED;
     }
     void run(Backend backend,RobotSide robot,LongSupplier nanos,Runnable pause) {
@@ -140,7 +141,7 @@ final class C8Session {
             // The launcher bounds cleanup separately, after the observation window. No more dispatch.
             backend.verifyTerminal();active();require(nanos.getAsLong()<deadline,"C8_RESULT_TIMEOUT");
             robot.acceptAfterStop(handoff.deepCopy());
-            synchronized(this){phase=Phase.SUCCEEDED;}
+            synchronized(this){phase=robot.acceptancePending()?Phase.EVIDENCE_PENDING:Phase.SUCCEEDED;}
         } catch(RuntimeException|Error e) {
             primary=e;throw e;
         } finally {

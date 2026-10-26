@@ -642,12 +642,14 @@ native readiness/result correlation and production Backend persistence. The four
 now bind C8_OWNED_READY/ready.json, the launcher-owned 60-second observation deadline, one-shot STOP,
 actual production MQTT payload exports, original Agent exit and post-stop ACKED hashes.
 The complete WAIT-only Agent import closure and selected upstream Agent tests pass offline.
-The current selection passes 119 Java, 55 Backend Python, 11 Agent and 107 Gateway cases
+The previous runtime-adapter selection passed 119 Java, 55 Backend Python, 11 Agent and 107 Gateway cases
 (including 13 Paho transport and 14 bounded-launcher tests) in the approved disposable environment. Remaining
 Linux/full-suite coverage and current live preflight/evidence are required before live GO.
-The real guarded operator adapter now uses authenticated production HTTP/MQTT and pinned SSH;
+The real guarded operator adapter now uses authenticated production HTTP/MQTT and standard strict SSH;
 activation requires explicit approval, private provisioned inputs and independent Robot readiness.
-See the preflight plan for exact run/launch/cancel commands; default activation remains disabled.
+The academic adapter leaves final ACKED/collector verification to a locally authorized Pi operator;
+no dedicated inspector SSH account is needed and pending evidence is never final PASS.
+See the preflight plan for exact login/run/launch/manual acceptance/cancel commands; default activation remains disabled.
 The exact nine-file supplement is listed in [the export allowlist](docs/c8-agent-source-export.txt)
 and printed by `python3 -B scripts/c8.py export-list`; runtime operations stay blocked.
 

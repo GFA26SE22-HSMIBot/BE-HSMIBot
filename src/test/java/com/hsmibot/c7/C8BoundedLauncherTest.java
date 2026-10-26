@@ -23,7 +23,7 @@ class C8BoundedLauncherTest {
         ObjectNode before,agent,owners,ready,fresh,run,collector;
         Instant now;long tick;
         String stdout=OWNED_READY;
-        boolean source=true,custody=true,alive=true,noOwners,stopFailure,autoFresh;
+        boolean source=true,custody=true,alive=true,noOwners,stopFailure,autoFresh,manual;
         int readyExit,launcherExit,inspectionExit,collectorExit,stopWrites,waits;
         long cleanupAdvance;
         CollectionPaths mappedPaths;
@@ -47,6 +47,7 @@ class C8BoundedLauncherTest {
             collector=JSON.createObjectNode().put("event","C8_ROBOT_EVIDENCE_CORRELATED").put("robot_evidence_complete",true)
                     .put("backend_database_success_verified",false).put("c8_live_go",false);collector.set("ids",ids);
         }
+        public boolean manualEvidence(){return manual;}
         public void verifySourceContract(){require(source,"UNVERIFIED_LAUNCHER_SOURCE");}
         public void verifyCustody(Launch launch){require(custody&&this.launch.equals(launch),"LOST_LAUNCHER_CUSTODY");}
         public void start(List<String> argv,Duration bound){operations.add("launch");launchArgs=argv;assertThat(bound).isEqualTo(Duration.ofSeconds(10));}
@@ -61,6 +62,7 @@ class C8BoundedLauncherTest {
             return mappedPaths!=null?mappedPaths:new CollectionPaths(launch.evidence(),exports.command().toString(),exports.result().toString(),exports.ack().toString(),launch.evidence()+"/journal-inspection.json");
         }
         public Completion complete(List<String> inspection,List<String> collect,Duration cleanup,Duration inspectBound){
+            if(manual)return new Completion(launcherExit,run.toString(),-1,-1,null);
             operations.add("collect");inspectArgs=inspection;collectArgs=collect;return new Completion(launcherExit,run.toString(),inspectionExit,collectorExit,collector.toString());
         }
         void advance(long seconds){now=now.plusSeconds(seconds);tick+=Duration.ofSeconds(seconds).toNanos();}
@@ -97,6 +99,25 @@ class C8BoundedLauncherTest {
         assertThat(io.collectArgs).containsExactly("python3","-B","ops/mqtt/c8_run.py","collect","--evidence-dir",io.launch.evidence(),"--backend-command",io.exports.command().toString(),"--backend-result",io.exports.result().toString(),"--backend-ack",io.exports.ack().toString(),"--journal-inspection",io.launch.evidence()+"/journal-inspection.json");
         assertThat(io.stopWrites).isEqualTo(1);assertThat(io.waits).isEqualTo(1);side.stopAndFence();assertThat(io.stopWrites).isEqualTo(1);
         assertThat(io.operations).doesNotContain("docker-stop","down");
+    }
+    @Test void manualEvidencePendingNeverClaimsPassOrCancelsAnAlreadyVerifiedTerminalRun() throws Exception {
+        var io=fixture("manual");io.exchange();var backend=new Simulation();
+        io.manual=true;var side=io.side();
+        new C8Session(io.clock()).run(backend,side,()->io.tick,()->{});
+        assertThat(side.acceptancePending()).isTrue();assertThat(side.resultAckPersisted(io.h)).isFalse();
+        assertThat(backend.canceled).isFalse();assertThat(io.stopWrites).isEqualTo(1);
+    }
+    @Test void manualModeStillRejectsMissingAckCleanupFailureAndWrongRunIdentity() throws Exception {
+        for(String condition:List.of("missing-ack","cleanup","wrong-id")) {
+            var io=fixture("manual-"+condition);io.manual=true;
+            if(!condition.equals("missing-ack"))io.exchange();
+            if(condition.equals("cleanup"))io.run.putArray("cleanup_failures").add("UNCONFIRMED_EXIT");
+            if(condition.equals("wrong-id"))io.run.put("gateway_instance","d".repeat(32));
+            var side=io.side();side.begin(io.h);side.poll(io.h);
+            assertThatThrownBy(()->side.acceptAfterStop(io.h)).isInstanceOf(IllegalStateException.class);
+            assertThat(side.acceptancePending()).isFalse();assertThat(side.resultAckPersisted(io.h)).isFalse();
+            side.stopAndFence();assertThat(io.stopWrites).isEqualTo(1);
+        }
     }
     @Test void defaultChannelAndMissingSourceFailBeforeAnyBackendCreation() throws Exception {
         var io=fixture("blocked");io.source=false;var backend=new Simulation();

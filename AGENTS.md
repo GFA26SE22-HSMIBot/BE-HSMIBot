@@ -772,3 +772,19 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
   Valid runtime inputs/approval, real token + accessible fixture, existing inspection login, incomplete
   Linux/deployment coverage disposition and actual live safety/acceptance evidence remain required.
   Exact activation/rollback/config/approval: docs/c8-preflight.md and c8-*.example.json.
+
+
+## C8 Academic MVP manual acceptance — 2026-10-27
+
+- Supersedes dedicated uid10001 inspector SSH and hardcoded host-key prerequisites in the previous
+  runtime-adapter snapshot. Real channel uses existing hsmibot with standard strict SSH host
+  authentication; unchanged source/staged WAIT hashes, authority, readiness and expiry/one-shot fences.
+- No automatic journal access/collector/final PASS. After confirmed launcher STOP/cleanup and actual
+  payload transfer, c8-manual-evidence-pending.json records independent authenticated Backend terminal
+  GET only. Locally authorized Pi operator runs unchanged ACKED inspector as existing journal UID
+  (e.g. existing local sudo authorization), then native collector as evidence owner. No new account,
+  permission change, fabricated summary or journal transfer. Actual ACKED remains mandatory for PASS.
+- Existing normal verified USER login supplies JWT; accessible fresh preprovisioned WAIT definition
+  remains required because definition API does not expose legacy param_in and robot has no provisioning
+  API. No auth/fixture bypass added. Exact future commands: docs/c8-preflight.md.
+- This task is offline only; production MQTT, migrations and C7 evidence remain unchanged; C8-LIVE NO_GO.

@@ -24,13 +24,12 @@ class C8RuntimeTest {
         }
     }
     C8SshChannel channel(FakeExec exec) throws Exception {
-        Path known=Files.createFile(temporary.resolve("known-"+UUID.randomUUID()),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-        return new C8SshChannel(known,"existing_inspector",new Launch("a".repeat(64),"b".repeat(64),"/home/hsmibot/c8-test","/var/lib/c8-test"),C8Runtime.sourceHashes(),exec);
+        return new C8SshChannel(new Launch("a".repeat(64),"b".repeat(64),"/home/hsmibot/c8-test","/var/lib/c8-test"),C8Runtime.sourceHashes(),exec);
     }
     void verified(FakeExec exec,C8SshChannel channel) {
-        exec.replies.add(new Reply(0,"256 "+C8SshChannel.PIN+" pinned-host (ED25519)\n"));
-        exec.replies.add(new Reply(0,"{\"utc\":"+Instant.now().toEpochMilli()/1000.0+"}"));exec.replies.add(new Reply(0,""));exec.replies.add(new Reply(0,"10001\n"));channel.verifySourceContract();
+        exec.replies.add(new Reply(0,"{\"utc\":"+Instant.now().toEpochMilli()/1000.0+"}"));exec.replies.add(new Reply(0,""));channel.verifySourceContract();
     }
+
     @Test void explicitApprovalAndDisabledConfigFailBeforeSecretsOrExternalExecution() throws Exception {
         Path cfg=Files.createFile(temporary.resolve("disabled.json"),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         Files.writeString(cfg,"{\"enabled\":false}");
@@ -61,21 +60,20 @@ class C8RuntimeTest {
         assertThatThrownBy(()->C8Runtime.launchApproval(path,h,C8SessionTest.NOW.plusSeconds(11))).hasMessage("C8_LAUNCH_APPROVAL_STALE");
         a.put("commandId",99);Files.writeString(path,a.toString());assertThatThrownBy(()->C8Runtime.launchApproval(path,h,C8SessionTest.NOW)).hasMessage("C8_LAUNCH_SCOPE_MISMATCH");
     }
-    @Test void realChannelPinsSshSourceStageAndInspectionUidWithoutShellInterpolation() throws Exception {
+    @Test void realChannelUsesStandardStrictSshAndVerifiesSourceStageWithoutInspector() throws Exception {
         var exec=new FakeExec();var channel=channel(exec);verified(exec,channel);
-        assertThat(exec.calls).hasSize(4);assertThat(exec.calls.get(1)).contains("StrictHostKeyChecking=yes","BatchMode=yes","HostKeyAlgorithms=ssh-ed25519","hsmibot.tailefcec3.ts.net");
-        assertThat(JSON.readTree(exec.inputs.get(1)).path("files").size()).isEqualTo(43);
-        assertThat(JSON.readTree(exec.inputs.get(2)).size()).isEqualTo(13);
-        assertThat(exec.calls.get(3)).contains("existing_inspector");
+        assertThat(exec.calls).hasSize(2);assertThat(exec.calls.getFirst()).contains("StrictHostKeyChecking=yes","BatchMode=yes","hsmibot","hsmibot.tailefcec3.ts.net");
+        assertThat(JSON.readTree(exec.inputs.get(0)).path("files").size()).isEqualTo(43);
+        assertThat(JSON.readTree(exec.inputs.get(1)).size()).isEqualTo(13);
+        assertThat(exec.calls.stream().flatMap(Collection::stream)).noneMatch(x->x.contains("ssh-keygen")||x.contains("UserKnownHostsFile")||x.contains("INSPECTOR")||x.contains("acked"));
         assertThat(C8SshChannel.quote("a'$(touch /never)" )).isEqualTo("'a'\\''$(touch /never)'");
         assertThat(exec.calls.stream().flatMap(Collection::stream)).noneMatch(x->x.contains("StrictHostKeyChecking=no")||x.contains("sudo"));
     }
-    @Test void badPinClockUidAndProcessTimeoutCannotVerifySource() throws Exception {
-        for(String condition:List.of("pin","clock","uid","timeout")) {
+    @Test void badClockStageAndProcessTimeoutCannotVerifySource() throws Exception {
+        for(String condition:List.of("clock","stage","timeout")) {
             var exec=new FakeExec();var channel=channel(exec);
-            exec.replies.add(new Reply(0,"256 "+(condition.equals("pin")?"wrong":C8SshChannel.PIN)+" host (ED25519)"));
             exec.replies.add(new Reply(0,"{\"utc\":"+(condition.equals("clock")?0:Instant.now().toEpochMilli()/1000.0)+"}"));
-            exec.replies.add(new Reply(0,""));exec.replies.add(new Reply(0,"0"));exec.timeout=condition.equals("timeout");
+            exec.replies.add(new Reply(condition.equals("stage")?2:0,""));exec.timeout=condition.equals("timeout");
             assertThatThrownBy(channel::verifySourceContract).isInstanceOf(IllegalStateException.class);
         }
     }
@@ -100,26 +98,26 @@ class C8RuntimeTest {
         assertThat(paths).contains("POST /api/workflows/9/runs","POST /api/workflow-runs/10/start","GET /api/workflow-runs/10","POST /api/workflow-runs/10/cancel");
         paths.clear();assertThatThrownBy(()->new C8Runtime.HttpAccess(exchange,8).create(new Fixture(8,8,9))).hasMessage("C8_AUTHENTICATED_OWNER_MISMATCH");assertThat(paths).containsExactly("GET /api/accounts/me");
     }
-    @Test void concreteChannelTransfersOnlyActualBodiesAndUsesNativeCollectorAfterOwnedStop() throws Exception {
+    @Test void concreteChannelTransfersOnlyActualBodiesAndLeavesMandatoryManualInspectionPending() throws Exception {
         var state=Files.createDirectory(temporary.resolve("hsmibot-c8-exchange"),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         var exports=new C8PayloadExports(C8Attempt.reserve(state));var h=C8SessionTest.handoff();exports.bind(h);
         var nativeFixture=new C8BoundedLauncherTest.Simulated(h,Instant.now(),exports,temporary.resolve("robot"));nativeFixture.exchange();
-        var exec=new FakeExec();Path known=Files.createFile(temporary.resolve("known"),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-        var channel=new C8SshChannel(known,"existing_inspector",nativeFixture.launch,C8Runtime.sourceHashes(),exec);verified(exec,channel);
+        var exec=new FakeExec();
+        var channel=new C8SshChannel(nativeFixture.launch,C8Runtime.sourceHashes(),exec);verified(exec,channel);
         var side=new C8BoundedLauncher(nativeFixture.launch,channel,exports,Clock.systemUTC(),System::nanoTime);
         var artifacts=JSON.createObjectNode().put("before.json",nativeFixture.before.toString()).put("agent-owner.json",nativeFixture.agent.toString())
                 .put("owners.json",nativeFixture.owners.toString()).put("ready.json",nativeFixture.ready.toString()).put("run.json",nativeFixture.run.toString());
         exec.replies.add(new Reply(0,OWNED_READY+"\n"));side.begin(h);
         exec.replies.add(new Reply(0,artifacts.toString()));exec.replies.add(new Reply(0,nativeFixture.ready.toString()));side.poll(h);
         exec.replies.add(new Reply(0,""));exec.replies.add(new Reply(0,artifacts.toString()));
-        exec.replies.add(new Reply(0,"{\"event\":\"explicit-simulated-inspection\"}"));exec.replies.add(new Reply(0,""));exec.replies.add(new Reply(0,nativeFixture.collector.toString()));
-        side.acceptAfterStop(h);assertThat(side.resultAckPersisted(h)).isTrue();
-        var transfer=JSON.readTree(exec.inputs.get(exec.inputs.size()-2)).path("files");
-        assertThat(transfer.propertyNames()).isEqualTo(Set.of("backend-command.json","backend-result.json","backend-ack.json","journal-inspection.json"));
+        exec.replies.add(new Reply(0,""));
+        side.acceptAfterStop(h);assertThat(side.resultAckPersisted(h)).isFalse();assertThat(side.acceptancePending()).isTrue();
+        var transfer=JSON.readTree(exec.inputs.getLast()).path("files");
+        assertThat(transfer.propertyNames()).isEqualTo(Set.of("backend-command.json","backend-result.json","backend-ack.json"));
         assertThat(transfer.path("backend-command.json").asText()).isEqualTo(Files.readString(exports.command()));
         assertThat(transfer.path("backend-result.json").asText()).isEqualTo(Files.readString(exports.result()));
         assertThat(transfer.path("backend-ack.json").asText()).isEqualTo(Files.readString(exports.ack()));
-        assertThat(exec.calls.getLast().getLast()).contains("'collect'","'--backend-command'","'--journal-inspection'");
+        assertThat(exec.calls.stream().flatMap(Collection::stream)).noneMatch(x->x.contains("'collect'")||x.contains("'acked'"));
         assertThat(exec.calls.stream().flatMap(Collection::stream)).noneMatch(s->s.contains("docker stop")||s.contains("'down'"));
     }
 }

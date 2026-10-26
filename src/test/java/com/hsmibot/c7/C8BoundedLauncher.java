@@ -33,6 +33,7 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
         }
     }
     interface Channel {
+        default boolean manualEvidence(){return false;}
         default void verifySourceContract(){throw blocked();}
         default void verifyCustody(Launch launch){throw blocked();}
         default void start(List<String> argv,Duration bound){throw blocked();}
@@ -41,7 +42,7 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
         default void stop(String ownedDirectory,byte[] bytes,Duration bound){throw blocked();}
         default Reply awaitStopped(Duration bound){throw blocked();}
         // Must retain the original Robot artifacts and verify raw Backend bytes/private ownership.
-        // No transfer, process or live implementation is installed by this offline harness.
+        // Default channel is inert; the operational C8SshChannel transfers only actual payloads.
         default CollectionPaths collectionPaths(Launch launch,C8PayloadExports exports){throw blocked();}
         default Completion complete(List<String> inspection,List<String> collect,Duration cleanup,Duration inspectionAndCollect){throw blocked();}
     }
@@ -54,7 +55,7 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
     private JsonNode handoff,before,agent,owners,ready,current;
     private Instant localStarted,reportAt;
     private long deadline,startupDeadline;
-    private boolean begun,startAttempted,gatewayStage,failed,stopAttempted,stopped,accepted;
+    private boolean begun,startAttempted,gatewayStage,failed,stopAttempted,stopped,accepted,pending;
     private Reply terminal;
     C8BoundedLauncher(Launch launch,Channel channel,C8PayloadExports exports,Clock clock,LongSupplier nanos) {
         this.launch=launch;this.channel=channel;this.exports=exports;this.clock=clock;this.nanos=nanos;
@@ -155,6 +156,7 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
         catch(RuntimeException e){failed=true;throw e;}
     }
     public boolean exchangeReady(JsonNode h){observationActive();require(handoff.equals(h),"C8_NATIVE_SCOPE_MISMATCH");return exports.complete();}
+    public boolean acceptancePending(){return pending;}
     public boolean resultAckPersisted(JsonNode h){require(handoff!=null&&handoff.equals(h),"C8_NATIVE_SCOPE_MISMATCH");return accepted;}
     public void stopAndFence() {
         if(!startAttempted)return;
@@ -178,16 +180,20 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
                 "--backend-command",paths.command(),"--backend-result",paths.result(),"--backend-ack",paths.ack(),
                 "--journal-inspection",paths.journalInspection());
         // Native cleanup is outside _execute's 60-second observation loop (<=67s of explicit waits).
-        // The channel must preserve artifact provenance and run the inspector as its existing owner.
+        // Real channel transfers payloads; local operator inspection is required before final acceptance.
         var result=channel.complete(List.copyOf(inspection),collect,Duration.ofSeconds(70),Duration.ofSeconds(10));
-        require(result.launcherExit()==0&&result.inspectionExit()==0&&result.collectorExit()==0
-                &&parse(terminal.stdout()).equals(parse(result.run())),"C8_LAUNCHER_COLLECTION_FAILED");
+        require(result.launcherExit()==0&&parse(terminal.stdout()).equals(parse(result.run())),"C8_LAUNCHER_COLLECTION_FAILED");
         var run=parse(result.run());fields(run,Set.of("ids","ros_container","gateway_container","gateway_started_at","agent","gateway_instance","primary_failure","cleanup_failures","execution_success_verified"));
         ids(JSON.createObjectNode().set("expected_command_ids",run.path("ids")),h);
         require(launch.ros().equals(run.path("ros_container").asText())&&launch.gateway().equals(run.path("gateway_container").asText())
                 &&owners.path("gateway_started_at").equals(run.path("gateway_started_at"))&&agent.equals(run.path("agent"))
                 &&ready.path("instance").equals(run.path("gateway_instance"))&&run.path("primary_failure").isNull()
                 &&run.path("cleanup_failures").isArray()&&run.path("cleanup_failures").isEmpty(),"C8_LAUNCHER_RUN_FAILED");truth(run,"execution_success_verified",false);
+        if(channel.manualEvidence()) {
+            require(result.inspectionExit()==-1&&result.collectorExit()==-1&&result.collector()==null,"C8_MANUAL_EVIDENCE_AMBIGUOUS");
+            pending=true;return;
+        }
+        require(result.inspectionExit()==0&&result.collectorExit()==0,"C8_LAUNCHER_COLLECTION_FAILED");
         var evidence=parse(result.collector());fields(evidence,Set.of("event","ids","robot_evidence_complete","backend_database_success_verified","c8_live_go"));
         ids(JSON.createObjectNode().set("expected_command_ids",evidence.path("ids")),h);
         require("C8_ROBOT_EVIDENCE_CORRELATED".equals(evidence.path("event").asText()),"C8_LAUNCHER_COLLECTION_FAILED");

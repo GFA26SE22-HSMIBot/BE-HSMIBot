@@ -10,8 +10,6 @@
   "trustStorePasswordFile": "/private/tmp/hsmibot-c8-inputs/truststore.password",
   "accessTokenFile": "/private/tmp/hsmibot-c8-inputs/access-token",
   "approvalFile": "/private/tmp/hsmibot-c8-inputs/approval.json",
-  "knownHosts": "/private/tmp/hsmibot-c8-inputs/pi-known-hosts",
-  "inspectionSshUser": "",
   "brokerUri": "ssl://hsmibot.tailefcec3.ts.net:8883",
   "serverPort": 18088,
   "fixture": {"ownerAccountId": null, "robotDatabaseId": null, "workflowId": null},

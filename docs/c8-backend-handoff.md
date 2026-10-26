@@ -62,7 +62,7 @@ changed tuple/epoch/instance, replay, helper timeout or ambiguous publication st
 
 The native 60-second window ends before `finally` cleanup. Backend separately bounds waiting for the
 original launcher by 70 seconds (native explicit cleanup waits total at most approximately 67 seconds),
-then inspection/collection by 10 seconds. A timeout proves uncertainty, never exit or successful cleanup.
+then actual payload transfer by 10 seconds. Manual post-run inspection/collection is outside both bounds. A timeout proves uncertainty, never exit or successful cleanup.
 
 ## Minimal Backend adapter and actual payload exports
 
@@ -93,17 +93,18 @@ A returned Paho publish call proves local submission only; **durable Gateway ACK
 post-stop inspection and collector**, not these files alone. COMMAND_ACK/RECEIVED remains a required
 production inbox receipt even though collect has no fourth Backend payload argument.
 
-`Channel` still refuses by default. `C8SshChannel` now supplies the real process/file binding, using
-`C8Processes.Real` for bounded pinned SSH without another MQTT client or native cleanup owner.
-It validates the original host fingerprint, 43 effective source hashes at Robot HEAD 2cb1026,
-13 actual staged WAIT/helper/XML hashes and the existing inspection SSH account's uid 10001, real module/dependency availability and
-private state-directory ownership/readability (metadata only before launch).
-Remote UTC is sampled within the bounded SSH round trip; native monotonic values remain Pi-local.
-The retained launcher stdout and owned private native artifacts form Capture; no ready/event/result
-body is synthesized. Backend exports are byte-verified in private files on the collector's actual
-Pi host. Only the inspector summary is transferred from the existing state owner; no private
-journal/config/credentials are copied. Inspector uses a separately provisioned nonprivileged SSH
-principal; no sudo/account/permission changes or ad-hoc inspector container are introduced.
+`Channel` still refuses by default. `C8SshChannel` supplies the real bounded SSH/process binding
+using the existing hsmibot login and standard strict SSH host authentication. Dedicated UID-10001
+SSH login, hardcoded host fingerprint and custom knownHosts input are removed for the academic MVP.
+It still verifies 43 source hashes at Robot HEAD 2cb1026, 13 staged WAIT/helper/XML hashes and Pi UTC.
+No readiness/result is synthesized; actual retained stdout/private native artifacts are captured.
+After confirmed STOP/cleanup, only the three actual MQTT payloads are byte-verified on the Pi.
+The adapter performs **no journal inspection or collection** and cannot emit final PASS. It records
+c8-manual-evidence-pending.json with Backend terminal GET verified and Robot evidence unverified.
+Existing locally authorized operator runs the unchanged ACKED inspector as the journal's existing
+UID and runs collect as evidence owner. Existing local sudo may supply UID 10001; no account or
+permission change is required by the adapter. The journal itself never moves. Final acceptance
+requires real ACKED/collector and independent Backend terminal evidence for the same tuple.
 
 `C8Runtime` is an executable on the existing harness classpath, not a unit-test simulation. It boots
 the actual application with the scope guard installed before scheduling, Flyway disabled, Hibernate
@@ -115,18 +116,18 @@ transactions, wire calls and immutable receipts remain authoritative. No endpoin
 
 Activation is disabled by default and requires --live-approved, an enabled private config, fresh
 passing source/compiled-artifact fingerprint, an exact config/source-bound expiring owner approval,
-canonical DB/history/clock/ownership, source/stage/UID/SSH checks and actual broker/user authentication.
+canonical DB/history/clock/ownership, source/stage/standard SSH checks and actual broker/user authentication.
 The publish ACL and external principal/image/DDS custody require explicit owner review, not inferred
-permission from CONNACK or tests. A real accessible fresh WAIT fixture/token and existing uid-10001
-inspection SSH account are deployment prerequisites; no such inputs were read/provisioned offline.
+permission from CONNACK or tests. A real accessible fresh WAIT fixture/token and owner-authorized local post-run journal inspection
+are prerequisites; no such inputs were read/provisioned offline.
 
 After one committed create, run writes c8-handoff.json and holds QUEUED for at most 45 seconds. The
 separate launch CLI creates one session/tuple-bound <10-second operator release; only then does the
 real retained Robot launcher begin its conservative 60-second window. This operator release never
 substitutes for C8_OWNED_READY/ready.json/native helper readiness before authenticated start. Approval
-changes/expiry fence actual publication and inbound work. Post-stop raw exports/summary transfer and
-native collection share a 10-second bound; actual returned run/collector bodies are retained locally
-before acceptance. Canonical authenticated GET is checked again afterward, independently of collect.
+changes/expiry fence actual publication and inbound work. Post-stop raw export transfer has a 10-second bound; the original run body is retained locally.
+Canonical authenticated GET is checked again afterward. Manual inspection/collection follows outside
+the observation window; pending is never final PASS and does not cancel an already successful run.
 Exact config/approval shapes, commands and cancellation recovery are in [preflight](c8-preflight.md).
 
 Normal and failure cleanup issue one STOP request and await that same launcher. They never launch a
@@ -220,14 +221,14 @@ then intentionally exits 2. `run/cancel` require the guarded explicit activation
 Maven uses -o, a sanitized environment, disabled .env imports and isolated H2 fixtures. No PostgreSQL,
 HTTP listener or live transport test is selected.
 
-Selected results: **119 Java + 55 Backend Python + 11 Agent + 107 Gateway PASS**, zero failures/errors/skips.
+Historical runtime-adapter results: **119 Java + 55 Backend Python + 11 Agent + 107 Gateway PASS**, zero failures/errors/skips.
 Final results and exact exclusions are in [c8-upstream-verification.json](c8-upstream-verification.json).
 Focused additions cover owned-ready signal/file identity, two startup windows and non-resetting global
 deadline, host-clock separation, lost/stale snapshots, epochs, IDs, duplicate/ambiguous submission,
 private/incomplete/tampered raw exports, actual Paho callback ACK capture after commit, one-shot STOP,
 cleanup failure/timeout and explicit collector-host paths. Robot-side artifacts are simulated in
 Backend unit tests; upstream collector tests correlate actual temporary synthetic SQLite fixtures.
-Runtime additions also exercise injected process timeouts/pins/clock/UID, ambiguous launch/STOP,
+Runtime additions also exercise injected process timeouts/standard SSH/clock, ambiguous launch/STOP,
 actual-body transfer, approval scope/revocation, stale operator release and real authenticated
 controller access/House denial via MockMvc. None is evidence of a real robot execution.
 
@@ -247,7 +248,7 @@ selected upstream runner forbids live process/network/private-state operations.
 C8-LIVE is **NO_GO**. Before authorization: retain these reviewed source pins and passing regressions;
 resolve or explicitly disposition incomplete Linux/deployment coverage with Robot owners; provision and review the
 inputs for the real owned runtime binding: actual user authentication/isolated WAIT fixture, pinned
-container IDs/SSH key, owner approvals, read-only inspector login and private evidence custody.
+container IDs/trusted standard SSH access, owner approvals, local manual inspector authorization and private evidence custody.
 Default blocked methods or saved JSON do not provide custody.
 No Robot source change is demonstrated necessary for the five aligned interfaces.
 
@@ -271,3 +272,19 @@ SIGKILL requires separate owner approval with MQTT disabled and exact original i
 journal/WAL/tombstones and previous C7 evidence; no state deletion, lock removal, fabricated ACK,
 credential change or C7 replay is rollback. Leave external enabled=false and Gateway stopped only
 after the authorized owner has verified original-owner shutdown; uncertainty remains NO_GO.
+
+## Academic MVP simplification — 2026-10-27
+
+Current verification: **121 Java + 55 Backend Python + 11 Agent PASS**, zero failures/errors/skips.
+Gateway 107 is historical unchanged-source coverage, not rerun because exact pins are absent.
+Details are recorded in c8-upstream-verification.json. Changes stay in the
+operational harness/docs; production HTTP/MQTT and migrations/C7 are unchanged. Manual mode tests
+prove no final PASS/cancellation of an already verified terminal run, and reject absent ACK payload,
+cleanup failure and mismatched run identity. Standard host authentication/source/staged WAIT checks
+remain. Local manual journal inspection is mandatory for PASS, not a dedicated SSH identity.
+
+The shortest authenticated input is normal login by an existing verified USER owning an unused
+isolated WAIT fixture. WorkflowDtos.StepWrite/WorkflowService.write do not set legacy param_in,
+and no robot provisioning API exists; C7Fixtures' repository exception does not provide an
+authenticated login. No public-API-only complete fixture provisioning is claimed. See the concise
+[preflight](c8-preflight.md) for exact login capture/run/launch/manual inspection/collect/rollback.

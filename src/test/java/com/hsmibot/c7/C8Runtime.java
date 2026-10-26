@@ -30,7 +30,7 @@ public final class C8Runtime {
         require(approved,"C8_EXPLICIT_LIVE_APPROVAL_REQUIRED");file=owned(file);var n=C8NativeRobotSide.parse(Files.readString(file));
         require(n.path("enabled").isBoolean()&&n.path("enabled").asBoolean(),"C8_RUNTIME_DISABLED");
         require(URI.equals(n.path("brokerUri").asText()),"C8_CANONICAL_BROKER_REQUIRED");
-        for(String key:List.of("dbProperties","bootstrapProperties","credentialFile","caCertificate","trustStore","trustStorePasswordFile","accessTokenFile","knownHosts","approvalFile"))owned(Path.of(n.path(key).asText()));
+        for(String key:List.of("dbProperties","bootstrapProperties","credentialFile","caCertificate","trustStore","trustStorePasswordFile","accessTokenFile","approvalFile"))owned(Path.of(n.path(key).asText()));
         require(ZoneId.systemDefault().equals(ZoneOffset.UTC)||ZoneId.systemDefault().getId().equals("UTC"),"C8_UTC_REQUIRED");
         var f=n.path("fixture");var fixture=new Fixture(C8NativeRobotSide.integer(f.path("ownerAccountId")),C8NativeRobotSide.integer(f.path("robotDatabaseId")),C8NativeRobotSide.integer(f.path("workflowId")));
         var r=n.path("robot");var launch=new C8BoundedLauncher.Launch(r.path("rosContainer").asText(),r.path("gatewayContainer").asText(),r.path("evidenceDirectory").asText(),r.path("stateDirectory").asText());
@@ -151,7 +151,7 @@ public final class C8Runtime {
             C8Backend.claim(db);
             if(mode.equals("cancel")){history(c);recover(c,plan.fixture());return;}
             artifacts(c);database(c);
-            var channel=new C8SshChannel(privateFile(Path.of(plan.json().path("knownHosts").asText())),plan.json().path("inspectionSshUser").asText(),plan.launch(),sourceHashes(),new C8Processes.Real());
+            var channel=new C8SshChannel(plan.launch(),sourceHashes(),new C8Processes.Real());
             channel.verifySourceContract();
             if(mode.equals("preflight")){C7Backend.tls(c);System.out.println("C8_PREFLIGHT_ONLY MQTT_AUTH_AND_SUBACKS_NOT_YET_VERIFIED");return;}
             require(mode.equals("run"),"C8_RUNTIME_MODE");
@@ -175,12 +175,13 @@ public final class C8Runtime {
                         public boolean committed(){return backend.committed();}public void verifyTerminal(){backend.verifyTerminal();}public void cancelAndFence(){backend.cancelAndFence();}
                     };
                     session.run(coordinated,robot,System::nanoTime,()->{try{Thread.sleep(100);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException("C8_INTERRUPTED");}});
-                    // Independent authenticated canonical GET again after native collection; never trust collect's Backend flag.
+                    // Independent authenticated canonical GET after confirmed cleanup/transfer; manual Robot acceptance is still pending.
                     guard.healthy();backend.verifyTerminal();
                     write(c.state.resolve("c8-robot-run.json"),C8NativeRobotSide.parse(channel.collected.run()));
-                    write(c.state.resolve("c8-robot-collector.json"),C8NativeRobotSide.parse(channel.collected.collector()));
-                    write(c.state.resolve("c8-acceptance.json"),JSON.createObjectNode().put("backendTerminalVerified",true).put("robotEvidenceVerified",true).put("c8LiveGo",false));
-                    attempt.cleanup(true);System.out.println("C8_ACCEPTANCE_VERIFIED_REVIEW_RETAINED_EVIDENCE");
+                    require(robot.acceptancePending()&&!robot.resultAckPersisted(readJson(c.state.resolve("c8-handoff.json"))),"C8_MANUAL_EVIDENCE_REQUIRED");
+                    write(c.state.resolve("c8-manual-evidence-pending.json"),JSON.createObjectNode().put("backendTerminalVerified",true)
+                            .put("robotEvidenceVerified",false).put("c8LiveGo",false));
+                    attempt.cleanup(true);System.out.println("C8_AWAITING_MANUAL_ACKED_AND_COLLECTOR; NOT_FINAL_PASS");
                 }finally {try{session.close(backend::cancelAndFence);}finally{try{robot.stopAndFence();}finally{Runtime.getRuntime().removeShutdownHook(shutdown);}}}
             }
         }
