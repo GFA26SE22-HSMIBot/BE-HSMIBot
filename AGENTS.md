@@ -699,3 +699,23 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
 - C8-LIVE NO_GO: cần authorized owned Port/launcher, pinned offline Gateway/observation/transport regression,
   current custody/readiness/TLS/ACL/DB/clock/DDS/image và actual tuple/result/ACKED/exit evidence. Source
   observation gap đã có interface; không cần sửa Agent execution hoặc MQTT protocol để tạo evidence.
+
+## C8 Final Backend Preflight — 2026-10-26
+
+- User đã cho phép cài tạm jsonschema 4.19.2, PyYAML 6.0.2, paho-mqtt 2.1.0 và dependency bắt buộc
+  trong venv riêng /private/tmp; không cài global/project/Pi. Xác minh version và pip check pass.
+  Runtime transitive thực tế: attrs 26.1.0, jsonschema-specifications 2025.9.1, referencing 0.37.0,
+  rpds-py 2026.9.1; đây là resolution trên Mac Python 3.14.6, không phải pin mới cho Robot.
+- Gateway upstream selected 93 pass: protocol 12, engine 29, config/ROS 14, Paho transport 13,
+  C8 actual WAIT→ACKED 15, observation portable 10. Schema test dùng Backend contract thật làm reference
+  ở expected temp path, đã đối chiếu bytes Robot package; không tạo deployment template giả.
+- Sáu Linux/owner-path test và năm deployment test thiếu sáu source template không được chọn, không
+  tính pass/skip; test_journal.py chưa export nên không gán count. Không thêm pidfd/API stub.
+  scripts/c8_upstream.py --require-gateway vẫn exit 2 vì full coverage chưa đủ; C8-LIVE NO_GO.
+- Tổng selected: 92 Java + 47 Python Backend + 11 upstream Agent + 93 upstream Gateway pass,
+  0 failure/error/skip. Hai test mới chỉ kiểm exact dependency gate và inventory/exclusion coverage.
+- docs/c8-preflight.md tách pre-command GO khỏi result/ACKED/exit evidence chỉ có khi chạy live;
+  source mapping/result summary ở docs/c8-upstream-verification.json. Owned Port/launcher còn thiếu,
+  runtime health/identity/TLS/ACL/DB/clock/DDS và actual acceptance evidence chưa kiểm chứng.
+- Venv/build files đã dọn, giữ test/dependency summaries ngoài Git. Production/migrations/C7 evidence,
+  Robot exports và staging config giữ nguyên. Không SSH/start service/MQTT/staging write/hardware.

@@ -636,11 +636,13 @@ C4.1 preserves admin V34 and moves the conflicting seed unchanged to V39. See th
 Legacy WSS/G4 is a separate database lineage; raw empty-DB setup still requires the documented V18 preparation.
 
 C8's source-pinned Gateway/ROS contract binding and **NO_GO** interlock are documented in
-[the C8 Backend runbook](docs/c8-backend-handoff.md). Offline tests verify the external Robot export,
+[the C8 Backend runbook](docs/c8-backend-handoff.md) and [executable preflight plan](docs/c8-preflight.md).
+Offline tests verify the external Robot export,
 native readiness/result correlation and production Backend persistence. The three verified Robot exports
 now bind fresh process snapshots, original Agent exit, exact Gateway shutdown and post-stop ACKED hashes.
-The complete WAIT-only Agent import closure and selected upstream Agent tests pass offline. Gateway
-test dependencies and an authorized owned live runner/evidence remain required before live execution.
+The complete WAIT-only Agent import closure and selected upstream Agent tests pass offline.
+The Gateway selection passes 93 cases in the approved disposable pinned environment. Remaining
+Linux/full-suite coverage and an authorized owned live runner/evidence are required before live GO.
 The exact nine-file supplement is listed in [the export allowlist](docs/c8-agent-source-export.txt)
 and printed by `python3 -B scripts/c8.py export-list`; runtime operations stay blocked.
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Selected actual upstream WAIT Agent tests, with supplied fake ROS/executor; no runtime runner."""
+"""Reviewed upstream Gateway and WAIT Agent tests under an offline I/O guard; no live runner."""
 import argparse
 import importlib.util
+import importlib.metadata
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,42 @@ import unittest
 
 from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, LOCK, SUPPLEMENT_LOCK, OBSERVATION_LOCK, verify_all
 import json
+
+DEPENDENCIES={'jsonschema':'4.19.2','PyYAML':'6.0.2','paho-mqtt':'2.1.0'}
+# These upstream tests cannot run unchanged under this Mac/offline guard. Never add Linux API stubs.
+GATEWAY_EXCLUSIONS={
+    'test_c8.C8Tests.test_agent_down_signals_only_verified_pidfd_and_status_never_signals': 'Linux pidfd APIs absent on Mac',
+    'test_c8.C8Tests.test_agent_duplicate_lock_precedes_ros_init_and_sigterm_closes_worker': 'fixed Agent owner path and real /proc; needs reviewed isolated Linux fixture environment',
+    'test_c8_observation.ObservationTests.test_ready_snapshot_binds_freshness_process_scope_and_instance': 'Linux pidfd APIs absent on Mac',
+    'test_c8_observation.ObservationTests.test_owned_exit_observation_waits_for_same_pidfd_without_signaling': 'Linux pidfd APIs absent on Mac',
+    'test_c8_observation.ObservationTests.test_owner_change_missing_pidfd_poll_error_and_timeout_never_prove_exit': 'Linux pidfd APIs absent on Mac',
+    'test_c8_observation.ObservationTests.test_gateway_snapshot_lifecycle_and_cleanup_preserve_original_failure': 'actual /proc process metadata unavailable on Mac and blocked by offline guard',
+}
+GATEWAY_MODULES=('test_protocol','test_engine','test_config_and_ros','test_transport','test_c8','test_c8_observation')
+
+
+def dependency_status():
+    result={}
+    for name,expected in DEPENDENCIES.items():
+        try:actual=importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:actual=None
+        result[name]=dict(expected=expected,actual=actual,ok=actual==expected)
+    return result
+
+
+def gateway_selection(staged):
+    sys.path[:0]=[str(staged/'ros2_ws/src/robot_mqtt_gateway'),str(staged/'ros2_ws/src/robot_mqtt_gateway/test')]
+    suite=unittest.TestSuite();excluded={}
+    for name in GATEWAY_MODULES:
+        module=importlib.import_module(name)
+        for cls in vars(module).values():
+            if not isinstance(cls,type) or not issubclass(cls,unittest.TestCase) or cls.__module__!=name:continue
+            for method in unittest.defaultTestLoader.getTestCaseNames(cls):
+                key=f'{name}.{cls.__name__}.{method}'
+                if key in GATEWAY_EXCLUSIONS:excluded[key]=GATEWAY_EXCLUSIONS[key]
+                else:suite.addTest(cls(method))
+    # Missing deployment templates are not synthesized; all five tests remain unselected.
+    return suite,excluded
 
 AGENT_TESTS = (
     'test_no_optional_imports_adapters_nav2_tf_or_hardware_construction',
@@ -44,9 +81,10 @@ def forbid_runtime(event,args):
             raise RuntimeError('C8_UPSTREAM_PRIVATE_OR_DEVICE_IO_FORBIDDEN')
 
 
-def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION):
+def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION,require_gateway=False):
     verify_all(source,supplement,observation)
     sys.dont_write_bytecode=True
+    dependencies=dependency_status();gateway_result=None
     # Latest reviewed observation files overwrite old copies in this temporary tree only.
     # .git, credentials or runtime state. Fixture __file__/ROOT then resolve naturally.
     with tempfile.TemporaryDirectory(prefix='c8-reviewed-upstream-',dir='/private/tmp') as directory:
@@ -55,6 +93,11 @@ def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_
             for name in json.loads(lock.read_text())['files']:
                 target=staged/name;target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copyfile(root/name,target)
+        # Upstream schema-compatibility test uses the actual Backend contract as its reference.
+        # verify_all already requires these bytes equal the pinned Robot packaged schema.
+        reference=staged/'docs/contracts/mqtt-v1/mqtt-v1.schema.json'
+        reference.parent.mkdir(parents=True)
+        shutil.copyfile(Path(__file__).resolve().parents[1]/'docs/mqtt-v1.schema.json',reference)
         path=staged/'ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py'
         spec=importlib.util.spec_from_file_location('c8_reviewed_agent_upstream',path)
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
@@ -64,26 +107,25 @@ def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_
             raise RuntimeError('C8_UPSTREAM_TEST_INVENTORY_CHANGED')
         suite=unittest.TestSuite(cls(name) for name in AGENT_TESTS)
         result=unittest.TextTestRunner(verbosity=2).run(suite)
-        # Pure exported tests require no ROS/services or unexported deployment files.
-        # Observation/C8 integration additionally requires Linux pidfd/proc and PyYAML.
-        if importlib.util.find_spec('jsonschema') is not None:
-            sys.path[:0]=[str(staged/'ros2_ws/src/robot_mqtt_gateway'),str(staged/'ros2_ws/src/robot_mqtt_gateway/test')]
-            protocol=__import__('test_protocol')
-            protocol_names=[n for n in unittest.defaultTestLoader.getTestCaseNames(protocol.ProtocolTests)
-                            if n!='test_supplied_schema_and_packaged_snapshot_are_byte_identical']
-            gateway=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromName('test_engine'),
-                unittest.TestSuite(protocol.ProtocolTests(n) for n in protocol_names)])
+        if all(value['ok'] for value in dependencies.values()):
+            # Journal fixtures require canonical temp paths (Mac /tmp resolves to /private/tmp).
+            tempfile.tempdir='/private/tmp'
+            gateway,excluded=gateway_selection(staged)
             gateway_result=unittest.TextTestRunner(verbosity=2).run(gateway)
-            print('UPSTREAM_GATEWAY_PURE_SELECTED',gateway_result.testsRun,'successful',gateway_result.wasSuccessful())
+            print('UPSTREAM_GATEWAY_SELECTED',gateway_result.testsRun,'failures',len(gateway_result.failures),
+                  'errors',len(gateway_result.errors),'skipped',len(gateway_result.skipped))
+            for name,reason in excluded.items():print('GATEWAY_NOT_SELECTED',name,reason)
             if not gateway_result.wasSuccessful():return 1
     for name,reason in EXCLUDED_AGENT_TESTS.items():print('UPSTREAM_NOT_SELECTED',name,reason)
-    missing=[name for name in ('jsonschema','yaml','paho') if importlib.util.find_spec(name) is None]
-    print('GATEWAY_DEPENDENCY_LIMITATIONS: '+','.join(missing))
-    if 'jsonschema' in missing:print('GATEWAY_UPSTREAM_NOT_RUN: jsonschema required by protocol/engine/journal and observation tests')
-    print('GATEWAY_C8_OBSERVATION_NOT_RUN: requires reviewed dependency set and Linux pidfd/proc test environment; no replacements installed')
-    print('GATEWAY_NOT_SELECTED: protocol source-schema-file test (docs/contracts source not exported); test_journal.py not exported; deployment files not exported')
+    print('GATEWAY_DEPENDENCIES',json.dumps(dependencies,sort_keys=True))
+    if gateway_result is None:print('GATEWAY_UPSTREAM_NOT_RUN: exact pinned dependencies unavailable')
+    print('GATEWAY_NOT_SELECTED: five test_deployment tests (six deployment templates not exported); test_journal.py not exported')
     print('UPSTREAM_AGENT_SELECTED',result.testsRun,'failures',len(result.failures),'errors',len(result.errors),'skipped',len(result.skipped))
-    return 0 if result.wasSuccessful() else 1
+    if not result.wasSuccessful():return 1
+    if require_gateway:
+        print('NO_GO: full Gateway regression incomplete (Linux/owner-path tests and missing deployment source)')
+        return 2
+    return 0
 
 
 if __name__=='__main__':
@@ -91,9 +133,10 @@ if __name__=='__main__':
     parser.add_argument('--robot-source',type=Path,default=DEFAULT_SOURCE)
     parser.add_argument('--agent-supplement',type=Path,default=DEFAULT_SUPPLEMENT)
     parser.add_argument('--observation-source',type=Path,default=DEFAULT_OBSERVATION)
+    parser.add_argument('--require-gateway',action='store_true',help='Exit 2 if full Gateway verification remains blocked')
     args=parser.parse_args()
     sys.addaudithook(forbid_runtime)
-    try:raise SystemExit(run(args.robot_source,args.agent_supplement,args.observation_source))
+    try:raise SystemExit(run(args.robot_source,args.agent_supplement,args.observation_source,args.require_gateway))
     except Exception:
-        print('NO_GO: reviewed upstream Agent verification failed.',file=sys.stderr)
+        print('NO_GO: reviewed upstream verification failed.',file=sys.stderr)
         raise SystemExit(1)

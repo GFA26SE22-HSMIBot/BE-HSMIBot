@@ -1,7 +1,7 @@
 # C8 Backend ↔ Robot observation handoff — 2026-10-26
 
 **Offline coordination implemented; C8-LIVE remains NO_GO.** Backend baseline:
-`b129865312f81ea956ddf6667337058294fcac97`, branch `feat/mqtt-robot-integration`.
+`1218e08478869f16724f13cb1a5d57ff260d0272`, branch `feat/mqtt-robot-integration`.
 No SSH, Docker, ROS, Broker, Gateway, Agent or Backend live process was started; no MQTT command,
 credential/private config/journal access, staging DB write or migration was performed. Production
 MQTT, migrations and C7 source/evidence are unchanged. Robot exports remain read-only outside Git.
@@ -18,6 +18,9 @@ Authoritative Robot repository is `GFA26SE22-HSMIBot`, branch `feat/mqtt-robot-i
 | `agent-supplement-source` | same Agent base | 11 | `8fcb234177520c6c7aa01b9c743363c8a92a0b52751dca5e7125450509aff5de` |
 | `observation-source` | `3785029b1d63d8b1bbbddebf7e98803b89bdae22` | 8 | `4803f74764475e4641eb9a45f74a2659c5f5a17595ae4bcda85e8b3d7b19df7c` |
 
+The concise executable [preflight plan](c8-preflight.md) separates pre-command GO requirements from
+result/ACKED/exit evidence collected only during or after the attempt.
+
 All 46 supplied file entries match their archive bytes and pinned inventories. New observation source
 supersedes exactly five older paths: `ops/mqtt/C8-WAIT-GATEWAY.md`, `ops/mqtt/compose.c8.yaml`,
 `ops/mqtt/c8_agent_owner.py`, Gateway `__main__.py` and Gateway `test/test_c8.py`. The merged source has
@@ -27,8 +30,10 @@ found. The three source locks record only paths/hashes/provenance; no Robot sour
 Association with Git commits is supplied provenance; these archives do not contain Git objects.
 
 `scripts/c8_source.py verify_all()` verifies all archives/exports and overlay precedence before tests.
-The upstream runner stages the merged reviewed files only in an ephemeral external directory, uses
-`-B` and removes that directory. Exports are neither imported in place nor modified. Process/network/
+The upstream runner stages the merged reviewed files plus the actual Backend MQTT schema reference
+in an ephemeral external directory, uses `-B` and removes that directory. The reference occupies the
+upstream test's expected docs/contracts path; its bytes are already checked against the pinned Robot
+packaged schema. No missing Robot deployment template is synthesized. Exports are neither imported in place nor modified. Process/network/
 device/private-state access is blocked in the upstream runner. No dependency was installed.
 
 ## Verified observation mapping
@@ -198,13 +203,14 @@ supplement manifest, which is fully satisfied. Do not reuse C7 Mock lifecycle/ob
 Maven runs `-o` with allowlisted environment, disabled .env imports and isolated in-memory H2 tests;
 no PostgreSQL, socket listener or live transport test is selected.
 
-Current selected result: **92 Java + 45 Backend Python + 11 upstream Agent Python PASS**, zero
-failures/errors/skips in these selections. Java includes twelve new observation coordination tests:
+Current selected result: **92 Java + 47 Backend Python + 11 upstream Agent + 93 upstream Gateway Python PASS**, zero
+failures/errors/skips in these selections. Java includes twelve observation coordination tests:
 owned success/one-shot cleanup, source interlock, readiness timeout, mismatched IDs/types, snapshot
 replay/staleness/identity/epoch loss, observer/custody loss, ACK hash/mapping/failure, pending-WAL-style
 inspector refusal, stop timeout, wrong container/restarts/OOM, Agent identity/exit/launch timeout,
 primary-error retention and post-stop deadline/publication fencing. Pending WAL is a simulated CLI
-failure here, not an actual runtime journal inspection. Python adds three source/overlay/CLI tests.
+failure here, not an actual runtime journal inspection. Python includes source/overlay/CLI tests plus
+two essential checks for exact dependency versions and complete, explicitly excluded Mac test selection.
 Existing C7/MQTT and V1–V39 regressions pass. `git diff --check` passes; source hashes remain unchanged.
 
 The eleven unchanged upstream Agent tests run actual admission/registry/dispatcher/ConditionStep/
@@ -212,15 +218,37 @@ StepResult/pipeline code with exported fake ROS/manual executor/sleep. The same 
 Agent tests remain unselected (missing agent_node.py/setup.py/realtime_protocol.py outside the WAIT
 closure). No additional Agent runtime source is missing.
 
-**Gateway upstream tests were not run on this Mac:** jsonschema, PyYAML and Paho are absent. Protocol/
-Engine/Journal/observation imports require jsonschema; test_c8/test_c8_observation also import yaml;
-transport requires Paho. No fake validator or dependency download was used. Reviewed pins are
-jsonschema 4.19.2, paho-mqtt 2.1.0 and runbook PyYAML 6.0.2. rclpy/std_msgs are absent too; selected
-Agent tests supply their reviewed fakes. Observation pidfd/proc tests also need the reviewed Linux
-fixture environment. The runner can select exported pure Engine/Protocol tests when jsonschema is
-available; the original source-schema-file test, unexported test_journal.py and deployment-file tests
-are not selected. The new Robot runbook's 367-pass/18-blocked report is historical Robot evidence,
-not a result reproduced here. Do not start Docker to obtain a test environment under this task.
+**Gateway dependency blocker resolved for this task:** user explicitly approved only jsonschema==4.19.2,
+PyYAML==6.0.2, paho-mqtt==2.1.0 and required dependencies in a disposable /private/tmp venv. Installed
+versions were verified; `pip check` passed. Runtime dependencies resolved to attrs 26.1.0,
+jsonschema-specifications 2025.9.1, referencing 0.37.0 and rpds-py 2026.9.1. These are this Mac's resolved
+versions, not new Robot pins. PyYAML built for existing Python 3.14.6; no global/project environment
+or Robot source was modified. The disposable environment was removed after testing; useful logs
+remain outside Git. Exact summaries: [c8-upstream-verification.json](c8-upstream-verification.json).
+
+| Exported Gateway suite | Passed on Mac |
+| --- | --- |
+| Protocol (actual Backend schema reference) | 12 |
+| Engine/durability/recovery | 29 |
+| Config/authority/ROS containment/actual pipeline | 14 |
+| Real pinned Paho API with mocked client/network | 13 |
+| C8 including actual WAIT → ACKED and lossless IDs | 15 |
+| Portable observation/ACK/WAL/ownership cases using synthetic temporary SQLite | 10 |
+| Total selected | **93; zero failures/errors/skips** |
+
+Full Gateway discovery is still **incomplete**: six named Linux/owner-path tests and five deployment
+tests were not selected, not counted as passes/skips. The six exact names/reasons are in the JSON
+summary and runner output; Mac lacks pidfd APIs and real /proc, and the fixed Agent owner path must
+not be touched to fake coverage. Deployment tests require six unexported source templates listed in
+the summary; `test_journal.py` is also unexported, with no certified count. No Linux API stub,
+validator replacement or synthetic deployment file was introduced. Source-reported Robot counts are
+historical, not a reproduced full-suite result here.
+
+With an approved pinned environment, `scripts/c8_upstream.py --require-gateway` runs the selection
+then returns **2 / NO_GO** for the unresolved full-suite coverage. `scripts/c8.py offline` reports only
+selected tests passing and never grants live readiness. See the preflight plan for exact temporary
+environment commands and cleanup. Existing system Python remains without these dependencies after
+cleanup; do not silently install them on a future invocation.
 
 ## Future Pi interfaces — verified syntax, NOT authorized or executed
 
@@ -286,8 +314,10 @@ WAL is NO_GO. Do not chmod/chown, construct a writer, bypass WAL or escalate aut
    helper execution, exclusive principals/participants, observer continuity, command time budgets and
    evidence origin. Default blocked methods or arbitrary saved JSON cannot meet these conditions.
    No new Robot protocol/Agent modification is required by the verified observation interfaces.
-2. Complete the existing Gateway/actual-Agent/observation/transport regressions in a reviewed pinned
-   offline environment. Mac tests above do not certify those suites or real Linux pidfd behavior.
+2. The pinned Mac Gateway selection now passes, including transport and actual Agent → ACKED. Close
+   remaining Linux/owner-path coverage in a reviewed isolated Linux fixture environment. Missing
+   deployment sources and unexported test_journal.py must be obtained/reviewed if claiming full Gateway
+   discovery; no missing template may be guessed. Mac success does not certify native pidfd behavior.
 3. Verify current broker health/DNS/TLS/ACL, exclusive credentials and canonical DB ownership/history,
    clocks/authority expiry, ARM64 image containing 3785029, Humble/CycloneDDS compatibility, retained
    benign ROS container, exact staged closure and loopback two-node graph. Historical Robot runbook
@@ -297,7 +327,7 @@ WAL is NO_GO. Do not chmod/chown, construct a writer, bypass WAL or escalate aut
    dedicated persistent state and fresh transient snapshot/evidence directories. The operator-reported
    disabled/null-ID staging config must remain disabled until all live gates pass. No C7 IDs/evidence,
    mock/synthetic success adapter, hardware action, direct terminal publication or blind retry.
-5. Acceptance needs all four matching MQTT v1 messages, production durable terminal state/one attempt,
+5. The following are acceptance evidence, not pre-run requirements: all four matching MQTT v1 messages, production durable terminal state/one attempt,
    actual ROS event/private-ID mapping, successful post-stop ACKED hash inspection, exact-container
    clean exit, original pidfd exit and foreground launch status. Inspectors retain
    live_execution_verified=false: only this combined owned evidence can establish live acceptance.
