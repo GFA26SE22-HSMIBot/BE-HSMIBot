@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, LOCK, SUPPLEMENT_LOCK, verify_pair
+from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, LOCK, SUPPLEMENT_LOCK, OBSERVATION_LOCK, verify_all
 import json
 
 AGENT_TESTS = (
@@ -44,14 +44,14 @@ def forbid_runtime(event,args):
             raise RuntimeError('C8_UPSTREAM_PRIVATE_OR_DEVICE_IO_FORBIDDEN')
 
 
-def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT):
-    verify_pair(source,supplement)
+def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION):
+    verify_all(source,supplement,observation)
     sys.dont_write_bytecode=True
-    # Copies only the 38 reviewed files into an ephemeral external tree. No source patching,
+    # Latest reviewed observation files overwrite old copies in this temporary tree only.
     # .git, credentials or runtime state. Fixture __file__/ROOT then resolve naturally.
     with tempfile.TemporaryDirectory(prefix='c8-reviewed-upstream-',dir='/private/tmp') as directory:
         staged=Path(directory)
-        for root,lock in ((Path(source),LOCK),(Path(supplement),SUPPLEMENT_LOCK)):
+        for root,lock in ((Path(source),LOCK),(Path(supplement),SUPPLEMENT_LOCK),(Path(observation),OBSERVATION_LOCK)):
             for name in json.loads(lock.read_text())['files']:
                 target=staged/name;target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copyfile(root/name,target)
@@ -64,10 +64,24 @@ def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT):
             raise RuntimeError('C8_UPSTREAM_TEST_INVENTORY_CHANGED')
         suite=unittest.TestSuite(cls(name) for name in AGENT_TESTS)
         result=unittest.TextTestRunner(verbosity=2).run(suite)
+        # Pure exported tests require no ROS/services or unexported deployment files.
+        # Observation/C8 integration additionally requires Linux pidfd/proc and PyYAML.
+        if importlib.util.find_spec('jsonschema') is not None:
+            sys.path[:0]=[str(staged/'ros2_ws/src/robot_mqtt_gateway'),str(staged/'ros2_ws/src/robot_mqtt_gateway/test')]
+            protocol=__import__('test_protocol')
+            protocol_names=[n for n in unittest.defaultTestLoader.getTestCaseNames(protocol.ProtocolTests)
+                            if n!='test_supplied_schema_and_packaged_snapshot_are_byte_identical']
+            gateway=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromName('test_engine'),
+                unittest.TestSuite(protocol.ProtocolTests(n) for n in protocol_names)])
+            gateway_result=unittest.TextTestRunner(verbosity=2).run(gateway)
+            print('UPSTREAM_GATEWAY_PURE_SELECTED',gateway_result.testsRun,'successful',gateway_result.wasSuccessful())
+            if not gateway_result.wasSuccessful():return 1
     for name,reason in EXCLUDED_AGENT_TESTS.items():print('UPSTREAM_NOT_SELECTED',name,reason)
     missing=[name for name in ('jsonschema','yaml','paho') if importlib.util.find_spec(name) is None]
-    print('GATEWAY_UPSTREAM_NOT_RUN: missing local dependencies='+','.join(missing)
-          if missing else 'GATEWAY_UPSTREAM_NOT_RUN: selected runner covers Agent only; use reviewed Gateway test selection')
+    print('GATEWAY_DEPENDENCY_LIMITATIONS: '+','.join(missing))
+    if 'jsonschema' in missing:print('GATEWAY_UPSTREAM_NOT_RUN: jsonschema required by protocol/engine/journal and observation tests')
+    print('GATEWAY_C8_OBSERVATION_NOT_RUN: requires reviewed dependency set and Linux pidfd/proc test environment; no replacements installed')
+    print('GATEWAY_NOT_SELECTED: protocol source-schema-file test (docs/contracts source not exported); test_journal.py not exported; deployment files not exported')
     print('UPSTREAM_AGENT_SELECTED',result.testsRun,'failures',len(result.failures),'errors',len(result.errors),'skipped',len(result.skipped))
     return 0 if result.wasSuccessful() else 1
 
@@ -76,9 +90,10 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--robot-source',type=Path,default=DEFAULT_SOURCE)
     parser.add_argument('--agent-supplement',type=Path,default=DEFAULT_SUPPLEMENT)
+    parser.add_argument('--observation-source',type=Path,default=DEFAULT_OBSERVATION)
     args=parser.parse_args()
     sys.addaudithook(forbid_runtime)
-    try:raise SystemExit(run(args.robot_source,args.agent_supplement))
+    try:raise SystemExit(run(args.robot_source,args.agent_supplement,args.observation_source))
     except Exception:
         print('NO_GO: reviewed upstream Agent verification failed.',file=sys.stderr)
         raise SystemExit(1)

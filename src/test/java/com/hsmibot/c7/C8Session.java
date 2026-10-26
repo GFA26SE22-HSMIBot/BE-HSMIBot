@@ -30,7 +30,7 @@ final class C8Session {
     private Phase phase=Phase.NEW;
     private JsonNode handoff;
     private Permit permit;
-    private boolean prepared, published, consumed;
+    private boolean prepared, published, consumed, dispatchClosed;
     private final Clock clock;
     C8Session(Clock clock) { this.clock=clock; }
     synchronized void queued(JsonNode value) {
@@ -76,11 +76,13 @@ final class C8Session {
     }
     /** One production prepare transaction maximum, including ambiguous commit/publish failures. */
     synchronized boolean prepare(long id,boolean connected) {
+        if(dispatchClosed)return false;
         if(!connected||phase==Phase.QUEUED||phase==Phase.NEW||phase==Phase.CLOSED||phase==Phase.CLOSING||phase==Phase.SUCCEEDED)return false;
         active();require(id==handoff.path("commandId").asLong(),"C8_COMMAND_SCOPE");
         if(prepared)return false;prepared=true;return true;
     }
     synchronized void publication(String payload) {
+        require(!dispatchClosed,"C8_DISPATCH_CLOSED");
         active();require(prepared&&!published,"C8_NO_BLIND_RETRY");
         require(JSON.readTree(payload).equals(handoff.path("command")),"C8_COMMAND_CHANGED");published=true;
     }
@@ -114,7 +116,13 @@ final class C8Session {
             while(true) {
                 active();backend.healthy();robot.healthy(ready);
                 require(nanos.getAsLong()<deadline,"C8_RESULT_TIMEOUT");
-                if(backend.committed()&&robot.resultAckPersisted(handoff.deepCopy()))break;
+                if(backend.committed()) {
+                    // Stop command publication before post-stop Robot inspection. Never reopen/retry.
+                    synchronized(this){dispatchClosed=true;}
+                    if(robot.resultAckPersisted(handoff.deepCopy())) {
+                        active();require(nanos.getAsLong()<deadline,"C8_RESULT_TIMEOUT");break;
+                    }
+                }
                 pause.run();
             }
             synchronized(this){phase=Phase.SUCCEEDED;}

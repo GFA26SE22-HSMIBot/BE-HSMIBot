@@ -25,6 +25,7 @@ final class C8NativeRobotSide implements C8Session.RobotSide {
         Instant gatewayStartedAt();
         Instant agentStartedAt();
         String agentOwnerStatus();
+        default boolean agentOwnerVerified(){return OWNER_STATUS.equals(agentOwnerStatus());}
         Sample latestReport();
         JsonNode acceptedRosResult();
         /** Actual commands table row; only an independently authorized collector may read live state. */
@@ -54,7 +55,7 @@ final class C8NativeRobotSide implements C8Session.RobotSide {
     }
     JsonNode report(JsonNode h,Sample sample) {
         observations.verifyOwnedSession();
-        require(OWNER_STATUS.equals(observations.agentOwnerStatus()),"C8_NATIVE_AGENT_OWNER");
+        require(observations.agentOwnerVerified(),"C8_NATIVE_AGENT_OWNER");
         require(sample!=null&&sample.collectedAt()!=null,"C8_NATIVE_REPORT_MISSING");
         Instant now=clock.instant();
         Instant queuedAt=Instant.parse(h.path("at").asText());
@@ -89,7 +90,7 @@ final class C8NativeRobotSide implements C8Session.RobotSide {
         Instant until=observations.gatewayStartedAt().plusSeconds(60);
         if(observations.agentStartedAt().plusSeconds(90).isBefore(until))until=observations.agentStartedAt().plusSeconds(90);
         // These are Backend acceptance bounds from the Robot runbook, not a native distributed lease.
-        return new C8Session.Permit(handoff.deepCopy(),sample.collectedAt(),until,OWNER_STATUS);
+        return new C8Session.Permit(handoff.deepCopy(),sample.collectedAt(),until,observations.agentOwnerStatus());
     }
     public void healthy(C8Session.Permit permit) {
         require(handoff!=null&&handoff.equals(permit.handoff()),"C8_NATIVE_SCOPE_MISMATCH");
@@ -132,11 +133,14 @@ final class C8NativeRobotSide implements C8Session.RobotSide {
         require("ROS_WAIT_RESULT_ACCEPTED".equals(event.path("event").asText())&&workflow.equals(event.path("workflow_id").asText())
                 &&row.path("ros_step").equals(event.path("step_id"))&&"SUCCEEDED".equals(event.path("status").asText())
                 &&event.path("output").equals(JSON.readTree("{\"action\":\"WAIT\",\"duration_seconds\":1,\"reason\":\"DELAY\"}")),"C8_NATIVE_ROS_RESULT");
+        require(sorted(result).toString().equals(sorted(expectedResult(h)).toString()),"C8_NATIVE_MQTT_RESULT");return true;
+    }
+    static JsonNode expectedResult(JsonNode h) {
         var expected=JSON.createObjectNode().put("schemaVersion",1).put("type","STEP_RESULT").put("robotId","hsmibot")
                 .put("commandId",h.path("commandId").asLong()).put("workflowRunId",h.path("workflowRunId").asLong())
                 .put("stepRunId",h.path("stepRunId").asLong()).put("status","SUCCEEDED");
         expected.putObject("output").put("duration_seconds",1);expected.putNull("error");
-        require(sorted(result).toString().equals(sorted(expected).toString()),"C8_NATIVE_MQTT_RESULT");return true;
+        return expected;
     }
     /** Produces a disabled projection of the reviewed example; never reads/writes a private live config. */
     static JsonNode gatewayConfig(JsonNode example,JsonNode h) {

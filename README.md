@@ -637,9 +637,10 @@ Legacy WSS/G4 is a separate database lineage; raw empty-DB setup still requires 
 
 C8's source-pinned Gateway/ROS contract binding and **NO_GO** interlock are documented in
 [the C8 Backend runbook](docs/c8-backend-handoff.md). Offline tests verify the external Robot export,
-native readiness/result correlation and production Backend persistence. The complete WAIT-only Agent
-import closure is verified and selected upstream Agent tests run offline. Gateway test dependencies
-and owned live collection/launch/recovery evidence remain required before live execution.
+native readiness/result correlation and production Backend persistence. The three verified Robot exports
+now bind fresh process snapshots, original Agent exit, exact Gateway shutdown and post-stop ACKED hashes.
+The complete WAIT-only Agent import closure and selected upstream Agent tests pass offline. Gateway
+test dependencies and an authorized owned live runner/evidence remain required before live execution.
 The exact nine-file supplement is listed in [the export allowlist](docs/c8-agent-source-export.txt)
 and printed by `python3 -B scripts/c8.py export-list`; runtime operations stay blocked.
 

@@ -12,8 +12,10 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = Path(os.environ.get('C8_ROBOT_SOURCE', ROOT.parent / 'C8-robot-source-handoff' / 'source'))
 DEFAULT_SUPPLEMENT = Path(os.environ.get('C8_AGENT_SUPPLEMENT', ROOT.parent / 'C8-robot-source-handoff' / 'agent-supplement-source'))
+DEFAULT_OBSERVATION = Path(os.environ.get('C8_OBSERVATION_SOURCE', ROOT.parent / 'C8-robot-source-handoff' / 'observation-source'))
 LOCK = ROOT / 'docs/c8-robot-source-lock.json'
 SUPPLEMENT_LOCK = ROOT / 'docs/c8-agent-supplement-lock.json'
+OBSERVATION_LOCK = ROOT / 'docs/c8-observation-source-lock.json'
 AGENT = 'ros2_ws/src/robot_agent/robot_agent/'
 
 
@@ -138,3 +140,17 @@ def verify_pair(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT):
     return dict(commit=original['commit'],filesVerified=original['filesVerified']+len(extra),
                 archiveSha256=original['archiveSha256'],supplementArchiveSha256=lock['archiveSha256'],
                 missingAgentClosure=[],agentImportGraph=edges,agentExternalImports=sorted(externals),live_ready=False)
+
+
+def verify_all(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION):
+    proof=verify_pair(source,supplement)
+    lock,files=_verify_export(observation,OBSERVATION_LOCK,'hsmibot-c8-observation-3785029.tar.gz')
+    require(lock['baseCommit']==proof['commit'],'C8_OBSERVATION_BASE_MISMATCH')
+    base=set(json.loads(LOCK.read_text())['files'])|set(json.loads(SUPPLEMENT_LOCK.read_text())['files'])
+    superseded=sorted(base&set(files))
+    require(superseded==sorted(('ops/mqtt/C8-WAIT-GATEWAY.md','ops/mqtt/compose.c8.yaml',
+        'ops/mqtt/c8_agent_owner.py','ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/__main__.py',
+        'ros2_ws/src/robot_mqtt_gateway/test/test_c8.py')),'C8_OBSERVATION_OVERLAY_MISMATCH')
+    return dict(proof,observationCommit=lock['commit'],observationArchiveSha256=lock['archiveSha256'],
+                filesVerified=proof['filesVerified']+len(files),effectiveFiles=len(base|set(files)),
+                supersededFiles=superseded)

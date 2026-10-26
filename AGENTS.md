@@ -678,3 +678,24 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
 - C8-LIVE vẫn NO_GO: chưa có authorized owned collector/launcher, durable ACKED observation, actual Agent
   exit và same-container Gateway stopped proof. Runbook nêu path observation hiện có và đề xuất Robot helper
   tối thiểu có điều kiện nếu chỉ dùng stdout/status; không sửa Agent execution/MQTT để tạo evidence giả.
+
+## C8 Backend ↔ Robot Observation Integration — 2026-10-26
+
+- Observation export Robot 3785029b1d63d8b1bbbddebf7e98803b89bdae22 khớp archive SHA256
+  4803f74764475e4641eb9a45f74a2659c5f5a17595ae4bcda85e8b3d7b19df7c. Review đủ 8 file,
+  supersede đúng 5 path cũ; tổng 46 entry / 41 file effective từ ba export vẫn nguyên ngoài Git Backend.
+- C8ObservationCoordinator test-scope dùng lại native readiness, strict tuple và production fixture/outbox/
+  inbox: pin snapshot instance/PID/start/epoch, giữ freshness khi duplicate, xác minh observer Agent trước
+  dispatch; sau Backend commit đóng gate, stop/wait exact Gateway, kiểm metadata, down original PID/start,
+  giữ pidfd exit + launch status, rồi so ACKED summary hash/ROS mapping sau stop. Không dựng journal row giả.
+- Native Agent exit_code=null chỉ chứng minh đã thoát; cần launch status 0 riêng. status exit 2 không phải
+  exit proof. ACK inspector đòi uid 10001/lock/writer stopped/WAL sạch; live_execution_verified vẫn false.
+  Cleanup/inspection one-shot, bounded, giữ lỗi gốc và cleanup errors; không nới acceptance deadline.
+- CLI live và default Port vẫn bị chặn. Không SSH/Docker/ROS/MQTT/Backend live, đọc credentials/config/
+  journal runtime, staging write hoặc migration. Production MQTT, migrations và C7 code/evidence giữ nguyên.
+- Selected regression: 92 Java + 45 Python Backend + 11 upstream Agent pass, 0 failure/error/skip.
+  Gateway upstream chưa chạy tại Mac: thiếu jsonschema/PyYAML/Paho và môi trường Linux pidfd/proc cho
+  observation tests; không download/install/stub dependency. Ba Agent normal/historical test vẫn không chọn.
+- C8-LIVE NO_GO: cần authorized owned Port/launcher, pinned offline Gateway/observation/transport regression,
+  current custody/readiness/TLS/ACL/DB/clock/DDS/image và actual tuple/result/ACKED/exit evidence. Source
+  observation gap đã có interface; không cần sửa Agent execution hoặc MQTT protocol để tạo evidence.
