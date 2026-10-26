@@ -639,6 +639,8 @@ C8's source-pinned Gateway/ROS contract binding and **NO_GO** interlock are docu
 [the C8 Backend runbook](docs/c8-backend-handoff.md). Offline tests verify the external Robot export,
 native readiness/result correlation and production Backend persistence. The missing Agent import
 closure and owned live collection/launch/recovery wiring remain required before live execution.
+The exact nine-file supplement is listed in [the export allowlist](docs/c8-agent-source-export.txt)
+and printed by `python3 -B scripts/c8.py export-list`; runtime operations stay blocked.
 
 C7 Mac preparation and the phased Spring Boot/PostgreSQL/MQTT test are documented in
 [the C7 runbook](docs/c7-mqtt-e2e.md). The harness exports committed QUEUED IDs, waits for actual

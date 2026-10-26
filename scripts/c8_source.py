@@ -5,19 +5,39 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = Path(os.environ.get('C8_ROBOT_SOURCE', ROOT.parent / 'C8-robot-source-handoff' / 'source'))
 LOCK = ROOT / 'docs/c8-robot-source-lock.json'
 AGENT = 'ros2_ws/src/robot_agent/robot_agent/'
-AGENT_CLOSURE = ('__init__.py', 'models.py', 'registry.py', 'dispatcher.py', 'request_pipeline.py',
-                 'isolated_wait.py', 'steps/__init__.py', 'steps/base.py', 'steps/condition.py')
 
 
 def require(value, code):
     if not value:
         raise ValueError(code)
+
+
+def agent_requirements(source=DEFAULT_SOURCE):
+    """Derive the allowlist from the pinned runbook, not guessed import edges in absent modules."""
+    source = Path(source)
+    lines = (source / 'ops/mqtt/C8-WAIT-GATEWAY.md').read_text().splitlines()
+    commands = [shlex.split(line.strip()) for line in lines
+                if line.strip().startswith('git archive --format=tar HEAD:ros2_ws/src/robot_agent ')]
+    require(len(commands) == 1, 'C8_AGENT_STAGING_COMMAND_REQUIRED')
+    command = commands[0]
+    paths = command[4:command.index('|')]
+    require(len(paths) == len(set(paths)) and all(p.startswith('robot_agent/') and p.endswith('.py')
+            and '..' not in Path(p).parts for p in paths), 'C8_AGENT_ALLOWLIST_INVALID')
+    staged = ['ros2_ws/src/robot_agent/' + p for p in paths]
+    node = source / AGENT / 'wait_only_test_node.py'
+    imports = sorted({'ros2_ws/src/robot_agent/' + n.module.replace('.', '/') + '.py'
+                      for n in ast.walk(ast.parse(node.read_text()))
+                      if isinstance(n, ast.ImportFrom) and n.module and n.module.startswith('robot_agent.')})
+    require(set(imports) <= set(staged), 'C8_AGENT_DIRECT_IMPORT_NOT_STAGED')
+    missing = [p for p in staged if not (source / p).is_file()]
+    return dict(missing=missing, directImports=imports, declaredStagingClosure=staged)
 
 
 def verify(source=DEFAULT_SOURCE):
@@ -61,6 +81,6 @@ def verify(source=DEFAULT_SOURCE):
     require(archived == set(files), 'C8_ARCHIVE_INVENTORY_MISMATCH')
     schema = 'ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/schema/mqtt-v1.schema.json'
     require(files[schema].read_bytes() == (ROOT / 'docs/mqtt-v1.schema.json').read_bytes(), 'C8_MQTT_SCHEMA_MISMATCH')
-    missing = [AGENT + p for p in AGENT_CLOSURE if not (source / AGENT / p).is_file()]
+    missing = agent_requirements(source)['missing']
     return dict(commit=lock['commit'], archiveSha256=lock['archiveSha256'], filesVerified=len(files),
                 missingAgentClosure=missing, live_ready=False)

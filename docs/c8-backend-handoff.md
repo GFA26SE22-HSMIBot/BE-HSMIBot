@@ -113,6 +113,82 @@ imports of registry/request_pipeline/isolated_wait in the entrypoint are unresol
 Local Python also lacks jsonschema/Paho/PyYAML; no packages were downloaded or protocol validator
 substituted. Upstream Robot Engine/Agent suites were not run. No simulated result is live ROS evidence.
 
+### Exact minimal supplementary source export
+
+[c8-agent-source-export.txt](c8-agent-source-export.txt) is the machine-readable, repository-relative
+allowlist of **exactly nine missing files**, derived from the pinned runbook's `git archive` command at
+`ops/mqtt/C8-WAIT-GATEWAY.md:244`, minus the already-exported entrypoint. No directory globs, adapters,
+credentials, runtime files or journals belong in this export. Export from commit
+`d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3`, keep it in a separate external supplement, and provide its
+archive hash/provenance. Preserve the original 27-file export and its archive/hash unchanged.
+
+`A/` means the full repository-relative prefix `ros2_ws/src/robot_agent/robot_agent/` below:
+
+| Missing file | Verified reason for requesting it |
+| --- | --- |
+| `A/isolated_wait.py` | Entrypoint line 13 directly imports WaitOnlyTestStep, admission_error and decode_request; required before the actual handler/admission can be inspected or imported |
+| `A/registry.py` | Entrypoint line 14 imports StepRegistry; lines 23–24 instantiate it and register the isolated handler |
+| `A/request_pipeline.py` | Entrypoint line 15 imports AgentRequestPipeline; the node subclasses it and calls its request-pipeline initializer |
+| `A/__init__.py` | Explicitly included in the authoritative staging command; export exact package initialization to inspect any import side effects, without assuming it is empty |
+| `A/models.py` | Explicit staging-list member; its contents/import edges are unavailable, so its purported model dependencies are not yet certified |
+| `A/dispatcher.py` | Explicit staging-list member; exported C8 test accesses `_dispatcher`, but the actual module import graph still requires this source |
+| `A/steps/__init__.py` | Explicit staging-list member; inspect exact steps-package initialization rather than assuming namespace/empty-package behavior |
+| `A/steps/base.py` | Explicit staging-list member; no readable source currently establishes its import edges or implementation |
+| `A/steps/condition.py` | Explicit staging-list member, also identified as the existing WAIT handler by the runbook's source assessment; inspect its implementation/dependencies before claiming the pipeline works |
+
+Only the first three are currently proven **direct imports**. The nine-file set is the minimal
+supplement reproducing the verified runbook's declared staging set, not a claim that the complete
+transitive Python import closure has already been inspected. The six missing modules' internal
+dependencies cannot be inferred from their names. Inspect these files after export and request another
+production source file only if a concrete import requires it. No additional production dependency is
+demonstrated by the source currently available. rclpy/std_msgs and Python dependencies are environment
+prerequisites, not extra Robot source-export paths.
+
+If choosing to rerun the **existing upstream** `robot_mqtt_gateway/test/test_c8.py`, two additional
+test-only files are demonstrably needed: `ros2_ws/src/robot_mqtt_gateway/test/helpers.py` (imported at
+line 15) and `ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py` (loaded at lines 85/98).
+They are not part of the minimal runtime nine-file manifest or required for the current Backend
+regressions. Their own transitive test dependencies remain unknown until those files are inspected.
+
+### Supported observation/recovery coordination
+
+`C8CliObservations` is a concrete in-process observation buffer for the existing native binding.
+It accepts only native report/result JSON from an independently verified owned capture channel.
+Capture sequence and capture time are internal metadata, not invented Robot fields. Identical replay
+of a capture is idempotent and never refreshes report age; sequence reuse with a changed time/body,
+out-of-order frames, wrong tuple/private IDs, epoch changes and conflicting ROS events latch review.
+A new owned report at the source's five-second cadence may refresh readiness. Storage is bounded to
+the latest report/capture and one immutable result event. Old `docker logs --tail` data cannot simply
+be assigned fresh metadata; owned/fresh collection remains an authorization and verification boundary.
+
+Existing mechanisms require **no Robot runtime code changes** to expose these limited observations:
+
+| Existing interface | What it exposes | What it cannot prove |
+| --- | --- | --- |
+| Gateway compose logs | Native five-second report and ROS_WAIT_RESULT_ACCEPTED event | Freshness/sole stream identity from a tail snapshot, durable RESULT_ACK, full numeric tuple in ROS event |
+| Agent owner `status` | Helper validated a PID/start-time/cmdline record when status is 0 | ROS readiness, exclusive host custody or completion of a particular WAIT |
+| `c8_preflight.py --status`, Docker metadata commands in the runbook | Container/network/health rejection information | Live authorization or positive readiness; preflight always returns 2 |
+| Gateway compose `stop -t 15` | Stop request command completion | Independently observed container identity/stopped state |
+| Agent owner `down` | Verified-pidfd SIGTERM was requested when exact success output is returned | Agent has exited or drained its worker |
+| Agent owner status exit 2 | No owner can be verified | Absence of an Agent: unsafe/stale records, permissions and other errors share this result |
+
+The CLI-only observer deliberately returns no journal row and cannot certify `resultAckPersisted`,
+even after a native SUCCEEDED log. There is no supported stdout/CLI application-ACK receipt to parse.
+It neither reads the journal nor invents an ACK event or journal command.
+
+Its cleanup request coordinator uses only the exact three commands already in the Robot runbook:
+Gateway stop, Agent down, Agent status. It supplies runner time budgets of 20/10/10 seconds; a future
+authorized runner must enforce them. Default execution is blocked. An uncertain Gateway stop skips
+Agent signaling; cleanup still records status if ownership was verified. Requests are one-shot;
+calling cleanup again does not rerun them. All outcomes remain `C8_NATIVE_CLEANUP_UNCONFIRMED` because
+these CLI replies alone do not establish native exit. `C8Session` attempts Backend fencing independently
+and preserves the original error plus both cleanup errors using suppressed exceptions.
+
+This source-supported parsing/request ordering does not depend on the missing Agent modules.
+**The dependency boundary is actual Agent pipeline import/execution and complete native success/exit
+proof.** Work stops there: no assumed transitive imports, live runner, journal access, process signals,
+new native evidence format or recovery guarantee is enabled.
+
 ## V38/V39 compatibility — source and historical evidence only
 
 The previous documentation treated “V38 verified” as a possible V39 conflict. V38 success does not
@@ -132,6 +208,7 @@ Use a new isolated workflow/run scope in the canonical database and preserve eve
 
 ```sh
 python3 -B scripts/c8.py offline --robot-source /Users/thanhnh/MyComputer/CapstoneFa26/C8-robot-source-handoff/source
+python3 -B scripts/c8.py export-list --robot-source /Users/thanhnh/MyComputer/CapstoneFa26/C8-robot-source-handoff/source
 python3 -B scripts/c8.py check --robot-source /Users/thanhnh/MyComputer/CapstoneFa26/C8-robot-source-handoff/source
 git diff --check
 ```
@@ -142,10 +219,17 @@ Docker, SSH, ROS, Gateway or MQTT process is selected. `check` verifies all 27 f
 returns 2 / NO_GO. `run/cancel/fenced` also return 2 without launching anything. Do not invoke
 `scripts/c7.py offline`; its PostgreSQL/live-environment checks are outside this task.
 
-Final selected verification: **69 Java + 35 Python passed, 0 failures/errors/skips**, including the
+Previous selected verification: **69 Java + 35 Python passed, 0 failures/errors/skips**, including the
 native binding, production commit-before-ACK/duplicate path, cancellation/reconnect/timeout cases,
 source integrity and V1–V39 discovery/hash checks. `git diff --check` passed. All 27 exported files still
 match the pinned archive. Actual Robot Engine/Agent and live E2E suites were not executed.
+
+C8-FINAL-OFFLINE-INTEGRATION verification: **80 Java + 38 Python passed, 0 failures/errors/skips**.
+The added coverage includes initial disconnected epoch 0, capture replay/retimestamping, tuple/epoch
+failure, immutable duplicate/conflicting ROS events, readiness timeout and Backend cancellation,
+cleanup ordering/budgets/no blind retries, blocked default execution and retention of original plus
+Backend/native cleanup failures. Manifest derivation and the two conditional test-only dependencies
+are checked against the pinned source. `git diff --check` passed; all 27 exported files remain unchanged.
 
 ## Future Pi commands — verified syntax, NOT authorized/executed here
 
@@ -204,7 +288,10 @@ docker exec -u ubuntu gfa26se22-hsmibot-ros python3 -B /tmp/hsmibot-c8-agent-own
 docker exec -u ubuntu gfa26se22-hsmibot-ros python3 -B /tmp/hsmibot-c8-agent-owner.py status
 ```
 
-After shutdown require `NO_VERIFIED_WAIT_AGENT_OWNER` / exit 2. Close Backend MQTT/application before
+After shutdown the runbook expects `NO_VERIFIED_WAIT_AGENT_OWNER` / exit 2, but this is **not sufficient
+exit proof**: `c8_agent_owner.py` uses the same output for unsafe/stale records and inspection failures.
+Require independently owned exit/stopped-state verification before marking native cleanup complete.
+Without it retain CLEANUP_REQUIRED/NO_GO. Close Backend MQTT/application before
 releasing its canonical DB lock. Stop the retained ROS container only if this C8 session started it
 and no other owner adopted it; broker operations remain separately owned/authorized. Leave Gateway
 stopped/restart disabled and restore external enabled=false under live authorization. Preserve C8
@@ -221,9 +308,11 @@ private directory and all gates again. Native uncertain restart becomes FAILED o
 
 - Obtain/review the nine missing pure Agent files and use reviewed offline dependencies to exercise
   the actual Agent/Gateway pipeline. Current tests establish Backend and native-shape compatibility.
-- Implement and test an owned, bounded live observation/recovery collector and launcher, including
-  fresh report capture, Agent/Gateway singleton checks, ACKED journal observation, signal/crash cleanup
-  and reconnection fencing. No such native remote collector interface is present in this export.
+- Authorize and verify an owned, bounded live capture/runner and launcher. The offline observation
+  buffer, duplicate/epoch fencing and cleanup-request ordering are implemented; actual collection,
+  singleton/exit proof and ACKED journal observation remain blocked. No native remote application-ACK
+  or unambiguous exit receipt exists in this export; identify a separately reviewed observation path
+  rather than guessing a CLI or treating failed owner verification as success.
 - Separately authorize live operations; verify current broker/ACL/TLS/DNS, principal custody, canonical
   DB/history, clocks, loopback DDS/graph containment, benign ROS PID1 and current robot/process ownership.
   Reported prior ARM64/dependency success is historical, not current session readiness.

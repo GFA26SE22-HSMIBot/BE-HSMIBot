@@ -638,3 +638,24 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
 - Kiểm chứng selected cuối: 69 Java + 35 Python pass, 0 failure/error/skip; gồm native report/64-bit ID,
   mapping/fingerprint/ACKED, timeout/epoch/ownership loss, production commit-before-ACK/duplicates và
   MigrationDiscoveryTest. `git diff --check` pass; 27 file export vẫn khớp archive, live vẫn NO_GO.
+
+## C8 Final Offline Integration — 2026-10-26
+
+- Allowlist 9 file Agent còn thiếu được suy ra từ lệnh git archive trong runbook Robot đã pin;
+  chỉ isolated_wait/registry/request_pipeline được chứng minh là direct import. Sáu file còn lại thuộc
+  staging closure khai báo, chưa khẳng định import graph bên trong khi source chưa được export.
+  Manifest docs/c8-agent-source-export.txt và `scripts/c8.py export-list` chứa đúng path repo-relative.
+  Test upstream còn thiếu helpers.py và test_isolated_wait_agent.py theo import/load_source thật;
+  hai file test này không nằm trong manifest runtime tối thiểu.
+- C8CliObservations buffer native report/result trên owned stream, sequence/capture metadata nội bộ;
+  duplicate không gia hạn freshness, epoch/ID/conflicting result sai bị latch, epoch 0 disconnected
+  chỉ chờ connection đầu tiên. Không đọc journal và không suy diễn RESULT_ACK từ stdout.
+- Cleanup chỉ phối hợp request Gateway stop -> Agent down -> status với budget 20/10/10s; runner mặc
+  định bị chặn, không thực thi Docker. Stop request/status exit 2 không chứng minh native exit;
+  luôn giữ C8_NATIVE_CLEANUP_UNCONFIRMED nếu chỉ có CLI evidence. Session giữ nguyên lỗi gốc cùng cả
+  lỗi cleanup Backend/native, không retry mù. Không mở rộng đảm bảo recovery của Robot.
+- Dừng tại boundary cần Agent modules để import/chạy pipeline thực và cần authorized owned collector
+  để chứng minh current custody/freshness/ACKED/exit. Source export, C7 evidence/code, production và
+  migration không thay đổi; không SSH/runtime/credentials/private config/journal hoặc staging writes.
+- Kiểm chứng cuối: 80 Java + 38 Python pass, 0 failure/error/skip; `git diff --check` pass,
+  27 file export vẫn khớp archive. CLI live vẫn bị chặn; chưa nhập/chạy Agent pipeline thực.

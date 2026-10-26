@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import os
 import sys
 from pathlib import Path
@@ -13,6 +14,12 @@ spec.loader.exec_module(c8)
 
 
 class C8InterlockTest(unittest.TestCase):
+    def test_export_list_prints_only_the_verified_nine_source_paths_without_launch(self):
+        with patch.object(c8.subprocess,"run") as launch, patch('sys.stdout',new_callable=io.StringIO) as output:
+            self.assertEqual(c8.main(['export-list']),0)
+            self.assertEqual(output.getvalue().splitlines(),(c8.ROOT/'docs/c8-agent-source-export.txt').read_text().splitlines())
+            launch.assert_not_called()
+
     def test_all_runtime_operations_refuse_without_starting_any_process(self):
         for mode in ("check", "run", "cancel", "fenced"):
             with patch.object(c8.subprocess, "run") as launch:

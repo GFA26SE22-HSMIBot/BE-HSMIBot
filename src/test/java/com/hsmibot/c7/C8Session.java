@@ -100,6 +100,7 @@ final class C8Session {
         robot.requireVerifiedContract();
         synchronized(this){require(!consumed&&phase==Phase.NEW,"C8_ATTEMPT_ALREADY_USED");consumed=true;}
         boolean scoped=false;
+        Throwable primary=null;
         try {
             scoped=true;queued(backend.createQueued());
             long deadline=nanos.getAsLong()+Duration.ofSeconds(30).toNanos();
@@ -117,10 +118,18 @@ final class C8Session {
                 pause.run();
             }
             synchronized(this){phase=Phase.SUCCEEDED;}
+        } catch(RuntimeException|Error e) {
+            primary=e;throw e;
         } finally {
             // Each branch executes even when the other cleanup fails. Never automatically restart.
-            try { if(scoped)close(backend::cancelAndFence); }
-            finally { robot.stopAndFence(); }
+            Throwable cleanup=null;
+            try {if(scoped)close(backend::cancelAndFence);}catch(RuntimeException|Error e){cleanup=e;}
+            try {robot.stopAndFence();}catch(RuntimeException|Error e){if(cleanup==null)cleanup=e;else cleanup.addSuppressed(e);}
+            if(cleanup!=null) {
+                if(primary!=null)primary.addSuppressed(cleanup);
+                else if(cleanup instanceof Error error)throw error;
+                else throw (RuntimeException)cleanup;
+            }
         }
     }
 }

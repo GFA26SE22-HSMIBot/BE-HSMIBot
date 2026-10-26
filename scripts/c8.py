@@ -5,12 +5,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from c8_source import DEFAULT_SOURCE, verify
+from c8_source import DEFAULT_SOURCE, agent_requirements, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 ROBOT_COMMIT = "d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3"
 JAVA_TESTS = ",".join((
-    "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
+    "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
     "C7OrchestrationTest", "MqttContractTest", "MqttIntegrationContractTest", "MigrationDiscoveryTest"))
 
 
@@ -29,11 +29,15 @@ def offline(source=DEFAULT_SOURCE):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("offline", "check", "run", "cancel", "fenced"))
+    parser.add_argument("mode", choices=("offline", "export-list", "check", "run", "cancel", "fenced"))
     parser.add_argument("--robot-source", type=Path, default=DEFAULT_SOURCE)
     args = parser.parse_args(argv)
     if args.mode == "offline":
         offline(args.robot_source)
+        return 0
+    if args.mode == "export-list":
+        verify(args.robot_source)
+        print('\n'.join(agent_requirements(args.robot_source)['missing']))
         return 0
     if args.mode == "check":
         proof = verify(args.robot_source)

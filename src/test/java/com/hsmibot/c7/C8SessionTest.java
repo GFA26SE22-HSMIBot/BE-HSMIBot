@@ -100,9 +100,21 @@ class C8SessionTest {
             public C8Session.Permit poll(JsonNode h){throw new IllegalStateException("NOT_READY");}
             public void cancelAndFence(){throw new IllegalStateException("DB_UNAVAILABLE");}
         };
-        assertThatThrownBy(()->s.run(io,io,()->0,()->{})).hasMessage("DB_UNAVAILABLE");assertThat(io.stopped).isTrue();
+        assertThatThrownBy(()->s.run(io,io,()->0,()->{})).hasMessage("NOT_READY")
+                .hasSuppressedException(new IllegalStateException("DB_UNAVAILABLE"));assertThat(io.stopped).isTrue();
         assertThat(s.prepare(3,true)).isFalse();var fenced=new AtomicInteger();s.close(fenced::incrementAndGet);s.close(fenced::incrementAndGet);
         assertThat(fenced).hasValue(1);
+    }
+    @Test void primaryFailureAndBothUnconfirmedCleanupBranchesAreRetained() {
+        var io=new Simulation(){
+            public C8Session.Permit poll(JsonNode h){throw new IllegalStateException("READINESS_FAILED");}
+            public void cancelAndFence(){throw new IllegalStateException("BACKEND_FENCE_UNCONFIRMED");}
+            public void stopAndFence(){throw new IllegalStateException("NATIVE_CLEANUP_UNCONFIRMED");}
+        };
+        var error=catchThrowable(()->new C8Session(Clock.fixed(NOW,ZoneOffset.UTC)).run(io,io,()->0,()->{}));
+        assertThat(error).hasMessage("READINESS_FAILED");assertThat(error.getSuppressed()).hasSize(1);
+        assertThat(error.getSuppressed()[0]).hasMessage("BACKEND_FENCE_UNCONFIRMED")
+                .hasSuppressedException(new IllegalStateException("NATIVE_CLEANUP_UNCONFIRMED"));
     }
     @Test void leaseExpiryBlocksDispatch() {
         var time=new AtomicReference<>(NOW);

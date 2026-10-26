@@ -7,10 +7,29 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from c8_source import DEFAULT_SOURCE, ROOT, verify
+from c8_source import DEFAULT_SOURCE, ROOT, agent_requirements, verify
 
 
 class C8SourceReviewTest(unittest.TestCase):
+    def test_minimal_manifest_is_derived_from_verified_staging_command_and_direct_imports(self):
+        requirements=agent_requirements()
+        manifest=(ROOT/'docs/c8-agent-source-export.txt').read_text().splitlines()
+        self.assertEqual(manifest,requirements['missing'])
+        self.assertEqual(len(manifest),9)
+        self.assertEqual(len(requirements['directImports']),3)
+        self.assertTrue(set(requirements['directImports'])<=set(manifest))
+        self.assertEqual(len(requirements['declaredStagingClosure']),10)
+
+    def test_upstream_pipeline_test_has_two_demonstrably_missing_test_only_dependencies(self):
+        path=DEFAULT_SOURCE/'ros2_ws/src/robot_mqtt_gateway/test/test_c8.py'
+        tree=ast.parse(path.read_text())
+        self.assertTrue(any(isinstance(n,ast.ImportFrom) and n.module=='helpers' for n in ast.walk(tree)))
+        self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='load_source'
+                            and len(n.args)>1 and isinstance(n.args[1],ast.Constant)
+                            and n.args[1].value=='ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py' for n in ast.walk(tree)))
+        for name in ['ros2_ws/src/robot_mqtt_gateway/test/helpers.py','ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py']:
+            self.assertFalse((DEFAULT_SOURCE/name).exists())
+
     def test_archive_files_and_backend_schema_match_reviewed_export(self):
         proof=verify()
         self.assertEqual(proof['filesVerified'],27)
