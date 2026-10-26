@@ -744,3 +744,31 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
   staging DB/migration, hardware, private runtime state, production MQTT or C7 evidence changes.
 - Current source mapping, commands, pre-run vs post-run gates and recovery: docs/c8-backend-handoff.md,
   docs/c8-preflight.md; exact counts/exclusions: docs/c8-upstream-verification.json.
+
+
+## C8 Real Runtime Adapter — 2026-10-27
+
+- Operational executable C8Runtime/C8SshChannel/C8Processes on the existing C7/C8 harness classpath;
+  real bounded OS/SSH and authenticated production HTTP, not the simulated unit-test Channel.
+  No production MQTT/JAR/schema migration or C7 behavior/evidence changes.
+- Default disabled. Explicit --live-approved + enabled private config + exact config/source-bound
+  ≤15-minute owner approval + <24h passing source/compiled-artifact stamp are all required.
+  Runtime checks canonical C41 identity/checksums/DB lock/clock, existing admin, no other active run,
+  pinned CA/principal, fixed SSH host pin, 43 Robot source + 13 staged file hashes and inspector uid10001.
+- Existing user token and fresh accessible preprovisioned WAIT-only definition are inputs; no JWT
+  issuance, fixture/account repair or House/AccountEligibility bypass. Existing authenticated controllers
+  create/start/cancel/query; production transactions/outbox/inbox/publish and command scope remain intact.
+- One fresh committed queued tuple held ≤45s for tuple/session-bound one-shot operator launch release;
+  native C8_OWNED_READY/ready.json is still mandatory before dispatch, within the same startup-inclusive
+  60s deadline. Approval revocation/expiry also fences actual publication. No blind retries.
+- The real channel retains the original launcher, writes STOP once, waits for native-owned cleanup,
+  uses an existing separate uid10001 inspection SSH login with no sudo/provisioning, copies only actual
+  private payloads/ACK summary and invokes unchanged collector. Recovery is authenticated, MQTT-disabled,
+  history-checked and explicitly leaves Robot exit uncertain until independent owner evidence.
+- Selected offline: 119 Java + 55 Backend Python + 11 Agent + 107 Gateway pass; no failures/errors/skips.
+  Includes real controller JWT/House checks, injected process/source/clock/UID/timeouts, successful actual
+  body transfer, ambiguous launch/STOP and unchanged prior readiness/expiry/missing-ACK/cancellation tests.
+- C8-LIVE NO_GO: no runtime, SSH, live MQTT, staging DB access/migration, secrets or Robot commands here.
+  Valid runtime inputs/approval, real token + accessible fixture, existing inspection login, incomplete
+  Linux/deployment coverage disposition and actual live safety/acceptance evidence remain required.
+  Exact activation/rollback/config/approval: docs/c8-preflight.md and c8-*.example.json.

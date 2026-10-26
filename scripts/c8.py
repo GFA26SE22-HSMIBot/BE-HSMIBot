@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C8 offline verification and explicit live interlock. No SSH, MQTT or database CLI."""
+"""C8 offline verification; explicit operator runtime activation remains disabled by default."""
 import argparse
 import os
 from pathlib import Path
@@ -10,11 +10,12 @@ from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, D
 ROOT = Path(__file__).resolve().parents[1]
 ROBOT_COMMIT = "2cb10262faff7060747d91398a734ca988cba530"
 JAVA_TESTS = ",".join((
-    "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C8ObservationCoordinatorTest", "C8BoundedLauncherTest", "C8PayloadExportsTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
+    "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C8ObservationCoordinatorTest", "C8BoundedLauncherTest", "C8PayloadExportsTest", "C8RuntimeTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
     "C7OrchestrationTest", "MqttContractTest", "MqttIntegrationContractTest", "MigrationDiscoveryTest"))
 
 
 def offline(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION,launcher=DEFAULT_LAUNCHER):
+    (ROOT/'target/c8-offline.json').unlink(missing_ok=True)
     verify_launcher(source,supplement,observation,launcher)
     # Allowlist excludes ambient staging DB, MQTT, Spring, Maven option and credential overrides.
     env = {k: v for k, v in os.environ.items()
@@ -28,13 +29,18 @@ def offline(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFA
     subprocess.run([sys.executable,"-B","scripts/c8_upstream.py","--robot-source",str(Path(source).resolve()),
                     "--agent-supplement",str(Path(supplement).resolve()),"--observation-source",str(Path(observation).resolve()),"--launcher-source",str(Path(launcher).resolve())],cwd=ROOT,env=env,check=True)
     subprocess.run(["mvn", "-o", "-q", "-Dspring.config.import=", "-Duser.timezone=UTC",
-                    "-Dc8.robot-source=" + str(Path(source).resolve()), "-Dtest=" + JAVA_TESTS, "test"], cwd=ROOT, env=env, check=True)
+                    "-Dc8.robot-source=" + str(Path(source).resolve()), "-Dtest=" + JAVA_TESTS, "test",
+                    "dependency:build-classpath", "-DincludeScope=test", "-Dmdep.outputFile=target/c7-classpath.txt"], cwd=ROOT, env=env, check=True)
+    from c8_runtime import stamp
+    stamp()
     print("PASS: offline C8/C7/MQTT checks; no live readiness certification")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("offline", "export-list", "check", "run", "cancel", "fenced"))
+    parser.add_argument("mode", choices=("offline", "export-list", "check", "preflight", "run", "launch", "cancel", "fenced"))
+    parser.add_argument("--config", type=Path, help="existing private C8 runtime config; no credentials in argv")
+    parser.add_argument("--live-approved", action="store_true", help="explicit activation; does not replace config/approval/preflight guards")
     parser.add_argument("--robot-source", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("--agent-supplement",type=Path,default=DEFAULT_SUPPLEMENT)
     parser.add_argument("--observation-source",type=Path,default=DEFAULT_OBSERVATION)
@@ -50,7 +56,11 @@ def main(argv=None):
     if args.mode == "check":
         proof = verify_launcher(args.robot_source,args.agent_supplement,args.observation_source,args.launcher_source)
         print("SOURCE_CONTRACT_VERIFIED_OFFLINE files=" + str(proof['filesVerified']) + " effectiveFiles="+str(proof['effectiveFiles'])+" agentModules="+str(len(proof['agentImportGraph']))+" launcherCommit=" + proof['launcherCommit'])
-    # No config, flag, environment variable or synthetic readiness can bypass this interlock.
+    if args.mode in ("preflight", "run", "launch", "cancel") and args.live_approved and args.config is not None:
+        verify_launcher(args.robot_source,args.agent_supplement,args.observation_source,args.launcher_source)
+        from c8_runtime import activate
+        return activate(args.mode,args.config,True)
+    # Missing explicit activation/config never starts a process. Java repeats all safety gates.
     print("NO_GO: runtime operations blocked; owned live observation/recovery evidence unverified; "
           "see docs/c8-backend-handoff.md (Robot baseline " + ROBOT_COMMIT + ").", file=sys.stderr)
     return 2

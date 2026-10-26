@@ -1,7 +1,7 @@
-# C8 Backend ↔ bounded Robot launcher handoff — 2026-10-26
+# C8 Backend ↔ bounded Robot launcher handoff — 2026-10-27
 
 **Offline adapter aligned; C8-LIVE NO_GO.** Backend starting commit:
-`8ea0347815b0dce11b2c83818b76842e4b257af7`, branch `feat/mqtt-robot-integration`.
+`d242536622008c79132024937f9bfd19c37326f1`, branch `feat/mqtt-robot-integration`.
 Robot launcher commit: `2cb10262faff7060747d91398a734ca988cba530`.
 No live process, SSH, MQTT, staging database operation or private Robot journal/configuration was used.
 Production MQTT, migrations and C7 source/evidence are unchanged. See the single coordinated
@@ -66,7 +66,7 @@ then inspection/collection by 10 seconds. A timeout proves uncertainty, never ex
 
 ## Minimal Backend adapter and actual payload exports
 
-All changes are test scope or offline tooling. `C8BoundedLauncher` is the current `C8Session.RobotSide`
+All changes are operational harness code or offline tooling; the production application/JAR is unchanged. `C8BoundedLauncher` is the current `C8Session.RobotSide`
 adapter. Older `C8ObservationCoordinator`, `C8CliObservations` and C7 are preserved for historical
 regression; they must not be used as competing cleanup owners for this launcher.
 
@@ -93,14 +93,41 @@ A returned Paho publish call proves local submission only; **durable Gateway ACK
 post-stop inspection and collector**, not these files alone. COMMAND_ACK/RECEIVED remains a required
 production inbox receipt even though collect has no fourth Backend payload argument.
 
-`Channel` defines bounded owned-process/file operations and collector-host path mapping. Its default
-methods throw C8_LIVE_OPERATIONS_BLOCKED; no real remote/process channel is installed or enabled by
-this offline task. Source/custody verification precedes invocation; the native runner is started once.
-A channel must retain the real launcher handle/output, attest fresh file custody, use the exact native
-helper, and map verified copied artifacts/0600 raw exports to paths on the **collector's host**.
-Mac and Pi absolute paths are never assumed equal. `collectionPaths` is internal path configuration,
-not a Robot evidence wrapper. Any transfer must verify original bytes and private ownership; do not
-copy credentials/config/journal. Only the read-only ACK summary is a collector artifact.
+`Channel` still refuses by default. `C8SshChannel` now supplies the real process/file binding, using
+`C8Processes.Real` for bounded pinned SSH without another MQTT client or native cleanup owner.
+It validates the original host fingerprint, 43 effective source hashes at Robot HEAD 2cb1026,
+13 actual staged WAIT/helper/XML hashes and the existing inspection SSH account's uid 10001, real module/dependency availability and
+private state-directory ownership/readability (metadata only before launch).
+Remote UTC is sampled within the bounded SSH round trip; native monotonic values remain Pi-local.
+The retained launcher stdout and owned private native artifacts form Capture; no ready/event/result
+body is synthesized. Backend exports are byte-verified in private files on the collector's actual
+Pi host. Only the inspector summary is transferred from the existing state owner; no private
+journal/config/credentials are copied. Inspector uses a separately provisioned nonprivileged SSH
+principal; no sudo/account/permission changes or ad-hoc inspector container are introduced.
+
+`C8Runtime` is an executable on the existing harness classpath, not a unit-test simulation. It boots
+the actual application with the scope guard installed before scheduling, Flyway disabled, Hibernate
+validate and canonical DB/production MQTT settings. It uses the provisioned fixture and an operator's
+real token through existing authenticated HTTP create/start/cancel/GET endpoints. It never mints
+JWTs, provisions accounts/fixtures or skips AccountEligibility/HouseAccess. JDBC checks/locks preserve
+historical C7 data; preflight refuses other active runs/commands. Existing production prepare/receive
+transactions, wire calls and immutable receipts remain authoritative. No endpoint was added/changed.
+
+Activation is disabled by default and requires --live-approved, an enabled private config, fresh
+passing source/compiled-artifact fingerprint, an exact config/source-bound expiring owner approval,
+canonical DB/history/clock/ownership, source/stage/UID/SSH checks and actual broker/user authentication.
+The publish ACL and external principal/image/DDS custody require explicit owner review, not inferred
+permission from CONNACK or tests. A real accessible fresh WAIT fixture/token and existing uid-10001
+inspection SSH account are deployment prerequisites; no such inputs were read/provisioned offline.
+
+After one committed create, run writes c8-handoff.json and holds QUEUED for at most 45 seconds. The
+separate launch CLI creates one session/tuple-bound <10-second operator release; only then does the
+real retained Robot launcher begin its conservative 60-second window. This operator release never
+substitutes for C8_OWNED_READY/ready.json/native helper readiness before authenticated start. Approval
+changes/expiry fence actual publication and inbound work. Post-stop raw exports/summary transfer and
+native collection share a 10-second bound; actual returned run/collector bodies are retained locally
+before acceptance. Canonical authenticated GET is checked again afterward, independently of collect.
+Exact config/approval shapes, commands and cancellation recovery are in [preflight](c8-preflight.md).
 
 Normal and failure cleanup issue one STOP request and await that same launcher. They never launch a
 second native cleanup owner. Failed STOP/exit/collection retains the first error and all cleanup
@@ -189,18 +216,20 @@ Run `python3 -B scripts/c8.py offline` using the approved disposable environment
 [preflight](c8-preflight.md). Optional source arguments are --robot-source, --agent-supplement,
 --observation-source and --launcher-source; corresponding C8_*_SOURCE variables select source only.
 The first three archive siblings remain required. `check` verifies 50/43 files and ten Agent modules
-then intentionally exits 2. `run/cancel/fenced` remain blocked with no environment/flag bypass.
+then intentionally exits 2. `run/cancel` require the guarded explicit activation; `fenced` remains blocked. No environment-only bypass exists.
 Maven uses -o, a sanitized environment, disabled .env imports and isolated H2 fixtures. No PostgreSQL,
 HTTP listener or live transport test is selected.
 
-Selected results: **108 Java + 50 Backend Python + 11 Agent + 107 Gateway PASS**, zero failures/errors/skips.
+Selected results: **119 Java + 55 Backend Python + 11 Agent + 107 Gateway PASS**, zero failures/errors/skips.
 Final results and exact exclusions are in [c8-upstream-verification.json](c8-upstream-verification.json).
 Focused additions cover owned-ready signal/file identity, two startup windows and non-resetting global
 deadline, host-clock separation, lost/stale snapshots, epochs, IDs, duplicate/ambiguous submission,
 private/incomplete/tampered raw exports, actual Paho callback ACK capture after commit, one-shot STOP,
 cleanup failure/timeout and explicit collector-host paths. Robot-side artifacts are simulated in
 Backend unit tests; upstream collector tests correlate actual temporary synthetic SQLite fixtures.
-None is evidence of a real robot execution.
+Runtime additions also exercise injected process timeouts/pins/clock/UID, ambiguous launch/STOP,
+actual-body transfer, approval scope/revocation, stale operator release and real authenticated
+controller access/House denial via MockMvc. None is evidence of a real robot execution.
 
 All **13 Paho transport tests** remain selected with paho-mqtt==2.1.0, alongside the **14 new bounded
 launcher/collector/supervisor tests**. Dependency pins are jsonschema==4.19.2, PyYAML==6.0.2,
@@ -216,9 +245,10 @@ selected upstream runner forbids live process/network/private-state operations.
 ## Remaining C8-LIVE GO/NO-GO and recovery
 
 C8-LIVE is **NO_GO**. Before authorization: retain these reviewed source pins and passing regressions;
-resolve or explicitly disposition incomplete Linux/deployment coverage with Robot owners; prepare an
-owned bounded Channel/Backend runtime binding with source provenance, actual handles, container IDs,
-private artifact transfer and locks. Default blocked methods or saved JSON do not provide custody.
+resolve or explicitly disposition incomplete Linux/deployment coverage with Robot owners; provision and review the
+inputs for the real owned runtime binding: actual user authentication/isolated WAIT fixture, pinned
+container IDs/SSH key, owner approvals, read-only inspector login and private evidence custody.
+Default blocked methods or saved JSON do not provide custody.
 No Robot source change is demonstrated necessary for the five aligned interfaces.
 
 Under separate controlled authorization, before dispatch: verify current TLS/ACL/broker readiness,

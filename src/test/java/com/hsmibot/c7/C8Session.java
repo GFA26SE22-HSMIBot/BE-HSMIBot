@@ -38,6 +38,8 @@ final class C8Session {
     private Permit permit;
     private boolean prepared, published, consumed, dispatchClosed;
     private Runnable observationFence=()->{};
+    private Runnable authorizationFence=()->{};
+    synchronized void authorizationFence(Runnable fence){require(phase==Phase.NEW&&!consumed,"C8_AUTHORIZATION_ALREADY_BOUND");authorizationFence=java.util.Objects.requireNonNull(fence);}
     private final Clock clock;
     C8Session(Clock clock) { this.clock=clock; }
     synchronized void queued(JsonNode value) {
@@ -76,6 +78,7 @@ final class C8Session {
                 &&Instant.parse(handoff.path("expiresAt").asText()).isAfter(now.plusSeconds(10)),"C8_READINESS_EXPIRY");
     }
     synchronized void active() {
+        authorizationFence.run();
         observationFence.run();
         require(phase==Phase.STARTING||phase==Phase.RUNNING,"C8_NOT_RUNNING");
         Instant now=clock.instant();

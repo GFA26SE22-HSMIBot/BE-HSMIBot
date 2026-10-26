@@ -29,9 +29,10 @@ class C8InterlockTest(unittest.TestCase):
     def test_offline_is_network_offline_and_does_not_inherit_staging_overrides(self):
         with patch.dict(os.environ, {"DB_URL": "forbidden", "MQTT_ENABLED": "true",
                                     "MAVEN_OPTS": "forbidden", "JAVA_TOOL_OPTIONS": "forbidden"}):
-            with patch.object(c8.subprocess, "run") as launch:
+            with patch.object(c8.subprocess, "run") as launch, patch('c8_runtime.stamp') as stamp:
                 c8.offline()
                 self.assertEqual(launch.call_count, 3)
+                stamp.assert_called_once_with()
                 for call in launch.call_args_list:
                     self.assertTrue(call.kwargs["check"])
                     for key in ("DB_URL", "MQTT_ENABLED", "MAVEN_OPTS", "JAVA_TOOL_OPTIONS"):
@@ -47,7 +48,8 @@ class C8InterlockTest(unittest.TestCase):
                 self.assertNotIn("MqttRestartTest", c8.JAVA_TESTS.split(","))
 
     def test_offline_failure_does_not_continue_to_later_checks(self):
-        with patch.object(c8.subprocess, "run", side_effect=RuntimeError("offline failure")) as launch:
+        with patch.object(c8.subprocess, "run", side_effect=RuntimeError("offline failure")) as launch, patch('c8_runtime.stamp') as stamp:
             with self.assertRaises(RuntimeError):
                 c8.offline()
             self.assertEqual(launch.call_count, 1)
+            stamp.assert_not_called()

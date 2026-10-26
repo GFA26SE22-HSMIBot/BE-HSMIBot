@@ -21,6 +21,7 @@ import static com.hsmibot.c7.C7Support.*;
         "app.workflow.reconciliation-delay=3600000","app.schedule.enabled=false"})
 @ActiveProfiles("test")
 class C8BackendTest {
+    @Autowired org.springframework.web.context.WebApplicationContext web;
     @Autowired ApplicationContext app;
     @Autowired MqttSettings settings;
     @Autowired MqttCommandService service;
@@ -39,6 +40,35 @@ class C8BackendTest {
     @AfterEach void cleanup(){try{session.close(backend::cancelAndFence);}finally{settings.setEnabled(false);}}
     void queued(){h=backend.createQueued();backend.assertQueued();session.queued(h);}
     void started(){queued();session.start(new C8Session.Permit(h,Instant.now(),Instant.now().plusSeconds(60),"offline-simulated-owner"),backend::start);}
+    @Test void runtimeUsesRealAuthenticatedControllersAndPreservesHouseAuthorization() throws Exception {
+        var fixture=C7Fixtures.create(app);settings.setRobotDatabaseId(fixture.robot());
+        var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(web)
+                .apply(org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity()).build();
+        // Test JWT only. The runtime adapter reads an operator's real token and never issues tokens.
+        String token=app.getBean(com.hsmibot.auth.service.JwtService.class).issue(fixture.owner());
+        var access=new C8Runtime.HttpAccess((method,path,body)->{
+            try {
+                var request=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request(org.springframework.http.HttpMethod.valueOf(method),path)
+                        .header("Authorization","Bearer "+token);
+                if(body!=null)request.contentType("application/json").content(body);
+                var response=mvc.perform(request).andReturn().getResponse();require(response.getStatus()==200,"AUTHENTICATED_HTTP_REJECTED");
+                return JSON.readTree(response.getContentAsString()).path("data");
+            }catch(Exception e){throw new IllegalStateException("AUTHENTICATED_HTTP_REJECTED");}
+        },fixture.owner());
+        var actual=new C8Backend(app,guard,fixture,f->{}).authenticated(access);
+        try {
+            var ids=actual.createQueued();C8Session.validateCommand(ids);actual.assertQueued();
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/workflows/"+fixture.workflow()+"/runs")
+                    .contentType("application/json").content("{\"robotId\":"+fixture.robot()+"}"))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnauthorized());
+            var other=C7Fixtures.create(app);
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/workflows/"+fixture.workflow()+"/runs")
+                    .header("Authorization","Bearer "+app.getBean(com.hsmibot.auth.service.JwtService.class).issue(other.owner()))
+                    .contentType("application/json").content("{\"robotId\":"+fixture.robot()+"}"))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
+            actual.cancelAndFence();assertThat(runs.findById(ids.path("workflowRunId").asLong()).orElseThrow().getStatus()).isEqualTo("CANCELED");
+        }finally{actual.cancelAndFence();}
+    }
     ObjectNode message(String type,String status) {
         return JSON.createObjectNode().put("schemaVersion",1).put("robotId","hsmibot").put("commandId",h.path("commandId").asLong())
                 .put("workflowRunId",h.path("workflowRunId").asLong()).put("stepRunId",h.path("stepRunId").asLong()).put("type",type).put("status",status);

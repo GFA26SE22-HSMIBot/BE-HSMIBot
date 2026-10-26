@@ -22,6 +22,15 @@ final class C8Backend implements C8Session.Backend {
     private Fixture fixture;
     private boolean createAttempted;
     private long run,step,command;
+    /** Runtime supplies authenticated HTTP; existing in-process regression uses production services. */
+    interface RunAccess {
+        JsonNode create(Fixture fixture);
+        void start(long run);
+        JsonNode get(long run);
+        void cancel(long run);
+    }
+    private RunAccess access;
+    C8Backend authenticated(RunAccess access){require(this.access==null,"C8_ACCESS_ALREADY_BOUND");this.access=Objects.requireNonNull(access);return this;}
     C8Backend(ApplicationContext app,Guard guard){this(app,guard,f->{});}
     C8Backend(ApplicationContext app,Guard guard,java.util.function.Consumer<Fixture> recordScope){
         this(app,guard,null,recordScope);
@@ -32,6 +41,15 @@ final class C8Backend implements C8Session.Backend {
     public JsonNode createQueued() {
         require(!createAttempted,"C8_FIXTURE_ALREADY_CREATED");createAttempted=true;
         require(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive(),"C8_AMBIENT_TRANSACTION");
+        if(access!=null) {
+            require(fixture!=null,"C8_PROVISIONED_FIXTURE_REQUIRED");recordScope.accept(fixture);
+            // HTTP owns its transaction. Never surround a remote create with a caller transaction.
+            var created=access.create(fixture);run=created.path("runId").asLong();
+            require(created.path("tasks").size()==1&&created.path("tasks").get(0).path("steps").size()==1,"C8_ONE_STEP_REQUIRED");
+            step=created.path("tasks").get(0).path("steps").get(0).path("stepRunId").asLong();
+            command=app.getBean(GatewayCommandRepository.class).findByStepRunStepRunId(step).orElseThrow().getCommandId();
+            return bind(scope());
+        }
         // Newly provisioned fixture and queued run share one transaction; prepared fixtures are retained.
         JsonNode h=new TransactionTemplate(app.getBean(org.springframework.transaction.PlatformTransactionManager.class)).execute(tx->{
             boolean provision=fixture==null;
@@ -47,6 +65,9 @@ final class C8Backend implements C8Session.Backend {
             command=app.getBean(GatewayCommandRepository.class).findByStepRunStepRunId(step).orElseThrow().getCommandId();
             return scope();
         });
+        return bind(h);
+    }
+    private JsonNode bind(JsonNode h) {
         C8Session.validateCommand(h);assertQueued();
         if(guard.exports!=null)guard.exports.bind(h);
         guard.command=command;return h; // committed IDs only; scheduler sees no scope before commit
@@ -71,7 +92,7 @@ final class C8Backend implements C8Session.Backend {
                     &&"QUEUED".equals(c.getStepRun().getStatus())&&"QUEUED".equals(c.getStepRun().getTaskRun().getWorkflowRun().getStatus()),"C8_NOT_COMMITTED_UNSENT");
         });
     }
-    public void start(){app.getBean(WorkflowRunService.class).start(fixture.owner(),run);}
+    public void start(){if(access!=null)access.start(run);else app.getBean(WorkflowRunService.class).start(fixture.owner(),run);}
     public void healthy() {guard.healthy();} // Native process/connection/lease health also belongs to the real binding.
     public boolean committed() {
         if(command==0)return false;
@@ -88,6 +109,15 @@ final class C8Backend implements C8Session.Backend {
         }));
     }
     public void verifyTerminal() {
+        if(access!=null) {
+            var view=access.get(run);
+            require(view.path("runId").asLong()==run&&"SUCCEEDED".equals(view.path("status").asText())
+                    &&view.path("tasks").size()==1&&"SUCCEEDED".equals(view.path("tasks").get(0).path("status").asText())
+                    &&view.path("tasks").get(0).path("steps").size()==1
+                    &&view.path("tasks").get(0).path("steps").get(0).path("stepRunId").asLong()==step
+                    &&"SUCCEEDED".equals(view.path("tasks").get(0).path("steps").get(0).path("status").asText()),"C8_CANONICAL_TERMINAL_GET_FAILED");
+            return;
+        }
         // Same authorized canonical query as GET /api/workflow-runs/{runId}, independent of Robot evidence.
         var view=app.getBean(WorkflowRunService.class).get(fixture.owner(),run);
         require(view.runId()==run&&"SUCCEEDED".equals(view.status())&&view.tasks().size()==1
@@ -97,6 +127,13 @@ final class C8Backend implements C8Session.Backend {
     }
     public void cancelAndFence() {
         if(fixture==null)return;
+        if(access!=null) {
+            var scoped=app.getBean(WorkflowRunRepository.class).findAll().stream().filter(r->Objects.equals(r.getWorkflow().getWorkflowId(),fixture.workflow())).toList();
+            require(scoped.size()<=1,"C8_AMBIGUOUS_RUN_SCOPE");
+            for(var r:scoped)access.cancel(r.getRunId());
+            if(command>0)app.getBean(GatewayCommandRepository.class).findById(command).ifPresent(c->require(!Set.of("QUEUED","DELIVERED").contains(c.getStatus()),"C8_CLEANUP_REQUIRED"));
+            return;
+        }
         // Resolve by unique workflow fixture even if create/start returned an ambiguous response.
         new TransactionTemplate(app.getBean(org.springframework.transaction.PlatformTransactionManager.class)).executeWithoutResult(tx->{
             var runs=app.getBean(WorkflowRunRepository.class).findAll().stream()
@@ -167,7 +204,6 @@ final class C8Backend implements C8Session.Backend {
         }
     }
     public static void main(String[] args) {
-        // There is deliberately no reflection/config switch to a fake verifier or C7 Mock adapter.
-        System.err.println("NO_GO C8_NATIVE_LIVE_COLLECTOR_UNAVAILABLE");System.exit(2);
+        C8Runtime.main(args);
     }
 }
