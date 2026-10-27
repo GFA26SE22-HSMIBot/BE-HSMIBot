@@ -1,5 +1,5 @@
 {
-  "backendBaseline": "005e97c324aadaf4d688ce1e1355c8a8d308a3df",
+  "backendBaseline": "08134221cf0ba4412692fe312f20dc89bc99ac6d",
   "robotObservationCommit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
   "robotBaseCommit": "d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3",
   "python": "3.14.6",
@@ -27,7 +27,7 @@
       "skipped": 0
     },
     "backendPython": {
-      "passed": 60,
+      "passed": 71,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -39,11 +39,17 @@
       "skipped": 0
     },
     "upstreamGatewaySelected": {
-      "passed": 107,
+      "passed": 109,
       "failures": 0,
       "errors": 0,
       "skipped": 0,
-      "verification": "Rerun PASS during staging fixture offline preparation with the pinned interpreter"
+      "verification": "Rerun PASS on repair export with approved pinned disposable interpreter"
+    },
+    "entrypointShell": {
+      "passed": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
     }
   },
   "gatewaySuiteCounts": {
@@ -53,7 +59,7 @@
     "test_transport": 13,
     "test_c8": 15,
     "test_c8_observation": 10,
-    "test_c8_run": 14
+    "test_c8_run": 16
   },
   "schemaReference": "Backend docs/mqtt-v1.schema.json staged as upstream docs/contracts/mqtt-v1/mqtt-v1.schema.json; bytes verified equal pinned Robot packaged schema",
   "gatewayNotSelected": {
@@ -79,15 +85,16 @@
   "agentNotSelected": {
     "test_every_gateway_allowlisted_operation_except_wait_is_rejected": "requires unexported historical robot_gateway/realtime_protocol.py",
     "test_normal_default_still_constructs_original_adapters_and_dispatch_rules": "requires unexported normal robot_agent/agent_node.py; outside WAIT closure",
-    "test_standard_main_and_test_selection_are_distinct_without_real_ros": "requires normal agent_node.py/setup.py and Linux ownership entrypoint"
+    "test_standard_main_and_test_selection_are_distinct_without_real_ros": "requires normal agent_node.py/setup.py and Linux ownership entrypoint",
+    "test_idle_wait_is_bounded_and_sigterm_drains_and_destroys_node": "Linux /proc and real isolated Agent owner lock; not executed on Mac; native observed/reaped zero exit remains mandatory"
   },
   "strictGatewayExit": 2,
   "liveStatus": "NO_GO",
   "temporaryEnvironment": "removed after verification; logs retained outside Git",
-  "robotLauncherCommit": "2cb10262faff7060747d91398a734ca988cba530",
-  "launcherSourceProvenance": "Four operator-supplied files individually hashed; no launcher archive supplied",
-  "sourceFilesVerified": 50,
-  "effectiveSourceFiles": 43,
+  "robotLauncherCommit": "0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7",
+  "launcherSourceProvenance": "Nine allowlisted files fetched by Git archive at verified Pi HEAD through approved strict SSH; archive and per-file SHA256 values in launcher lock",
+  "sourceFilesVerified": 55,
+  "effectiveSourceFiles": 44,
   "offlineLogs": [
     "/private/tmp/c8-runtime-final-regression.log",
     "/private/tmp/c8-runtime-gateway-strict.log",
@@ -100,7 +107,11 @@
     "/private/tmp/c8-fixture-full-offline.log",
     "/private/tmp/c8-fixture-dependency-install.log",
     "/private/tmp/c8-fixture-pip-check.log",
-    "/private/tmp/c8-fixture-dependency-versions.json"
+    "/private/tmp/c8-fixture-dependency-versions.json",
+    "/private/tmp/c8-attempt2-java.log",
+    "/private/tmp/c8-attempt2-python-verified.log",
+    "/private/tmp/c8-attempt2-upstream.log",
+    "/private/tmp/c8-attempt2-pinned-install.log"
   ],
   "runtimeAdapter": {
     "implemented": true,
@@ -109,7 +120,8 @@
     "liveInputsVerified": false,
     "activation": "scripts/c8.py preflight|run|launch|cancel --config PRIVATE_CONFIG --live-approved",
     "ssh": "Existing hsmibot login; standard StrictHostKeyChecking=yes; no hardcoded SSH host fingerprint/custom knownHosts/inspectionSshUser",
-    "acceptance": "Manual post-run local ACKED inspection and native collector mandatory; adapter emits pending only, never final PASS"
+    "acceptance": "Manual post-run local ACKED inspection and native collector mandatory; adapter emits pending only, never final PASS",
+    "singleCommand": "scripts/c8_once.py --config PRIVATE_CONFIG --launcher-source REVIEWED_REPAIR_EXPORT --live-approved"
   },
   "academicMvpVerification": {
     "backendJavaPassed": 121,
@@ -139,5 +151,17 @@
     "status": "C8_FIXTURE_PREP_BLOCKED",
     "blocker": "Normal registration and received-email OTP verification require separately authorized Backend/SMTP operation and authentication writes; seven fixture inserts also await explicit approval",
     "provisioner": "JDBC-only; existing eligible USER; exactly seven isolated insert rows; no account/run/command mutations"
+  },
+  "attempt2OfflineVerification": {
+    "backendJavaPassed": 125,
+    "backendPythonPassed": 71,
+    "upstreamAgentPassed": 11,
+    "upstreamGatewayPassed": 109,
+    "entrypointShellPassed": 3,
+    "failures": 0,
+    "errors": 0,
+    "skippedInSelections": 0,
+    "liveDispatchPerformedByTests": false,
+    "newLinuxBoundedSpinTestExecutedOnMac": false
   }
 }

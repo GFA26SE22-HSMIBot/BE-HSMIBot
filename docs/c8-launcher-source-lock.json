@@ -1,14 +1,21 @@
 {
   "robotRepository": "GFA26SE22-HSMIBot",
   "branch": "feat/mqtt-robot-integration",
-  "commit": "2cb10262faff7060747d91398a734ca988cba530",
+  "commit": "0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7",
   "baseObservationCommit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
+  "previousLauncherCommit": "2cb10262faff7060747d91398a734ca988cba530",
   "archiveSha256": null,
-  "provenance": "Operator-supplied four-file source export; no archive supplied. Individual reviewed file hashes pinned locally.",
+  "transportArchiveSha256": "43be0c94a9239bd5ebbf8431c70dad16407e85a68e097545e0c35c7681fe92d8",
+  "provenance": "Allowlisted git archive read directly through approved strict SSH; nine individually hashed non-sensitive source files; previous exports unchanged.",
   "files": {
-    "ops/mqtt/C8-WAIT-GATEWAY.md": "5aa341aa6d55e8804a26af3cd8756de2ed8a8b45ac8a4f5b389406bf46f41ab4",
+    "ops/mqtt/C8-WAIT-GATEWAY.md": "776f748636030dcf8175f4cb2555ccd3a21d33e54fc1a60aeff52a9313a1188e",
     "ops/mqtt/c8_agent_owner.py": "2ea7aa612460218d767b01b557081d8cc32b7dd1f78768c7cb6964fe1d2a8590",
-    "ops/mqtt/c8_run.py": "7daa2e5b84e4ae802567024afb79e1355b1b1c64044a8f177656069eb5b96e68",
-    "ros2_ws/src/robot_mqtt_gateway/test/test_c8_run.py": "5ff073e109d88698b7ba7075bb0f240cc1df381f685384363930a3357bceeb9a"
+    "ops/mqtt/c8_run.py": "de86e62df49255c13d0e0de030b8ad4f21a8541bae9248532e365eb5ba656b53",
+    "ops/mqtt/entrypoint.sh": "3eb815e532bc4b4a7724b32e4011b66df7e016985d81630cae9a577f91386538",
+    "ros2_ws/src/robot_agent/robot_agent/wait_only_test_node.py": "97f4c15546f9d6213504d6de5131030c0b00324e3eb6bfdb34798bfb99f312fa",
+    "ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py": "d5b8e768d26917d64fdaff2f3b43f68a2a01a1df4d2576ab86957a2457e8e3f7",
+    "ros2_ws/src/robot_mqtt_gateway/test/test_c8.py": "6ea6ad543c785d7558c7f81e4c5e39d84f8977939af84ac2d1cbea1e9bea810c",
+    "ros2_ws/src/robot_mqtt_gateway/test/test_c8_run.py": "0f26364f01f17079a20b6b69b18148b3d5c198c9604df08c7dbf5d24b0e17297",
+    "ros2_ws/src/robot_mqtt_gateway/test/test_entrypoint.py": "f34e79d8d1170db3a1988611d648d550bf21bd92fbb5581b371c0589c8c07837"
   }
 }

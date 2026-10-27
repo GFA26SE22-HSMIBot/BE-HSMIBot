@@ -34,7 +34,8 @@ class AgentSupplementTest(unittest.TestCase):
                 verify_pair()
 
     def test_upstream_selection_excludes_only_demonstrated_unavailable_historical_tests(self):
-        path=DEFAULT_SUPPLEMENT/'ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py'
+        from c8_source import DEFAULT_LAUNCHER
+        path=DEFAULT_LAUNCHER/'ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py'
         tree=ast.parse(path.read_text())
         case=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='IsolatedWaitAgentTests')
         methods={n.name for n in case.body if isinstance(n,ast.FunctionDef) and n.name.startswith('test_')}

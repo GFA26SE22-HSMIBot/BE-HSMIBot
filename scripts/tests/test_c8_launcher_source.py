@@ -10,14 +10,14 @@ from c8_source import DEFAULT_LAUNCHER, LAUNCHER_LOCK, verify_launcher
 
 
 class LauncherSourceTest(unittest.TestCase):
-    def test_reviewed_four_file_overlay_is_pinned_without_claiming_an_absent_archive(self):
+    def test_reviewed_nine_file_repair_overlay_preserves_original_exports(self):
         proof = verify_launcher()
-        self.assertEqual(proof['launcherCommit'], '2cb10262faff7060747d91398a734ca988cba530')
-        self.assertEqual((proof['filesVerified'], proof['effectiveFiles']), (50, 43))
+        self.assertEqual(proof['launcherCommit'], '0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7')
+        self.assertEqual((proof['filesVerified'], proof['effectiveFiles']), (55, 44))
         self.assertFalse(proof['live_ready'])
         lock = json.loads(LAUNCHER_LOCK.read_text())
         self.assertIsNone(lock['archiveSha256'])
-        self.assertEqual(len(lock['files']), 4)
+        self.assertEqual(len(lock['files']), 9)
 
     def test_changed_launcher_source_fails_before_import_or_execution(self):
         original = Path.read_bytes

@@ -166,6 +166,12 @@ def verify_launcher(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observat
     lock,files=_verify_export(launcher,LAUNCHER_LOCK,None)
     require(lock['baseObservationCommit']==proof['observationCommit'],'C8_LAUNCHER_BASE_MISMATCH')
     require(set(files)=={'ops/mqtt/c8_run.py','ops/mqtt/c8_agent_owner.py','ops/mqtt/C8-WAIT-GATEWAY.md',
-                        'ros2_ws/src/robot_mqtt_gateway/test/test_c8_run.py'},'C8_LAUNCHER_INVENTORY')
-    return dict(proof,launcherCommit=lock['commit'],filesVerified=proof['filesVerified']+4,
-                effectiveFiles=proof['effectiveFiles']+2,live_ready=False)
+                        'ops/mqtt/entrypoint.sh',
+                        'ros2_ws/src/robot_agent/robot_agent/wait_only_test_node.py',
+                        'ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py',
+                        'ros2_ws/src/robot_mqtt_gateway/test/test_c8.py',
+                        'ros2_ws/src/robot_mqtt_gateway/test/test_c8_run.py',
+                        'ros2_ws/src/robot_mqtt_gateway/test/test_entrypoint.py'},'C8_LAUNCHER_INVENTORY')
+    base=set().union(*(json.loads(p.read_text())['files'] for p in (LOCK,SUPPLEMENT_LOCK,OBSERVATION_LOCK)))
+    return dict(proof,launcherCommit=lock['commit'],filesVerified=proof['filesVerified']+len(files),
+                effectiveFiles=len(base|set(files)),live_ready=False)

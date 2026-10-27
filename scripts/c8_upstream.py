@@ -63,6 +63,8 @@ AGENT_TESTS = (
     'test_direct_dispatch_cannot_bypass_wait_guard_or_fake_success_on_sleep_failure',
 )
 EXCLUDED_AGENT_TESTS = {
+    'test_idle_wait_is_bounded_and_sigterm_drains_and_destroys_node':
+        'requires Linux /proc and the real isolated Agent lock; run unchanged on Pi, not with Mac API stubs',
     'test_every_gateway_allowlisted_operation_except_wait_is_rejected':
         'requires unexported historical robot_gateway/realtime_protocol.py',
     'test_normal_default_still_constructs_original_adapters_and_dispatch_rules':

@@ -8,7 +8,7 @@ import sys
 from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, DEFAULT_LAUNCHER, agent_requirements, verify_launcher
 
 ROOT = Path(__file__).resolve().parents[1]
-ROBOT_COMMIT = "2cb10262faff7060747d91398a734ca988cba530"
+ROBOT_COMMIT = "0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7"
 JAVA_TESTS = ",".join((
     "C8StagingFixtureTest", "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C8ObservationCoordinatorTest", "C8BoundedLauncherTest", "C8PayloadExportsTest", "C8RuntimeTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
     "C7OrchestrationTest", "MqttContractTest", "MqttIntegrationContractTest", "MigrationDiscoveryTest"))

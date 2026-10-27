@@ -2,14 +2,14 @@
 
 **Offline adapter aligned; C8-LIVE NO_GO.** Backend starting commit:
 `d242536622008c79132024937f9bfd19c37326f1`, branch `feat/mqtt-robot-integration`.
-Robot launcher commit: `2cb10262faff7060747d91398a734ca988cba530`.
-No live process, SSH, MQTT, staging database operation or private Robot journal/configuration was used.
+Robot launcher commit: `0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7`.
+The initial adapter implementation was offline. Attempt-2 preparation subsequently used explicitly authorized strict SSH, existing idle staging services and exactly three approved definition inserts; no attempt-2 MQTT command is implied by these preparation records.
 Production MQTT, migrations and C7 source/evidence are unchanged. See the single coordinated
 [preflight/execution sequence](c8-preflight.md).
 
 ## Source review and precedence
 
-All source remains outside Backend Git, under `../C8-robot-source-handoff/`.
+All Robot source remains outside Backend Git. The original exports are under `../C8-robot-source-handoff/`; the newest reviewed nine-file repair layer is `/private/tmp/hsmibot-c8-attempt2-launcher-source`.
 The authoritative repository is `GFA26SE22-HSMIBot`; `../HSMIBot` is not authoritative.
 
 | Export | Supplied commit | Files | Archive verification |
@@ -17,13 +17,12 @@ The authoritative repository is `GFA26SE22-HSMIBot`; `../HSMIBot` is not authori
 | `source` | `d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3` | 27 | SHA256 `591ebc58091d869612cface04e110b983b1543f24a8d76f4a176f7abe88e4834` |
 | `agent-supplement-source` | same base | 11 | SHA256 `8fcb234177520c6c7aa01b9c743363c8a92a0b52751dca5e7125450509aff5de` |
 | `observation-source` | `3785029b1d63d8b1bbbddebf7e98803b89bdae22` | 8 | SHA256 `4803f74764475e4641eb9a45f74a2659c5f5a17595ae4bcda85e8b3d7b19df7c` |
-| `launcher-source` | `2cb10262faff7060747d91398a734ca988cba530` | 4 | No archive supplied; reviewed individual SHA256 values in `c8-launcher-source-lock.json` |
+| newest repair launcher layer | `0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7` | 9 | Allowlisted Git archive fetched through approved strict SSH; archive and individual hashes in `c8-launcher-source-lock.json` |
 
-Commit association is operator-supplied provenance, not a claim of verifying unavailable Git objects.
-The four-file launcher inventory is `ops/mqtt/c8_run.py`, `ops/mqtt/c8_agent_owner.py`,
-`ops/mqtt/C8-WAIT-GATEWAY.md`, and `ros2_ws/src/robot_mqtt_gateway/test/test_c8_run.py`.
-It replaces the prior owner helper/runbook and adds the launcher/test. Observation source replaces
-five older files as recorded in its lock. There are **50 supplied entries, 43 effective files**.
+Original export commit association is operator-supplied provenance. The newest nine-file layer
+was read from the actual verified Pi Git HEAD. Its lock lists the exact paths/hashes: launcher,
+owner helper, runbook, entrypoint, WAIT Agent and four upstream test files. It supersedes changed
+older files. There are **55 supplied entries, 44 effective files**.
 `verify_launcher()` checks all inventories, hashes, source content and overlay dependencies before
 running tests. Review rejects symlinks, unexpected/oversized files, unsafe archive members, private-key
 blocks, JWTs, credential URLs and nonempty sensitive-named literal assignments. No secrets were copied.
@@ -32,6 +31,20 @@ Upstream tests use a temporary merged copy, newest layer last, with the actual B
 at the upstream test's reference path. Source schema bytes must match; no absent Robot deployment
 files are synthesized. An audit guard blocks sockets, process startup, /proc, devices and private
 runtime locations. Tests use synthetic temporary state, never the actual Gateway journal.
+
+## Attempt-2 coordination
+
+`scripts/c8_once.py` is a small operator wrapper over the existing production-backed C8 adapter.
+It verifies current authority and existing admission privilege before starting the Backend, admits
+only its fresh committed tuple once under the configuration lock, then calls the existing launch
+release. No new MQTT/ROS transport or readiness producer is introduced. Native owned readiness,
+60-second total deadline, post-commit ACK, canonical GET and launcher-owned STOP are unchanged.
+Atomic local scope/audit fencing and exact matching stopped-Gateway disable prevent blind replay;
+actual ACKED/collector evidence remains mandatory. See the single-command procedure in preflight.
+The reviewed Robot repair fixes unset-variable ROS setup and bounded idle Agent signal handling;
+production MQTT/schema and C7 remain unchanged. Selected regressions: 125 Java, 71 Backend Python,
+11 Agent, 109 Gateway and 3 shell tests pass. The new Linux-only bounded-spin test is documented
+as unexecuted on Mac; actual native observed/reaped zero exit is required regardless of test coverage.
 
 ## Verified Robot ↔ Backend interface mapping
 

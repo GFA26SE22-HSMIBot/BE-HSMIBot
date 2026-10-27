@@ -31,10 +31,10 @@ class UpstreamSelectionTest(unittest.TestCase):
                 if isinstance(cls,ast.ClassDef):
                     inventory.update(f'{name}.{cls.name}.{n.name}' for n in cls.body
                                      if isinstance(n,ast.FunctionDef) and n.name.startswith('test_'))
-        self.assertEqual(len(inventory),113)
+        self.assertEqual(len(inventory),115)
         self.assertEqual(len(GATEWAY_EXCLUSIONS),6)
         self.assertTrue(set(GATEWAY_EXCLUSIONS)<=inventory)
-        self.assertEqual(len(inventory-set(GATEWAY_EXCLUSIONS)),107)
+        self.assertEqual(len(inventory-set(GATEWAY_EXCLUSIONS)),109)
         self.assertIn('test_transport',GATEWAY_MODULES)
         self.assertIn('test_c8_observation',GATEWAY_MODULES)
         self.assertIn('test_c8_run',GATEWAY_MODULES)

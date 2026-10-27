@@ -10,7 +10,7 @@ import static com.hsmibot.c7.C8BoundedLauncher.*;
 /** Real standard-host-authenticated SSH channel to the unchanged Robot launcher. No MQTT client or native cleanup owner. */
 final class C8SshChannel implements Channel {
     static final String HOST="hsmibot.tailefcec3.ts.net", ROOT="/home/hsmibot/GFA26SE22-HSMIBot";
-    static final String COMMIT="2cb10262faff7060747d91398a734ca988cba530";
+    static final String COMMIT="0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7";
     private final Launch launch;
     private final C8Processes.Exec exec;
     private final JsonNode hashes;

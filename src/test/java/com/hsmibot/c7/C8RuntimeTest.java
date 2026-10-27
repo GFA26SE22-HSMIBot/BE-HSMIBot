@@ -63,7 +63,7 @@ class C8RuntimeTest {
     @Test void realChannelUsesStandardStrictSshAndVerifiesSourceStageWithoutInspector() throws Exception {
         var exec=new FakeExec();var channel=channel(exec);verified(exec,channel);
         assertThat(exec.calls).hasSize(2);assertThat(exec.calls.getFirst()).contains("StrictHostKeyChecking=yes","BatchMode=yes","hsmibot","hsmibot.tailefcec3.ts.net");
-        assertThat(JSON.readTree(exec.inputs.get(0)).path("files").size()).isEqualTo(43);
+        assertThat(JSON.readTree(exec.inputs.get(0)).path("files").size()).isEqualTo(44);
         assertThat(JSON.readTree(exec.inputs.get(1)).size()).isEqualTo(13);
         assertThat(exec.calls.stream().flatMap(Collection::stream)).noneMatch(x->x.contains("ssh-keygen")||x.contains("UserKnownHostsFile")||x.contains("INSPECTOR")||x.contains("acked"));
         assertThat(C8SshChannel.quote("a'$(touch /never)" )).isEqualTo("'a'\\''$(touch /never)'");

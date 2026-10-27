@@ -1,7 +1,7 @@
 # C8 academic one-WAIT preflight — C8-LIVE NO_GO
 
 Backend starting HEAD `1b095a71e88b2d7734ca0f604712e37ea8a7daa2`;
-Robot launcher HEAD `2cb10262faff7060747d91398a734ca988cba530`.
+Robot launcher HEAD `0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7` (reviewed startup/exit repair).
 This revision uses the existing `hsmibot` SSH login and **manual post-run ACKED verification**.
 No dedicated inspector SSH account, hardcoded SSH fingerprint, custom known-host file or per-command
 SSH allowlist is required. Standard SSH `BatchMode=yes` and `StrictHostKeyChecking=yes` remain:
@@ -18,10 +18,10 @@ Use an existing isolated interpreter with jsonschema==4.19.2, PyYAML==6.0.2 and
 paho-mqtt==2.1.0 for the complete selection. Do not install dependencies implicitly. A complete
 passing selection writes target/c7-classpath.txt and target/c8-offline.json; the source/compiled
 fingerprint must match and be <24h old for activation. No stamp is live permission.
-Current staging-fixture revision: **125 Java + 60 Backend Python + 11 Agent + 107 Gateway PASS**,
-zero failures/errors/skips. Full selected offline stamp refreshed and source/compiled fingerprint
+Current attempt-2 coordinator revision: **125 Java + 71 Backend Python + 11 Agent + 109 Gateway PASS**,
+plus **3 entrypoint shell tests PASS**, zero failures/errors/skips in selections. Source/compiled fingerprint
 verified, liveApproved=false. Previously approved pinned disposable environment was recreated,
-versions/pip check verified and environment removed. Log: /private/tmp/c8-fixture-full-offline.log.
+versions/pip check verified and environment removed. Logs: /private/tmp/c8-attempt2-{java,python-verified,upstream}.log. The new bounded-spin Agent test requires Linux /proc and its real isolated owner lock; it is explicitly excluded on Mac. Native exit evidence remains mandatory.
 Six Linux owner/pidfd cases, five deployment tests and unexported test_journal.py remain documented
 coverage limitations in [verification](c8-upstream-verification.json). Robot owner must disposition
 these for the actual staged environment; no test exemption replaces current readiness/exit checks.
@@ -83,6 +83,40 @@ python3 -B -c 'import json,os,sys; t=json.load(sys.stdin)["data"]["accessToken"]
 The adapter rechecks `/api/accounts/me` against fixture.ownerAccountId, and all existing
 AccountEligibility/HouseAccess guards on create/start/GET/cancel. Token expiry must cover the run.
 No auth server/token/fixture was accessed or provisioned in this offline task.
+
+## Single-command coordination (attempt 2)
+
+Complete operator sudo authorization, renewed authority, unused definition, normal-login token,
+source-bound approval and all owner reviews **before** invoking the coordinator. No operator entry
+is required in the 45-second ARMED interval. The actual reviewed repair export must be retained
+outside Git; pass it explicitly because the older default launcher export is superseded.
+
+For the approved second attempt, the private configuration references Account 6, House/Robot 5,
+Workflow/Task/Step definition 6/6/6. Runtime IDs are still generated only by production. The previous
+canceled tuple 3/3/3 and all historical evidence remain untouched. The operator-approved three-row
+insert is a separate one-time provisioning operation; this command never provisions definitions.
+
+```sh
+python3 -B scripts/c8_once.py --config /private/tmp/hsmibot-c8-auth-LHOcWc/c8-runtime.attempt2.json --launcher-source /private/tmp/hsmibot-c8-attempt2-launcher-source --live-approved
+```
+
+`c8_once.py` first verifies existing noninteractive UID-10001 configuration admission access,
+current authority, idle ROS, healthy existing Broker and exact stopped Gateway. It then calls the
+unchanged `preflight`, `run`, and `launch` entrypoints. Admission updates only enabled/expected IDs
+in the actual mounted configuration, under a file lock, using the genuine fresh handoff. It does
+not start a second launcher, publish MQTT or implement Robot readiness. Owned readiness, dispatch,
+result/ACK export, canonical GET and STOP remain the committed adapter's responsibility.
+
+The coordinator creates an atomic private audit directory adjacent to the configuration before
+starting; an existing directory fences replay. Failure is not permission to delete it or rerun.
+On exit it disables the Mac configuration. Only after the exact Gateway is stopped does it disable
+its matching admission, retaining IDs/evidence. Cleanup errors cannot become success. It reports
+`C8_E2E_WAITING_MANUAL_EVIDENCE` only after actual exports and the adapter's terminal/cleanup
+record pass; the manual Pi ACKED inspection and collector below are still required for final PASS.
+
+The two-terminal interfaces below remain available for independently reviewed operation; do not
+use them in parallel with the coordinator. If interrupted, preserve its receipts and the native
+state. Cancellation reconciliation uses that same consumed scope, never another `run` invocation.
 
 ## Mac: configuration, approval and one attempt
 
