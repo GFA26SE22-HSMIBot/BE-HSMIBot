@@ -150,7 +150,7 @@ final class C8Session {
             try {if(scoped)close(backend::cancelAndFence);}catch(RuntimeException|Error e){cleanup=e;}
             try {robot.stopAndFence();}catch(RuntimeException|Error e){if(cleanup==null)cleanup=e;else cleanup.addSuppressed(e);}
             if(cleanup!=null) {
-                if(primary!=null)primary.addSuppressed(cleanup);
+                if(primary!=null){if(primary!=cleanup)primary.addSuppressed(cleanup);}
                 else if(cleanup instanceof Error error)throw error;
                 else throw (RuntimeException)cleanup;
             }

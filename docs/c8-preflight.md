@@ -46,6 +46,85 @@ Six Linux owner/pidfd cases, five deployment tests and unexported test_journal.p
 coverage limitations in [verification](c8-upstream-verification.json). Robot owner must disposition
 these for the actual staged environment; no test exemption replaces current readiness/exit checks.
 
+## Attempt 3d: consumed workflow, not a Robot launch failure
+
+The retained 3d receipts show preflight exit 0, then Backend exit 2 with
+`C8_FRESH_WORKFLOW_SCOPE_REQUIRED`. Its configuration selected Workflow 7, already consumed by
+3b's genuine tuple 5/5/5. No 3d handoff, admission or launch receipt exists. A new empty local
+state directory does not make a used workflow definition unused. Preserve attempts 3/3b/3c/3d,
+tuple 5 and all history; never delete rows or retry those scopes.
+
+Preflight and run now perform a bounded SELECT under the canonical ownership lock before
+Backend boot or attempt reservation. The existing post-boot fixture guard remains. The coordinator
+reports the Backend's fixed error code from private failure evidence/logs rather than masking it
+as a missing handoff; it never prints arbitrary diagnostic text or retries a command.
+
+The next attempt requires a separately provisioned unused single-WAIT definition, a fresh private
+attempt scope/config, genuine current JWT and renewed config/source-bound owner approval. No such
+fixture write or private configuration change is performed by this repair. Refresh the verification
+stamp through the official offline command after source edits; do not hand-edit the old fingerprint.
+
+For manual execution after those inputs are reviewed, supply the **new** private configuration path
+at the local prompt. The coordinator performs its own preflight; do not run a separate preflight
+first with the same log scope, because the retained logs are deliberately create-once.
+
+```sh
+cd /Users/thanhnh/MyComputer/CapstoneFa26/BE-HSMIBot
+TMPDIR=/private/tmp /private/tmp/hsmibot-c8-pinned-venv/bin/python -B scripts/c8.py offline --launcher-source /private/tmp/hsmibot-c8-attempt3-launcher-source
+# Only after the new unused fixture, fresh scope, token and source-bound approval are ready:
+read -r C8_NEXT_CONFIG
+python3 -B scripts/c8_once.py --config "${C8_NEXT_CONFIG:?new reviewed private config required}" --launcher-source /private/tmp/hsmibot-c8-attempt3-launcher-source --live-approved
+```
+
+The readiness, expiry, one-shot dispatch, STOP and manual ACKED/collector requirements below remain
+mandatory. This is an operator procedure, not authorization to reuse a failed attempt.
+
+## Attempt 3F source-pin alignment
+
+3F stopped in source-contract preflight: the reviewed lock/Pi HEAD was
+`374e2df87e40640a45d5cb1d0b562d232600b14e`, while the Java adapter still sent `d5984e4`.
+Its local state remained empty, with no handoff/admit/launch receipt. Keep the 3F coordinator,
+configuration and logs; do not replay that scope. Workflow 9 must be checked unused again before
+any future create, rather than assumed consumed or assumed fresh.
+
+Both CLI diagnostics and the Java source proof now obtain the commit from the fingerprinted
+launcher lock. Strict remote HEAD/file checks remain. The Backend's owned-ready probe uses the
+same 3-second bound as the reviewed Robot launcher; its existing startup/60-second deadlines
+are rechecked after the call and never reset. Latest official offline selection: **134 Java +
+76 Backend Python + 11 Agent + 113 Gateway PASS**, no failures/errors/skips in selections.
+
+A new operator attempt needs a fresh scope, normal-login token, current authority/owner reviews
+and approval bound to the newly generated offline fingerprint. The old pasted 3F block hardcodes
+an earlier fingerprint and old paths; it must not be rerun. Preparation of a new script is not
+live permission or an observed successful E2E.
+
+## Attempt 3G: successful exchange followed by a local verification error
+
+3G's original artifacts contain tuple 7/7/7, COMMAND, STEP_RESULT/SUCCEEDED and
+RESULT_ACK/ACCEPTED. Its native run has no primary/cleanup failures and both processes exited
+cleanly. Independent read-only canonical reconciliation confirmed Command 7 ACKED with one
+publication, Workflow 9's run/task/step SUCCEEDED and both immutable inbox receipts.
+The original CLI NO_GO must remain unchanged in historical evidence.
+
+The final runtime check reread c8-handoff.json: production LongNode IDs became IntNodes on JSON
+parse, and strict Jackson node equality incorrectly raised C8_NATIVE_SCOPE_MISMATCH for equal
+values. The fixed check validates the WAIT command and compares the complete sorted JSON;
+changed IDs/session/content and fractional IDs still fail. No MQTT/result/ACK is synthesized.
+Regression tests cover the actual serialized-file round trip and mismatched/fractional IDs.
+
+Final acceptance is **C8_E2E_PASS** for this single WAIT-only slice. The Pi operator completed
+the locally authorized UID-10001 read-only inspection: tuple 7/7/7 is durably ACKED with a
+SUCCEEDED result. The native collector returned robot_evidence_complete=true and exit 0;
+an independent offline rerun against copied actual evidence matched that result. Agent and Gateway
+both exited with code 0. The collector's backend_database_success_verified=false is intentional:
+the independent canonical Backend reconciliation supplies that separate proof.
+
+The separate acceptance report is
+`/private/tmp/hsmibot-c8-auth-LHOcWc/attempt3g-postrun-evidence/acceptance-reconciliation.json`;
+it records the original CLI error and evidence hashes without replacing historical artifacts.
+Do not replay 3G or Workflow 9, or create a replacement c8-manual-evidence-pending.json to hide
+the CLI error. No new live attempt was executed during this post-run reconciliation.
+
 ## Minimum prerequisites, before starting the attempt
 
 - Mac Backend owner: canonical C41 DB/owner, existing matching admin, V1–V39 checksums (V38/V39

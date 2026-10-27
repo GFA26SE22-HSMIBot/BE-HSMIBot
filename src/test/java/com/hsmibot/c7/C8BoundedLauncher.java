@@ -56,6 +56,7 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
     private Instant localStarted,reportAt;
     private long deadline,startupDeadline;
     private boolean begun,startAttempted,gatewayStage,failed,stopAttempted,stopped,accepted,pending;
+    private IllegalStateException stopFailure;
     private Reply terminal;
     C8BoundedLauncher(Launch launch,Channel channel,C8PayloadExports exports,Clock clock,LongSupplier nanos) {
         this.launch=launch;this.channel=channel;this.exports=exports;this.clock=clock;this.nanos=nanos;
@@ -70,7 +71,7 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
                 "--gateway-container",launch.gateway(),"--ids"));addIds(args);args.addAll(List.of("--evidence-dir",launch.evidence()));return List.copyOf(args);
     }
     List<String> readyCommand() {
-        var args=new ArrayList<>(List.of("docker","exec","-u","10001",launch.gateway(),"python3","-B","/tmp/c8-observe.py","ready",
+        var args=new ArrayList<>(List.of("docker","exec","-u","10001",launch.gateway(),"python3","-B","/usr/local/bin/c8-observe.py","ready",
                 "--directory","/tmp/c8-observation","--ids"));addIds(args);args.addAll(List.of("--instance",ready.path("instance").asText()));return List.copyOf(args);
     }
     public void begin(JsonNode h) {
@@ -130,7 +131,9 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
         if(signals==0){require(startup,"C8_LAUNCHER_READY_LOST");return false;}
         identities(c);var r=parse(c.ready());snapshot(r);
         if(ready==null)ready=r.deepCopy();else same(ready,r,"C8_LAUNCHER_READY_CHANGED");
-        var inspection=channel.ready(readyCommand(),Duration.ofSeconds(1));observationActive();
+        // Robot 374e2df8 bounds this same observer at 3s; retain the existing total/startup deadlines.
+        var inspection=channel.ready(readyCommand(),Duration.ofSeconds(3));observationActive();
+        if(startup)require(nanos.getAsLong()<startupDeadline,"C8_LAUNCHER_STARTUP_TIMEOUT");
         require(inspection.exit()==0,"C8_LAUNCHER_FRESHNESS_UNVERIFIED");var fresh=parse(inspection.stdout());snapshot(fresh);
         for(String key:List.of("instance","pid","start","expected_command_ids","mqtt_epoch"))same(ready.path(key),fresh.path(key),"C8_LAUNCHER_SNAPSHOT_CHANGED");
         if(current==null) {
@@ -157,18 +160,26 @@ final class C8BoundedLauncher implements C8Session.RobotSide {
     }
     public boolean exchangeReady(JsonNode h){observationActive();require(handoff.equals(h),"C8_NATIVE_SCOPE_MISMATCH");return exports.complete();}
     public boolean acceptancePending(){return pending;}
-    public boolean resultAckPersisted(JsonNode h){require(handoff!=null&&handoff.equals(h),"C8_NATIVE_SCOPE_MISMATCH");return accepted;}
-    public void stopAndFence() {
+    public boolean resultAckPersisted(JsonNode h){
+        require(handoff!=null&&h!=null,"C8_NATIVE_SCOPE_MISMATCH");C8Session.validateCommand(h);
+        // Production IDs are LongNodes; reading the same JSON file may yield IntNodes.
+        // Compare the complete canonical JSON, preserving integer/value/field checks.
+        require(sorted(handoff).toString().equals(sorted(h).toString()),"C8_NATIVE_SCOPE_MISMATCH");return accepted;
+    }
+    public synchronized void stopAndFence() {
         if(!startAttempted)return;
         if(stopped)return;
+        if(stopFailure!=null)throw stopFailure;
         require(!stopAttempted,"C8_LAUNCHER_STOP_UNCONFIRMED");stopAttempted=true;
         // Mark attempted BEFORE writing. Never retry a lost/ambiguous response; never signal containers.
         Throwable primary=null;
-        try {channel.verifyCustody(launch);channel.stop(launch.evidence(),new byte[]{'S','T','O','P','\n'},Duration.ofSeconds(1));}
-        catch(RuntimeException|Error e){primary=e;}
+        try {channel.verifyCustody(launch);}
+        catch(RuntimeException|Error e){primary=new IllegalStateException("C8_STOP_CUSTODY_FAILED",e);}
+        if(primary==null)try {channel.stop(launch.evidence(),new byte[]{'S','T','O','P','\n'},Duration.ofSeconds(1));}
+        catch(RuntimeException|Error e){primary=new IllegalStateException("C8_STOP_REQUEST_FAILED",e);}
         try {terminal=channel.awaitStopped(Duration.ofSeconds(70));require(terminal.exit()==0,"C8_LAUNCHER_EXIT_UNCONFIRMED");}
-        catch(RuntimeException|Error e){if(primary==null)primary=e;else primary.addSuppressed(e);}
-        if(primary!=null)throw new IllegalStateException("C8_LAUNCHER_STOP_UNCONFIRMED",primary);
+        catch(RuntimeException|Error e){var wait=new IllegalStateException("C8_STOP_AWAIT_FAILED",e);if(primary==null)primary=wait;else primary.addSuppressed(wait);}
+        if(primary!=null){stopFailure=new IllegalStateException("C8_LAUNCHER_STOP_UNCONFIRMED",primary);throw stopFailure;}
         stopped=true;
     }
     public void acceptAfterStop(JsonNode h) {

@@ -105,10 +105,32 @@ class Real:
         return [sys.executable, '-B', 'scripts/c8.py', mode, '--config', str(self.config),
                 '--launcher-source', str(self.launcher), '--live-approved']
 
+    def failure_reason(self, mode, fallback):
+        """Expose only a fixed Backend error code, never private log/config contents."""
+        state = Path(self.cfg['stateDirectory'])
+        try:
+            failure = state/'c8-runtime-failure.json'
+            if mode == 'run' and failure.exists():
+                require(failure.stat().st_size <= 16384, 'C8_FAILURE_LIMIT')
+                row = decode(private(failure).read_text())
+                code = row.get('primary')
+                if row.get('outcome') == 'UNVERIFIED' and isinstance(code,str) and re.fullmatch(r'C8_[A-Z][A-Z0-9_]{0,127}',code):
+                    return code
+            log = self.config.parent/(state.name+'-'+mode+'.log')
+            if log.exists():
+                require(log.stat().st_size <= 1048576, 'C8_FAILURE_LIMIT')
+                matches = re.findall(r'^C8_BACKEND_NO_GO (C8_[A-Z][A-Z0-9_]{0,127});[^\n]*$',
+                                     private(log).read_text(),re.MULTILINE)
+                if len(matches) == 1:return matches[0]
+        except (OSError,ValueError,TypeError,AttributeError):
+            pass  # Missing/invalid evidence cannot authorize a retry or success.
+        return fallback
+
     def cli(self, mode):
         p = subprocess.run(self.command(mode), cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=45)
         self.save(mode + '-cli.json', dict(exit=p.returncode, stdout=p.stdout, stderr=p.stderr))
-        require(p.returncode == 0, 'C8_ONCE_' + mode.upper() + '_FAILED')
+        if p.returncode != 0:
+            raise ValueError(self.failure_reason(mode, 'C8_ONCE_' + mode.upper() + '_FAILED'))
 
     def remote(self, action, h=None):
         q = dict(action=action, robot=self.cfg['robot'], commit=json.loads(LAUNCHER_LOCK.read_text())['commit'], update=UPDATE)
@@ -136,14 +158,17 @@ class Real:
     def handoff(self):
         path = Path(self.cfg['stateDirectory'])/'c8-handoff.json';until = time.monotonic()+90
         while True:
-            require(self.child.poll() is None and time.monotonic()<until, 'C8_ONCE_NO_HANDOFF_NO_RETRY')
+            if self.child.poll() is not None:
+                raise ValueError(self.failure_reason('run','C8_ONCE_NO_HANDOFF_NO_RETRY'))
+            require(time.monotonic()<until, 'C8_ONCE_NO_HANDOFF_NO_RETRY')
             if path.exists():
                 try:return decode(private(path).read_text())
                 except json.JSONDecodeError:pass  # producer may be finishing its first write
             time.sleep(.1)
 
     def wait(self):
-        require(self.child.wait(timeout=350)==0, 'C8_ONCE_RUNTIME_FAILED_NO_RETRY')
+        if self.child.wait(timeout=350) != 0:
+            raise ValueError(self.failure_reason('run','C8_ONCE_RUNTIME_FAILED_NO_RETRY'))
 
     def interrupt(self):
         if self.child is not None and self.child.poll() is None:
@@ -218,7 +243,7 @@ def main():
     except BaseException as error:
         reason=str(error) if re.fullmatch('[A-Z][A-Z0-9_]+',str(error)) else 'COORDINATION_FAILED_OR_UNVERIFIED'
         ops.save('outcome.json',dict(status='C8_NO_GO',reason=reason,automaticRetry=False))
-        print('C8_NO_GO; preserve the consumed scope and coordinator receipts; no automatic retry',file=sys.stderr)
+        print('C8_NO_GO '+reason+'; preserve the consumed scope and coordinator receipts; no automatic retry',file=sys.stderr)
         return 2
     finally:
         # The original reviewed bytes stay in the private audit directory for approval-hash review.

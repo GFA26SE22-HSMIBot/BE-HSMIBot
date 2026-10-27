@@ -129,6 +129,14 @@ public final class C8Runtime {
                 &&input.path("duration_seconds").isIntegralNumber()&&input.path("duration_seconds").canConvertToInt()&&input.path("duration_seconds").asInt()==1
                 &&Objects.equals(step.getRetryCount(),0)&&Objects.equals(step.getTimeoutSeconds(),120),"C8_WAIT_DEFINITION_REQUIRED");
     }
+    static void unusedWorkflow(java.sql.Connection db,Fixture fixture) throws Exception {
+        // A new local attempt directory cannot make a previously used definition fresh.
+        // Run under the canonical advisory lock, before any boot or scope reservation.
+        try(var statement=db.prepareStatement("select 1 from workflow_run where workflow_id=?")) {
+            statement.setQueryTimeout(5);statement.setLong(1,fixture.workflow());
+            try(var rows=statement.executeQuery()){require(!rows.next(),"C8_FRESH_WORKFLOW_SCOPE_REQUIRED");}
+        }
+    }
     static void launchApproval(Path path,JsonNode h,Instant now) throws Exception {
         var a=readJson(privateFile(path));
         require(a.path("sessionId").equals(h.path("sessionId")),"C8_LAUNCH_SCOPE_MISMATCH");
@@ -150,7 +158,7 @@ public final class C8Runtime {
         try(var db=connect(c)) {
             C8Backend.claim(db);
             if(mode.equals("cancel")){history(c);recover(c,plan.fixture());return;}
-            artifacts(c);database(c);
+            artifacts(c);database(c);unusedWorkflow(db,plan.fixture());
             var channel=new C8SshChannel(plan.launch(),sourceHashes(),new C8Processes.Real());
             channel.verifySourceContract();
             if(mode.equals("preflight")){C7Backend.tls(c);System.out.println("C8_PREFLIGHT_ONLY MQTT_AUTH_AND_SUBACKS_NOT_YET_VERIFIED");return;}
@@ -166,6 +174,7 @@ public final class C8Runtime {
                 var robot=new C8BoundedLauncher(plan.launch(),channel,exports,Clock.systemUTC(),System::nanoTime);
                 var shutdown=new Thread(()->{try{session.close(backend::cancelAndFence);}finally{try{robot.stopAndFence();}catch(Exception ignored){}}},"c8-owned-shutdown");
                 Runtime.getRuntime().addShutdownHook(shutdown);
+                Throwable executionFailure=null;
                 try {
                     var wire=app.getBean(MqttWire.class);long until=System.nanoTime()+Duration.ofSeconds(20).toNanos();
                     while(!wire.ready()){guard.healthy();require(System.nanoTime()<until,"C8_MQTT_AUTH_OR_SUBSCRIPTIONS_UNVERIFIED");Thread.sleep(100);}
@@ -182,9 +191,29 @@ public final class C8Runtime {
                     write(c.state.resolve("c8-manual-evidence-pending.json"),JSON.createObjectNode().put("backendTerminalVerified",true)
                             .put("robotEvidenceVerified",false).put("c8LiveGo",false));
                     attempt.cleanup(true);System.out.println("C8_AWAITING_MANUAL_ACKED_AND_COLLECTOR; NOT_FINAL_PASS");
-                }finally {try{session.close(backend::cancelAndFence);}finally{try{robot.stopAndFence();}finally{Runtime.getRuntime().removeShutdownHook(shutdown);}}}
+                }catch(RuntimeException|Error e){executionFailure=e;throw e;}
+                finally {cleanup(executionFailure,()->session.close(backend::cancelAndFence),robot::stopAndFence,
+                        ()->Runtime.getRuntime().removeShutdownHook(shutdown));}
             }
         }
+    }
+    static void cleanup(Throwable original,Runnable... actions) {
+        Throwable failure=original;
+        for(var action:actions)try{action.run();}catch(RuntimeException|Error e){
+            if(failure==null)failure=e;
+            else if(failure!=e&&Arrays.stream(failure.getSuppressed()).noneMatch(existing->existing==e))failure.addSuppressed(e);
+        }
+        if(original==null&&failure!=null){if(failure instanceof Error error)throw error;throw (RuntimeException)failure;}
+    }
+    static String failureCode(Throwable error) {
+        String code=error.getMessage();
+        return code!=null&&code.matches("C8_[A-Z][A-Z0-9_]{0,127}")?code:"RUNTIME_FAILED_OR_UNVERIFIED";
+    }
+    static void failureTrace(Throwable error,String relation,int parent,tools.jackson.databind.node.ArrayNode trace,Set<Throwable> seen) {
+        if(error==null||trace.size()>=16||!seen.add(error))return;
+        int index=trace.size();trace.addObject().put("relation",relation).put("parent",parent).put("code",failureCode(error));
+        failureTrace(error.getCause(),"cause",index,trace,seen);
+        for(var suppressed:error.getSuppressed())failureTrace(suppressed,"suppressed",index,trace,seen);
     }
     static void recover(Config c,Fixture f) throws Exception {
         require(Files.exists(c.state.resolve("c8-attempt.json")),"C8_RECOVERY_SCOPE_REQUIRED");
@@ -201,14 +230,22 @@ public final class C8Runtime {
             require(args.length==3&&Set.of("preflight","run","cancel").contains(args[0])&&"--live-approved".equals(args[1]),"C8_EXPLICIT_ACTIVATION_REQUIRED");
             selected=plan(Path.of(args[2]),true);run(selected,args[0]);
         }catch(Throwable e){
-            String code=e instanceof IllegalStateException&&e.getMessage()!=null&&e.getMessage().matches("[A-Z0-9_]+")?e.getMessage():"RUNTIME_FAILED_OR_UNVERIFIED";
-            if(selected!=null&&ownedAttempt!=null)try{failure(ownedAttempt,code,e.getSuppressed().length);}catch(Exception ignored){}
+            String code=failureCode(e);
+            if(selected!=null&&ownedAttempt!=null)try{failure(ownedAttempt,e);}catch(Exception ignored){}
             System.err.println("C8_BACKEND_NO_GO "+code+"; preserve private attempt evidence; no automatic retry");System.exit(2);
         }
     }
     static void failure(Path state,String code,int suppressed) throws Exception {
+        failure(state,code,suppressed,null);
+    }
+    static void failure(Path state,Throwable error) throws Exception {
+        failure(state,failureCode(error),error.getSuppressed().length,error);
+    }
+    private static void failure(Path state,String code,int suppressed,Throwable error) throws Exception {
         Path path=state.resolve("c8-runtime-failure.json");
         Files.createFile(path,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-        write(path,JSON.createObjectNode().put("primary",code).put("suppressedCleanupFailures",suppressed).put("outcome","UNVERIFIED"));
+        var evidence=JSON.createObjectNode().put("primary",code).put("suppressedCleanupFailures",suppressed).put("outcome","UNVERIFIED");
+        if(error!=null)failureTrace(error,"primary",-1,evidence.putArray("failureCodes"),Collections.newSetFromMap(new IdentityHashMap<>()));
+        write(path,evidence);
     }
 }

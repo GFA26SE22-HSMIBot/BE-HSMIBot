@@ -23,9 +23,9 @@ class C8BoundedLauncherTest {
         ObjectNode before,agent,owners,ready,fresh,run,collector;
         Instant now;long tick;
         String stdout=OWNED_READY;
-        boolean source=true,custody=true,alive=true,noOwners,stopFailure,autoFresh,manual;
+        boolean source=true,custody=true,alive=true,noOwners,stopFailure,waitFailure,autoFresh,manual;
         int readyExit,launcherExit,inspectionExit,collectorExit,stopWrites,waits;
-        long cleanupAdvance;
+        long cleanupAdvance,readyAdvance;
         CollectionPaths mappedPaths;
         Simulated(JsonNode h,Instant at,C8PayloadExports exports,Path robotEvidence) {
             this.h=h;now=at;this.exports=exports;
@@ -52,12 +52,12 @@ class C8BoundedLauncherTest {
         public void verifyCustody(Launch launch){require(custody&&this.launch.equals(launch),"LOST_LAUNCHER_CUSTODY");}
         public void start(List<String> argv,Duration bound){operations.add("launch");launchArgs=argv;assertThat(bound).isEqualTo(Duration.ofSeconds(10));}
         public Capture capture(Duration bound){return new Capture(alive,stdout,before.toString(),agent.toString(),noOwners?null:owners.toString(),ready.toString(),now);}
-        public Reply ready(List<String> argv,Duration bound){operations.add("ready");readyArgs=argv;if(autoFresh)fresh.put("observed_monotonic",100+tick/1_000_000_000L);return new Reply(readyExit,fresh.toString());}
+        public Reply ready(List<String> argv,Duration bound){operations.add("ready");readyArgs=argv;assertThat(bound).isEqualTo(Duration.ofSeconds(3));advance(readyAdvance);if(autoFresh)fresh.put("observed_monotonic",100+tick/1_000_000_000L);return new Reply(readyExit,fresh.toString());}
         public void stop(String ownedDirectory,byte[] bytes,Duration bound){
             stopWrites++;operations.add("STOP");assertThat(ownedDirectory).isEqualTo(launch.evidence());assertThat(bytes).isEqualTo(new byte[]{'S','T','O','P','\n'});
             if(stopFailure)throw new IllegalStateException("AMBIGUOUS_STOP_WRITE");
         }
-        public Reply awaitStopped(Duration bound){waits++;operations.add("await");advance(cleanupAdvance);assertThat(bound).isEqualTo(Duration.ofSeconds(70));return new Reply(launcherExit,run.toString());}
+        public Reply awaitStopped(Duration bound){waits++;operations.add("await");advance(cleanupAdvance);assertThat(bound).isEqualTo(Duration.ofSeconds(70));if(waitFailure)throw new IllegalStateException("C8_PROCESS_TIMEOUT");return new Reply(launcherExit,run.toString());}
         public CollectionPaths collectionPaths(Launch launch,C8PayloadExports exports) {
             return mappedPaths!=null?mappedPaths:new CollectionPaths(launch.evidence(),exports.command().toString(),exports.result().toString(),exports.ack().toString(),launch.evidence()+"/journal-inspection.json");
         }
@@ -95,7 +95,8 @@ class C8BoundedLauncherTest {
         new C8Session(io.clock()).run(backend,side,()->io.tick,()->{});
         assertThat(backend.started).isTrue();assertThat(backend.canceled).isFalse();assertThat(side.resultAckPersisted(io.h)).isTrue();
         assertThat(io.launchArgs).containsExactly("python3","-B","ops/mqtt/c8_run.py","run","--live-approved","--ros-container",io.launch.ros(),"--gateway-container",io.launch.gateway(),"--ids","3","1","2","--evidence-dir",io.launch.evidence());
-        assertThat(io.readyArgs).contains("--instance","c".repeat(32));
+        assertThat(io.readyArgs).contains("/usr/local/bin/c8-observe.py","--instance","c".repeat(32));
+        assertThat(io.readyArgs).doesNotContain("/tmp/c8-observe.py");
         assertThat(io.collectArgs).containsExactly("python3","-B","ops/mqtt/c8_run.py","collect","--evidence-dir",io.launch.evidence(),"--backend-command",io.exports.command().toString(),"--backend-result",io.exports.result().toString(),"--backend-ack",io.exports.ack().toString(),"--journal-inspection",io.launch.evidence()+"/journal-inspection.json");
         assertThat(io.stopWrites).isEqualTo(1);assertThat(io.waits).isEqualTo(1);side.stopAndFence();assertThat(io.stopWrites).isEqualTo(1);
         assertThat(io.operations).doesNotContain("docker-stop","down");
@@ -180,10 +181,53 @@ class C8BoundedLauncherTest {
         assertThat(error).hasMessage("C8_LAUNCHER_FRESHNESS_UNVERIFIED");assertThat(error.getSuppressed()).hasSize(1);
         assertThat(io.stopWrites).isEqualTo(1);assertThat(io.waits).isEqualTo(1);assertThat(backend.canceled).isTrue();
     }
+    @Test void repeatedStopPreservesCustodyRequestWaitAndExitFailuresWithoutRetry() throws Exception {
+        for(String stage:List.of("custody","request","wait","exit")) {
+            var io=fixture("stop-stage-"+stage);var side=io.side();side.begin(io.h);
+            switch(stage){case "custody"->io.custody=false;case "request"->io.stopFailure=true;
+                case "wait"->io.waitFailure=true;default->io.launcherExit=2;}
+            var error=catchThrowable(side::stopAndFence);
+            assertThat(error).hasMessage("C8_LAUNCHER_STOP_UNCONFIRMED");
+            String expected=stage.equals("custody")?"C8_STOP_CUSTODY_FAILED":stage.equals("request")?"C8_STOP_REQUEST_FAILED":"C8_STOP_AWAIT_FAILED";
+            assertThat(error.getCause()).hasMessage(expected);
+            if(stage.equals("exit"))assertThat(error.getCause().getCause()).hasMessage("C8_LAUNCHER_EXIT_UNCONFIRMED");
+            assertThat(catchThrowable(side::stopAndFence)).isSameAs(error);
+            assertThat(io.stopWrites).isEqualTo(stage.equals("custody")?0:1);assertThat(io.waits).isEqualTo(1);
+            assertThat(side.resultAckPersisted(io.h)).isFalse();assertThat(side.acceptancePending()).isFalse();
+        }
+    }
+    @Test void runtimeFinallyCannotReplaceReadinessFailureWithRepeatedStopFailure() throws Exception {
+        var io=fixture("outer-finally");io.readyExit=2;io.launcherExit=2;
+        var side=io.side();var backend=new Simulation();
+        var primary=catchThrowable(()->new C8Session(io.clock()).run(backend,side,()->io.tick,()->{}));
+        assertThat(primary).hasMessage("C8_LAUNCHER_FRESHNESS_UNVERIFIED");
+        var suppressed=primary.getSuppressed();assertThat(suppressed).hasSize(1);
+        C8Runtime.cleanup(primary,()->{},side::stopAndFence,()->{});
+        assertThat(primary.getSuppressed()).containsExactly(suppressed);
+        assertThat(io.stopWrites).isEqualTo(1);assertThat(io.waits).isEqualTo(1);
+    }
+    @Test void stopFailureDuringAcceptanceNeverSelfSuppressesOrBecomesSuccess() throws Exception {
+        var io=fixture("stop-in-acceptance");io.exchange();io.launcherExit=2;
+        var side=io.side();var backend=new Simulation();
+        var error=catchThrowable(()->new C8Session(io.clock()).run(backend,side,()->io.tick,()->{}));
+        assertThat(error).hasMessage("C8_LAUNCHER_STOP_UNCONFIRMED");
+        assertThat(error.getCause().getCause()).hasMessage("C8_LAUNCHER_EXIT_UNCONFIRMED");
+        assertThat(io.stopWrites).isEqualTo(1);assertThat(io.waits).isEqualTo(1);
+        assertThat(backend.canceled).isTrue();assertThat(side.resultAckPersisted(io.h)).isFalse();
+    }
     @Test void postStopCollectionMayFinishAfterObservationDeadlineWithoutPermittingMoreDispatch() throws Exception {
         var io=fixture("post-stop");io.exchange();io.cleanupAdvance=65;var session=new C8Session(io.clock());var backend=new Simulation();
         new C8Session(io.clock()).run(backend,io.side(),()->io.tick,()->{});
         assertThat(io.tick).isGreaterThan(Duration.ofSeconds(60).toNanos());assertThat(io.collectArgs).isNotNull();assertThat(backend.canceled).isFalse();
+    }
+    @Test void threeSecondObserverBudgetCannotExtendStartupOrTotalDeadline() throws Exception {
+        var io=fixture("probe-budget");io.readyAdvance=2;var side=io.side();side.begin(io.h);
+        assertThat(side.poll(io.h)).isNotNull();assertThat(side.observationDeadlineNanos()).isEqualTo(Duration.ofSeconds(60).toNanos());
+        io.advance(58);assertThatThrownBy(side::observationActive).hasMessage("C8_LAUNCHER_OBSERVATION_DEADLINE");side.stopAndFence();
+        var late=fixture("probe-startup-expired");late.readyAdvance=3;late.stdout="";var other=late.side();other.begin(late.h);
+        assertThat(other.poll(late.h)).isNull();late.stdout=OWNED_READY;late.advance(7);
+        assertThatThrownBy(()->other.poll(late.h)).hasMessage("C8_LAUNCHER_STARTUP_TIMEOUT");
+        assertThat(other.resultAckPersisted(late.h)).isFalse();other.stopAndFence();assertThat(late.stopWrites).isEqualTo(1);
     }
     @Test void concreteStopFileIsExactPrivateOneShotAndNeverOverwrites() throws Exception {
         var dir=Files.createDirectory(temporary.resolve("owned-robot"),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))).toRealPath();

@@ -49,6 +49,43 @@ class Fake:
 
 
 class OnceTest(unittest.TestCase):
+    def test_exited_backend_without_handoff_preserves_actual_failure_and_never_retries(self):
+        with tempfile.TemporaryDirectory(dir='/private/tmp') as d:
+            root=Path(d);state=root/'hsmibot-c8-unit';state.mkdir(mode=0o700)
+            p=state/'c8-runtime-failure.json'
+            p.write_text(json.dumps(dict(primary='C8_FRESH_WORKFLOW_SCOPE_REQUIRED',outcome='UNVERIFIED')));p.chmod(0o600)
+            ops=c8_once.Real(root/'config',dict(stateDirectory=str(state)),root,root)
+            ops.child=Mock();ops.child.poll.return_value=2;ops.child.wait.return_value=2
+            with patch.object(c8_once.subprocess,'run') as external:
+                with self.assertRaisesRegex(ValueError,'^C8_FRESH_WORKFLOW_SCOPE_REQUIRED$'):ops.handoff()
+                with self.assertRaisesRegex(ValueError,'^C8_FRESH_WORKFLOW_SCOPE_REQUIRED$'):ops.wait()
+                external.assert_not_called()
+            self.assertFalse((state/'request-launch.json').exists())
+
+    def test_preflight_failure_reports_only_backend_code_without_starting_run(self):
+        with tempfile.TemporaryDirectory(dir='/private/tmp') as d:
+            root=Path(d);state=root/'hsmibot-c8-unit';state.mkdir(mode=0o700)
+            p=root/(state.name+'-preflight.log')
+            p.write_text('private diagnostic must never be forwarded\nC8_BACKEND_NO_GO C8_FRESH_WORKFLOW_SCOPE_REQUIRED; preserve evidence\n');p.chmod(0o600)
+            ops=c8_once.Real(root/'config',dict(stateDirectory=str(state)),root,root)
+            with patch.object(c8_once.subprocess,'run',return_value=Mock(returncode=2,stdout='',stderr='')) as external:
+                with self.assertRaisesRegex(ValueError,'^C8_FRESH_WORKFLOW_SCOPE_REQUIRED$'):ops.cli('preflight')
+                self.assertEqual(external.call_count,1)
+            self.assertIsNone(ops.child)
+
+    def test_missing_malformed_or_nonprivate_failure_evidence_keeps_generic_no_retry(self):
+        with tempfile.TemporaryDirectory(dir='/private/tmp') as d:
+            root=Path(d);state=root/'hsmibot-c8-unit';state.mkdir(mode=0o700)
+            ops=c8_once.Real(root/'config',dict(stateDirectory=str(state)),root,root)
+            p=state/'c8-runtime-failure.json';fallback='C8_ONCE_NO_HANDOFF_NO_RETRY'
+            self.assertEqual(ops.failure_reason('run',fallback),fallback)
+            for raw in ('{',json.dumps(dict(primary='not a fixed error code',outcome='UNVERIFIED')),
+                        json.dumps(dict(primary='C8_TEST_ONLY',outcome='SUCCEEDED'))):
+                p.write_text(raw);p.chmod(0o600)
+                self.assertEqual(ops.failure_reason('run',fallback),fallback)
+            p.write_text(json.dumps(dict(primary='C8_TEST_ONLY',outcome='UNVERIFIED')));p.chmod(0o644)
+            self.assertEqual(ops.failure_reason('run',fallback),fallback)
+
     def test_default_disabled_never_reads_inputs_or_starts_a_process(self):
         with patch.object(sys,'argv',['c8_once','--config','/private/tmp/missing']),patch.object(c8_once,'Real') as real:
             with self.assertRaisesRegex(ValueError,'C8_EXPLICIT_LIVE_APPROVAL_REQUIRED'):c8_once.main()

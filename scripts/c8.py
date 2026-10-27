@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """C8 offline verification; explicit operator runtime activation remains disabled by default."""
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, DEFAULT_LAUNCHER, agent_requirements, verify_launcher
+from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, DEFAULT_LAUNCHER, LAUNCHER_LOCK, agent_requirements, verify_launcher
 
 ROOT = Path(__file__).resolve().parents[1]
-ROBOT_COMMIT = "d5984e4e6a2892d3eaad18246d7824b3c46f1a77"
+ROBOT_COMMIT = json.loads(LAUNCHER_LOCK.read_text())['commit']
 JAVA_TESTS = ",".join((
     "C8StagingFixtureTest", "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C8ObservationCoordinatorTest", "C8BoundedLauncherTest", "C8PayloadExportsTest", "C8RuntimeTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
     "C7OrchestrationTest", "MqttContractTest", "MqttIntegrationContractTest", "MigrationDiscoveryTest"))

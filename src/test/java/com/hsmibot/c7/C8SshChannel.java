@@ -10,7 +10,13 @@ import static com.hsmibot.c7.C8BoundedLauncher.*;
 /** Real standard-host-authenticated SSH channel to the unchanged Robot launcher. No MQTT client or native cleanup owner. */
 final class C8SshChannel implements Channel {
     static final String HOST="hsmibot.tailefcec3.ts.net", ROOT="/home/hsmibot/GFA26SE22-HSMIBot";
-    static final String COMMIT="d5984e4e6a2892d3eaad18246d7824b3c46f1a77";
+    // The lock is covered by the offline fingerprint and owner approval; avoid a second stale pin.
+    static String reviewedCommit() {
+        try {
+            String commit=readJson(Path.of("docs/c8-launcher-source-lock.json")).path("commit").asText();
+            require(commit.matches("[0-9a-f]{40}"),"C8_SOURCE_COMMIT_REQUIRED");return commit;
+        }catch(Exception e){throw new IllegalStateException("C8_SOURCE_COMMIT_UNVERIFIED",e);}
+    }
     private final Launch launch;
     private final C8Processes.Exec exec;
     private final JsonNode hashes;
@@ -31,7 +37,7 @@ final class C8SshChannel implements Channel {
     Reply python(String user,String code,JsonNode data,Duration bound){return call(user,List.of("python3","-B","-c",code),data.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),bound);}
     static Reply ok(Reply r){require(r.exit()==0,"C8_REMOTE_OPERATION_UNVERIFIED");return r;}
     public void verifySourceContract() {
-        var proof=JSON.createObjectNode().put("commit",COMMIT).set("files",hashes);
+        var proof=JSON.createObjectNode().put("commit",reviewedCommit()).set("files",hashes);
         double before=Instant.now().toEpochMilli()/1000.0;
         var sourceReply=ok(python("hsmibot",SOURCE_CHECK,proof,Duration.ofSeconds(5)));
         double remote=JSON.readTree(sourceReply.stdout()).path("utc").asDouble();
@@ -59,9 +65,13 @@ final class C8SshChannel implements Channel {
         ok(python("hsmibot",STOP,JSON.createObjectNode().put("directory",directory),bound));
     }
     public Reply awaitStopped(Duration bound) {
-        require(child!=null,"C8_LAUNCHER_NOT_STARTED");int exit=child.await(bound);
-        var files=JSON.readTree(ok(python("hsmibot",READ_ARTIFACTS,JSON.createObjectNode().put("directory",launch.evidence()),Duration.ofSeconds(1))).stdout());
-        terminal=new Reply(exit,text(files,"run.json"));return terminal;
+        require(child!=null,"C8_LAUNCHER_NOT_STARTED");int exit;
+        try {exit=child.await(bound);}
+        catch(RuntimeException e){throw new IllegalStateException("C8_LAUNCHER_PROCESS_WAIT_FAILED",e);}
+        try {
+            var files=JSON.readTree(ok(python("hsmibot",READ_ARTIFACTS,JSON.createObjectNode().put("directory",launch.evidence()),Duration.ofSeconds(1))).stdout());
+            terminal=new Reply(exit,text(files,"run.json"));return terminal;
+        }catch(RuntimeException e){throw new IllegalStateException("C8_LAUNCHER_RUN_EVIDENCE_UNVERIFIED",e);}
     }
     public CollectionPaths collectionPaths(Launch l,C8PayloadExports exports) {
         require(terminal!=null&&l.equals(launch),"C8_LAUNCHER_NOT_STOPPED");
@@ -92,7 +102,12 @@ assert os.getuid()!=0
 assert importlib.metadata.version('jsonschema')=='4.19.2'
 assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==q['commit']
 for name,digest in q['files'].items():
- p=pathlib.Path(name);assert not p.is_symlink() and p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+ p=pathlib.Path(name);assert not p.is_symlink() and p.is_file()
+ raw=p.read_bytes()
+ if name in ('ops/mqtt/c8_observe.py','ros2_ws/src/robot_mqtt_gateway/test/test_c8_observation.py'):
+  assert raw==subprocess.check_output(['git','show',q['commit']+':'+name])
+ else:
+  assert hashlib.sha256(raw).hexdigest()==digest
 print(json.dumps({'utc':time.time()}))
 """;
     static final String STAGE_CHECK="""

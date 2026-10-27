@@ -42,6 +42,53 @@ class C8RuntimeTest {
         assertThatThrownBy(()->C8Runtime.failure(temporary,"LATER_FAILURE",0)).isInstanceOf(FileAlreadyExistsException.class);
         assertThat(Files.readAllBytes(path)).isEqualTo(bytes);
     }
+    @Test void readOnlyPreflightRejectsUsedDefinitionsIncludingCanceledWithoutChangingHistory() throws Exception {
+        try(var db=java.sql.DriverManager.getConnection("jdbc:h2:mem:c8_preflight_"+UUID.randomUUID())) {
+            try(var statement=db.createStatement()) {
+                statement.execute("create table workflow_run(run_id bigint,workflow_id bigint,status varchar(32))");
+                statement.execute("insert into workflow_run values(1,7,'CANCELED'),(2,8,'SUCCEEDED')");
+            }
+            db.setReadOnly(true);
+            for(long workflow:List.of(7L,8L))
+                assertThatThrownBy(()->C8Runtime.unusedWorkflow(db,new Fixture(6,5,workflow)))
+                        .hasMessage("C8_FRESH_WORKFLOW_SCOPE_REQUIRED");
+            C8Runtime.unusedWorkflow(db,new Fixture(6,5,9));
+            try(var statement=db.createStatement();var rows=statement.executeQuery("select count(*) from workflow_run")) {
+                assertThat(rows.next()).isTrue();assertThat(rows.getInt(1)).isEqualTo(2);
+            }
+        }
+    }
+    @Test void unavailableDefinitionHistoryNeverPermitsPreflight() throws Exception {
+        try(var db=java.sql.DriverManager.getConnection("jdbc:h2:mem:c8_missing_history_"+UUID.randomUUID())) {
+            assertThatThrownBy(()->C8Runtime.unusedWorkflow(db,new Fixture(6,5,9)))
+                    .isInstanceOf(java.sql.SQLException.class);
+        }
+    }
+    @Test void cleanupAlwaysRunsWithoutReplacingOriginalOrSelfSuppressing() {
+        var events=new ArrayList<String>();var original=new IllegalStateException("C8_READINESS_TIMEOUT");
+        var stop=new IllegalStateException("C8_LAUNCHER_STOP_UNCONFIRMED");
+        C8Runtime.cleanup(original,()->events.add("cancel"),()->{events.add("stop");throw stop;},()->events.add("hook"));
+        assertThat(events).containsExactly("cancel","stop","hook");assertThat(original.getSuppressed()).containsExactly(stop);
+        C8Runtime.cleanup(original,()->{throw stop;});assertThat(original.getSuppressed()).containsExactly(stop);
+        C8Runtime.cleanup(original,()->{throw original;});assertThat(original.getSuppressed()).containsExactly(stop);
+        assertThat(catchThrowable(()->C8Runtime.cleanup(null,()->{throw stop;},()->events.add("hook2")))).isSameAs(stop);
+        assertThat(events).contains("hook2");
+    }
+    @Test void failureEvidenceKeepsBoundedSanitizedCauseAndSuppressedCodesOnly() throws Exception {
+        var original=new IllegalStateException("C8_LAUNCHER_FRESHNESS_UNVERIFIED",new RuntimeException("private-exception-detail"));
+        var stop=new IllegalStateException("C8_LAUNCHER_STOP_UNCONFIRMED",
+                new IllegalStateException("C8_STOP_AWAIT_FAILED",new IllegalStateException("C8_LAUNCHER_EXIT_UNCONFIRMED")));
+        original.addSuppressed(stop);stop.addSuppressed(original); // Cycles cannot make diagnostics unbounded.
+        C8Runtime.failure(temporary,original);var raw=Files.readString(temporary.resolve("c8-runtime-failure.json"));
+        assertThat(raw).doesNotContain("private-exception-detail","java.lang.");
+        var row=JSON.readTree(raw);assertThat(row.path("primary").asText()).isEqualTo("C8_LAUNCHER_FRESHNESS_UNVERIFIED");
+        assertThat(row.path("outcome").asText()).isEqualTo("UNVERIFIED");assertThat(row.path("failureCodes").size()).isEqualTo(5);
+        assertThat(raw).contains("C8_STOP_AWAIT_FAILED","C8_LAUNCHER_EXIT_UNCONFIRMED","RUNTIME_FAILED_OR_UNVERIFIED");
+        var longChain=new IllegalStateException("C8_TEST_ONLY");Throwable cursor=longChain;
+        for(int i=0;i<30;i++){var next=new IllegalStateException("C8_TEST_ONLY");cursor.initCause(next);cursor=next;}
+        var trace=JSON.createArrayNode();C8Runtime.failureTrace(longChain,"primary",-1,trace,Collections.newSetFromMap(new IdentityHashMap<>()));
+        assertThat(trace.size()).isEqualTo(16);
+    }
     @Test void approvalIsTimeBoundScopeBoundAndRequiresEveryOwnerGate() {
         var now=Instant.now();var a=JSON.createObjectNode().put("scope","C8_WAIT_ONLY_ONCE").put("sourceFingerprint","source").put("configSha256","config")
                 .put("at",now.minusSeconds(1).toString()).put("expiresAt",now.plusSeconds(600).toString());
@@ -64,6 +111,8 @@ class C8RuntimeTest {
         var exec=new FakeExec();var channel=channel(exec);verified(exec,channel);
         assertThat(exec.calls).hasSize(2);assertThat(exec.calls.getFirst()).contains("StrictHostKeyChecking=yes","BatchMode=yes","hsmibot","hsmibot.tailefcec3.ts.net");
         assertThat(JSON.readTree(exec.inputs.get(0)).path("files").size()).isEqualTo(46);
+        assertThat(JSON.readTree(exec.inputs.get(0)).path("commit"))
+                .isEqualTo(readJson(Path.of("docs/c8-launcher-source-lock.json")).path("commit"));
         assertThat(JSON.readTree(exec.inputs.get(1)).size()).isEqualTo(13);
         assertThat(exec.calls.stream().flatMap(Collection::stream)).noneMatch(x->x.contains("ssh-keygen")||x.contains("UserKnownHostsFile")||x.contains("INSPECTOR")||x.contains("acked"));
         assertThat(C8SshChannel.quote("a'$(touch /never)" )).isEqualTo("'a'\\''$(touch /never)'");
@@ -85,6 +134,19 @@ class C8RuntimeTest {
         int calls=exec.calls.size();assertThatThrownBy(()->channel.stop("/home/hsmibot/c8-test",new byte[]{'S','T','O','P','\n'},Duration.ofSeconds(1))).hasMessage("C8_NO_STOP_RETRY");assertThat(exec.calls).hasSize(calls);
         assertThatThrownBy(()->channel.complete(List.of(),List.of(),Duration.ofSeconds(70),Duration.ofSeconds(10))).hasMessage("C8_LAUNCHER_EXIT_UNCONFIRMED");
     }
+    @Test void launcherWaitAndRunEvidenceFailuresRemainDistinctAndNeverProveStop() throws Exception {
+        for(String stage:List.of("wait","read")) {
+            var exec=new FakeExec();var channel=channel(exec);verified(exec,channel);
+            exec.replies.add(new Reply(0,""));channel.start(List.of("python3","-B","ops/mqtt/c8_run.py","run"),Duration.ofSeconds(10));
+            exec.timeout=stage.equals("wait");
+            if(stage.equals("read"))exec.replies.add(new Reply(2,""));
+            var error=catchThrowable(()->channel.awaitStopped(Duration.ofSeconds(70)));
+            assertThat(error).hasMessage(stage.equals("wait")?"C8_LAUNCHER_PROCESS_WAIT_FAILED":"C8_LAUNCHER_RUN_EVIDENCE_UNVERIFIED");
+            assertThat(error.getCause()).hasMessage(stage.equals("wait")?"C8_PROCESS_TIMEOUT":"C8_REMOTE_OPERATION_UNVERIFIED");
+            assertThatThrownBy(()->channel.complete(List.of(),List.of(),Duration.ofSeconds(70),Duration.ofSeconds(10)))
+                    .hasMessage("C8_LAUNCHER_EXIT_UNCONFIRMED");
+        }
+    }
     @Test void authorizationRevocationFencesActualPublicationWithoutRetry() {
         var session=new C8Session(Clock.fixed(C8SessionTest.NOW,ZoneOffset.UTC));var allowed=new java.util.concurrent.atomic.AtomicBoolean(true);
         session.authorizationFence(()->require(allowed.get(),"REVOKED"));var h=C8SessionTest.handoff();session.queued(h);
@@ -100,7 +162,9 @@ class C8RuntimeTest {
     }
     @Test void concreteChannelTransfersOnlyActualBodiesAndLeavesMandatoryManualInspectionPending() throws Exception {
         var state=Files.createDirectory(temporary.resolve("hsmibot-c8-exchange"),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        var exports=new C8PayloadExports(C8Attempt.reserve(state));var h=C8SessionTest.handoff();exports.bind(h);
+        var exports=new C8PayloadExports(C8Attempt.reserve(state));var h=C8SessionTest.handoff();
+        for(String key:List.of("commandId","workflowRunId","stepRunId"))h.put(key,h.path(key).asLong());
+        exports.bind(h);
         var nativeFixture=new C8BoundedLauncherTest.Simulated(h,Instant.now(),exports,temporary.resolve("robot"));nativeFixture.exchange();
         var exec=new FakeExec();
         var channel=new C8SshChannel(nativeFixture.launch,C8Runtime.sourceHashes(),exec);verified(exec,channel);
@@ -112,6 +176,21 @@ class C8RuntimeTest {
         exec.replies.add(new Reply(0,""));exec.replies.add(new Reply(0,artifacts.toString()));
         exec.replies.add(new Reply(0,""));
         side.acceptAfterStop(h);assertThat(side.resultAckPersisted(h)).isFalse();assertThat(side.acceptancePending()).isTrue();
+        Path handoffFile=Files.createFile(state.resolve("c8-handoff.json"),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        Files.writeString(handoffFile,h.toString());var reread=readJson(handoffFile);
+        assertThat(h.path("commandId").isLong()).isTrue();assertThat(reread.path("commandId").isInt()).isTrue();
+        assertThat(h.equals(reread)).isFalse();
+        assertThat(side.resultAckPersisted(reread)).isFalse();assertThat(side.acceptancePending()).isTrue();
+        for(String key:List.of("commandId","workflowRunId","stepRunId")) {
+            var changed=reread.deepCopy();((tools.jackson.databind.node.ObjectNode)changed).put(key,99);
+            ((tools.jackson.databind.node.ObjectNode)changed.path("command")).put(key,99);
+            assertThatThrownBy(()->side.resultAckPersisted(changed)).hasMessage("C8_NATIVE_SCOPE_MISMATCH");
+        }
+        var changedSession=reread.deepCopy();((tools.jackson.databind.node.ObjectNode)changedSession).put("sessionId","foreign-session");
+        assertThatThrownBy(()->side.resultAckPersisted(changedSession)).hasMessage("C8_NATIVE_SCOPE_MISMATCH");
+        var fractionalId=reread.deepCopy();((tools.jackson.databind.node.ObjectNode)fractionalId).put("commandId",3.0);
+        ((tools.jackson.databind.node.ObjectNode)fractionalId.path("command")).put("commandId",3.0);
+        assertThatThrownBy(()->side.resultAckPersisted(fractionalId)).hasMessage("C8_COMMAND_IDENTITY");
         var transfer=JSON.readTree(exec.inputs.getLast()).path("files");
         assertThat(transfer.propertyNames()).isEqualTo(Set.of("backend-command.json","backend-result.json","backend-ack.json"));
         assertThat(transfer.path("backend-command.json").asText()).isEqualTo(Files.readString(exports.command()));

@@ -1,16 +1,16 @@
 {
   "robotRepository": "GFA26SE22-HSMIBot",
   "branch": "feat/mqtt-robot-integration",
-  "commit": "d5984e4e6a2892d3eaad18246d7824b3c46f1a77",
+  "commit": "374e2df87e40640a45d5cb1d0b562d232600b14e",
   "baseObservationCommit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
-  "previousLauncherCommit": "0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7",
+  "previousLauncherCommit": "d5984e4e6a2892d3eaad18246d7824b3c46f1a77",
   "archiveSha256": null,
-  "transportArchiveSha256": "2001372fa4932d6e7126573c9de0e22f56265e778a2723aff8c93d44e55f170b",
-  "provenance": "Nine allowlisted source files from verified Robot git archive HEAD over SSH; exported bytes individually verified. Three supplemental files from the same exact Git commit over strict read-only SSH; Git archive pax commit verified and SHA256 recorded. All twelve files individually hashed.",
+  "transportArchiveSha256": "e882dcbe54da55c116db6cd8ad6cc447d16626bd316005e431068d9b6eb8e334",
+  "provenance": "Twelve allowlisted files exported from verified Robot Git commit via strict SSH: nine transport files and three support files. Git archive commit and individual SHA256 verified. Only ops/mqtt/c8_run.py changed from previous launcher.",
   "files": {
     "ops/mqtt/C8-WAIT-GATEWAY.md": "43fe76d297ace31df7afd1f37f48ad354ab37b9de4fd82a2c381189f0f6fac71",
     "ops/mqtt/c8_agent_owner.py": "2ea7aa612460218d767b01b557081d8cc32b7dd1f78768c7cb6964fe1d2a8590",
-    "ops/mqtt/c8_run.py": "7710a1b560244f33f3c7e05199f9efa39cc38401588538fe039205b074503a5c",
+    "ops/mqtt/c8_run.py": "48940f18f900f711f545764ab3d6299c27dabc9588a7e5faaf1cbefb8a5e00e1",
     "ops/mqtt/entrypoint.sh": "3eb815e532bc4b4a7724b32e4011b66df7e016985d81630cae9a577f91386538",
     "ros2_ws/src/robot_agent/robot_agent/wait_only_test_node.py": "97f4c15546f9d6213504d6de5131030c0b00324e3eb6bfdb34798bfb99f312fa",
     "ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py": "d5b8e768d26917d64fdaff2f3b43f68a2a01a1df4d2576ab86957a2457e8e3f7",
@@ -21,7 +21,7 @@
     "docker/robot-mqtt-gateway.Dockerfile.dockerignore": "d91e71336e2cddf9616dbb1f38807c3723958d7b68047f69c29bedd1a1eed7fa",
     "ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/__main__.py": "a1858b5d2a52a48ae759893a463f60d28251be5855176b7ee06a9ece2b49bafa"
   },
-  "supportArchiveSha256": "5f280599d155c0978c6e9131e47c52486753772c5e85d1de459ecb65a0be4b2c",
-  "supportGitArchiveCommit": "d5984e4e6a2892d3eaad18246d7824b3c46f1a77",
+  "supportArchiveSha256": "1a392d92d1600ed85d1b3df924a17a9481e6188c27f2f0ddf2d84d88d6c6c1f9",
+  "supportGitArchiveCommit": "374e2df87e40640a45d5cb1d0b562d232600b14e",
   "supportSourceDirectory": "Sibling of launcher export: <launcher-source>-offline-support (three additional files; original nine-file export unchanged)"
 }

@@ -10,9 +10,13 @@ from c8_source import DEFAULT_LAUNCHER, LAUNCHER_LOCK, verify_launcher, launcher
 
 
 class LauncherSourceTest(unittest.TestCase):
+    def test_cli_baseline_comes_from_the_reviewed_lock(self):
+        from c8 import ROBOT_COMMIT
+        self.assertEqual(ROBOT_COMMIT,json.loads(LAUNCHER_LOCK.read_text())['commit'])
+
     def test_reviewed_twelve_file_overlay_preserves_original_exports(self):
         proof = verify_launcher()
-        self.assertEqual(proof['launcherCommit'], 'd5984e4e6a2892d3eaad18246d7824b3c46f1a77')
+        self.assertEqual(proof['launcherCommit'], '374e2df87e40640a45d5cb1d0b562d232600b14e')
         self.assertEqual((proof['filesVerified'], proof['effectiveFiles']), (58, 46))
         self.assertFalse(proof['live_ready'])
         lock = json.loads(LAUNCHER_LOCK.read_text())
