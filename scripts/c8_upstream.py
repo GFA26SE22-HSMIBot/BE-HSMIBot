@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, DEFAULT_LAUNCHER, LOCK, SUPPLEMENT_LOCK, OBSERVATION_LOCK, LAUNCHER_LOCK, verify_launcher
+from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, DEFAULT_LAUNCHER, LOCK, SUPPLEMENT_LOCK, OBSERVATION_LOCK, LAUNCHER_LOCK, verify_launcher, launcher_source_path
 import json
 
 DEPENDENCIES={'jsonschema':'4.19.2','PyYAML':'6.0.2','paho-mqtt':'2.1.0'}
@@ -94,7 +94,8 @@ def run(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_
         for root,lock in ((Path(source),LOCK),(Path(supplement),SUPPLEMENT_LOCK),(Path(observation),OBSERVATION_LOCK),(Path(launcher),LAUNCHER_LOCK)):
             for name in json.loads(lock.read_text())['files']:
                 target=staged/name;target.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copyfile(root/name,target)
+                origin = launcher_source_path(root,name) if lock == LAUNCHER_LOCK else root/name
+                shutil.copyfile(origin,target)
         # Upstream schema-compatibility test uses the actual Backend contract as its reference.
         # verify_all already requires these bytes equal the pinned Robot packaged schema.
         reference=staged/'docs/contracts/mqtt-v1/mqtt-v1.schema.json'

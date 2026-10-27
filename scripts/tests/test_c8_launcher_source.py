@@ -6,18 +6,18 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from c8_source import DEFAULT_LAUNCHER, LAUNCHER_LOCK, verify_launcher
+from c8_source import DEFAULT_LAUNCHER, LAUNCHER_LOCK, verify_launcher, launcher_source_path
 
 
 class LauncherSourceTest(unittest.TestCase):
-    def test_reviewed_nine_file_repair_overlay_preserves_original_exports(self):
+    def test_reviewed_twelve_file_overlay_preserves_original_exports(self):
         proof = verify_launcher()
-        self.assertEqual(proof['launcherCommit'], '0ddbe4a36f83249d6b5d12db03b030fa5ccebaa7')
-        self.assertEqual((proof['filesVerified'], proof['effectiveFiles']), (55, 44))
+        self.assertEqual(proof['launcherCommit'], 'd5984e4e6a2892d3eaad18246d7824b3c46f1a77')
+        self.assertEqual((proof['filesVerified'], proof['effectiveFiles']), (58, 46))
         self.assertFalse(proof['live_ready'])
         lock = json.loads(LAUNCHER_LOCK.read_text())
         self.assertIsNone(lock['archiveSha256'])
-        self.assertEqual(len(lock['files']), 9)
+        self.assertEqual(len(lock['files']), 12)
 
     def test_changed_launcher_source_fails_before_import_or_execution(self):
         original = Path.read_bytes
@@ -26,6 +26,23 @@ class LauncherSourceTest(unittest.TestCase):
             return value + b'\n' if path == DEFAULT_LAUNCHER/'ops/mqtt/c8_run.py' else value
         with patch.object(Path, 'read_bytes', changed):
             with self.assertRaisesRegex(ValueError, 'C8_SOURCE_HASH_MISMATCH'):
+                verify_launcher()
+
+    def test_stale_gateway_entrypoint_or_missing_build_source_fails_before_execution(self):
+        original = Path.read_bytes
+        name = 'ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/__main__.py'
+        def stale(path):
+            value = original(path)
+            return value + b'\n' if path == launcher_source_path(DEFAULT_LAUNCHER,name) else value
+        with patch.object(Path, 'read_bytes', stale):
+            with self.assertRaisesRegex(ValueError, 'C8_SOURCE_HASH_MISMATCH'):
+                verify_launcher()
+        name = 'docker/robot-mqtt-gateway.Dockerfile.dockerignore'
+        original_is_file = Path.is_file
+        def missing(path):
+            return False if path == launcher_source_path(DEFAULT_LAUNCHER,name) else original_is_file(path)
+        with patch.object(Path, 'is_file', missing):
+            with self.assertRaisesRegex(ValueError, 'C8_SOURCE_INVENTORY_CHANGED'):
                 verify_launcher()
 
     def test_actual_launcher_cli_and_collector_use_explicit_raw_frame_paths(self):

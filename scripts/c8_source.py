@@ -47,15 +47,20 @@ def agent_requirements(source=DEFAULT_SOURCE):
     return dict(missing=missing, directImports=imports, declaredStagingClosure=staged)
 
 
-def _verify_export(source,lock_path,archive_name):
-    source = Path(source)
-    require(not source.is_symlink() and source.is_dir(), 'C8_SOURCE_DIRECTORY_REQUIRED')
-    source = source.resolve()
-    require(not source.is_relative_to(ROOT), 'C8_SOURCE_MUST_REMAIN_EXTERNAL')
+def _verify_export(source,lock_path,archive_name,extra_source=None):
+    roots = [Path(source)] + ([] if extra_source is None else [Path(extra_source)])
+    files = {}
+    for root in roots:
+        require(not root.is_symlink() and root.is_dir(), 'C8_SOURCE_DIRECTORY_REQUIRED')
+        root = root.resolve()
+        require(not root.is_relative_to(ROOT), 'C8_SOURCE_MUST_REMAIN_EXTERNAL')
+        entries = list(root.rglob('*'))
+        require(not any(p.is_symlink() for p in entries), 'C8_SOURCE_SYMLINK')
+        layer = {str(p.relative_to(root)): p for p in entries if p.is_file()}
+        require(not set(files).intersection(layer), 'C8_SOURCE_DUPLICATE_FILE')
+        files.update(layer)
+    source = roots[0].resolve()
     lock = json.loads(lock_path.read_text())
-    entries = list(source.rglob('*'))
-    require(not any(p.is_symlink() for p in entries), 'C8_SOURCE_SYMLINK')
-    files = {str(p.relative_to(source)): p for p in entries if p.is_file()}
     require(set(files) == set(lock['files']), 'C8_SOURCE_INVENTORY_CHANGED')
     for name, path in files.items():
         require(path.stat().st_size <= 300000, 'C8_SOURCE_SIZE_LIMIT')
@@ -161,9 +166,25 @@ def verify_all(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=D
                 supersededFiles=superseded)
 
 
+LAUNCHER_SUPPORT_FILES = {
+    'ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/__main__.py',
+    'docker/robot-mqtt-gateway.Dockerfile',
+    'docker/robot-mqtt-gateway.Dockerfile.dockerignore',
+}
+
+
+def launcher_source_path(launcher,name):
+    root = Path(str(launcher)+'-offline-support') if name in LAUNCHER_SUPPORT_FILES else Path(launcher)
+    return root/name
+
+
 def verify_launcher(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observation=DEFAULT_OBSERVATION,launcher=DEFAULT_LAUNCHER):
     proof=verify_all(source,supplement,observation)
-    lock,files=_verify_export(launcher,LAUNCHER_LOCK,None)
+    support = Path(str(launcher)+'-offline-support')
+    lock,files=_verify_export(launcher,LAUNCHER_LOCK,None,extra_source=support)
+    require(lock['supportGitArchiveCommit']==lock['commit'],'C8_SUPPORT_COMMIT_MISMATCH')
+    require({str(p.relative_to(support)) for p in support.rglob('*') if p.is_file()}==LAUNCHER_SUPPORT_FILES,
+            'C8_SUPPORT_INVENTORY')
     require(lock['baseObservationCommit']==proof['observationCommit'],'C8_LAUNCHER_BASE_MISMATCH')
     require(set(files)=={'ops/mqtt/c8_run.py','ops/mqtt/c8_agent_owner.py','ops/mqtt/C8-WAIT-GATEWAY.md',
                         'ops/mqtt/entrypoint.sh',
@@ -171,7 +192,7 @@ def verify_launcher(source=DEFAULT_SOURCE,supplement=DEFAULT_SUPPLEMENT,observat
                         'ros2_ws/src/robot_agent/test/test_isolated_wait_agent.py',
                         'ros2_ws/src/robot_mqtt_gateway/test/test_c8.py',
                         'ros2_ws/src/robot_mqtt_gateway/test/test_c8_run.py',
-                        'ros2_ws/src/robot_mqtt_gateway/test/test_entrypoint.py'},'C8_LAUNCHER_INVENTORY')
+                        'ros2_ws/src/robot_mqtt_gateway/test/test_entrypoint.py'}|LAUNCHER_SUPPORT_FILES,'C8_LAUNCHER_INVENTORY')
     base=set().union(*(json.loads(p.read_text())['files'] for p in (LOCK,SUPPLEMENT_LOCK,OBSERVATION_LOCK)))
     return dict(proof,launcherCommit=lock['commit'],filesVerified=proof['filesVerified']+len(files),
                 effectiveFiles=len(base|set(files)),live_ready=False)

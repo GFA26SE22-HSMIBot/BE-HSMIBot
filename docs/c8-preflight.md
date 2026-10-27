@@ -8,6 +8,26 @@ SSH allowlist is required. Standard SSH `BatchMode=yes` and `StrictHostKeyChecki
 use the operator's existing trusted host entry/key/agent. Never disable host authentication.
 Source/staged WAIT hashes, TLS, authority, authenticated HTTP and one-shot dispatch remain required.
 
+## Offline source repair at d5984e4
+
+The current launcher pin is `d5984e4e6a2892d3eaad18246d7824b3c46f1a77`.
+Keep the original nine-file launcher export unchanged. Its sibling directory
+`<launcher-source>-offline-support` supplies exactly three same-commit, SHA256-locked files:
+Gateway `__main__.py`, `docker/robot-mqtt-gateway.Dockerfile`, and its `.dockerignore`.
+The first replaces the stale spin-based lifecycle source; the other two are real build-test inputs.
+All twelve paths are verified before upstream imports; missing or altered source blocks the run.
+No Robot runtime/test source is patched or synthesized. Pass the current export explicitly:
+
+```sh
+/private/tmp/hsmibot-c8-pinned-venv/bin/python -B scripts/c8.py offline --launcher-source /private/tmp/hsmibot-c8-attempt3-launcher-source
+```
+
+Latest official run: exit 0, **125 Java + 72 Backend Python + 11 Agent + 113 Gateway PASS**,
+zero failures/errors/skips in selections. Both previously failing tests are selected and pass.
+The official path generated `target/c8-offline.json`; Python and Java fingerprints match.
+The previously documented unavailable Linux/deployment cases remain limitations, not new skips.
+No live operation or database/private-configuration change is part of this repair.
+
 ## Offline verification
 
 ```sh
