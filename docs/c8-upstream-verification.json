@@ -1,5 +1,5 @@
 {
-  "backendBaseline": "1b095a71e88b2d7734ca0f604712e37ea8a7daa2",
+  "backendBaseline": "005e97c324aadaf4d688ce1e1355c8a8d308a3df",
   "robotObservationCommit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
   "robotBaseCommit": "d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3",
   "python": "3.14.6",
@@ -21,13 +21,13 @@
   "pipCheck": "PASS",
   "results": {
     "backendJava": {
-      "passed": 121,
+      "passed": 125,
       "failures": 0,
       "errors": 0,
       "skipped": 0
     },
     "backendPython": {
-      "passed": 55,
+      "passed": 60,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -43,7 +43,7 @@
       "failures": 0,
       "errors": 0,
       "skipped": 0,
-      "verification": "Historical PASS at Backend baseline 1b095a7; unchanged pinned Robot sources; not rerun in academic MVP revision"
+      "verification": "Rerun PASS during staging fixture offline preparation with the pinned interpreter"
     }
   },
   "gatewaySuiteCounts": {
@@ -96,7 +96,11 @@
     "/private/tmp/c8-mvp-python.log",
     "/private/tmp/c8-mvp-upstream.log",
     "/private/tmp/c8-mvp-java-retry.log",
-    "/private/tmp/c8-mvp-java-final.log"
+    "/private/tmp/c8-mvp-java-final.log",
+    "/private/tmp/c8-fixture-full-offline.log",
+    "/private/tmp/c8-fixture-dependency-install.log",
+    "/private/tmp/c8-fixture-pip-check.log",
+    "/private/tmp/c8-fixture-dependency-versions.json"
   ],
   "runtimeAdapter": {
     "implemented": true,
@@ -118,5 +122,22 @@
     "gatewayRerunLimitation": "jsonschema==4.19.2, PyYAML==6.0.2 and paho-mqtt==2.1.0 are absent from current interpreter; no install/download performed",
     "initialJavaInvocation": "Runner setup errors (/var/tmp not writable; missing c8.robot-source) resolved with TMPDIR/java.io.tmpdir=/private/tmp and actual source path; full selected rerun PASS",
     "liveStatus": "NO_GO"
+  },
+  "fixturePreparation": {
+    "backendJavaPassed": 125,
+    "backendPythonPassed": 60,
+    "upstreamAgentPassed": 11,
+    "upstreamGatewayPassed": 107,
+    "failures": 0,
+    "errors": 0,
+    "skippedInSelections": 0,
+    "offlineStampRefreshed": true,
+    "stampSourceAndCompiledFingerprintMatched": true,
+    "liveApproved": false,
+    "stagingAccessed": false,
+    "userConfirmedExistingVerifiedUserWithKnownPassword": false,
+    "status": "C8_FIXTURE_PREP_BLOCKED",
+    "blocker": "Normal registration and received-email OTP verification require separately authorized Backend/SMTP operation and authentication writes; seven fixture inserts also await explicit approval",
+    "provisioner": "JDBC-only; existing eligible USER; exactly seven isolated insert rows; no account/run/command mutations"
   }
 }

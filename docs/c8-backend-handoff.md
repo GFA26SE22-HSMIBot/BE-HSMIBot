@@ -288,3 +288,19 @@ isolated WAIT fixture. WorkflowDtos.StepWrite/WorkflowService.write do not set l
 and no robot provisioning API exists; C7Fixtures' repository exception does not provide an
 authenticated login. No public-API-only complete fixture provisioning is claimed. See the concise
 [preflight](c8-preflight.md) for exact login capture/run/launch/manual inspection/collect/rollback.
+
+## Staging fixture provisioning
+
+A small JDBC-only C8StagingFixture executable, wrapped by scripts/c8_fixture.py, can provision
+seven new isolated fixture rows after explicit approval. It verifies existing USER password/eligibility,
+canonical DB/history and exclusive lock; it creates no account, JWT, runtime command or service.
+Scope is repeatable only while unused and unchanged. Normal HTTP login with the supported mobile
+transport and `/api/accounts/me` verification supplies the token; no direct JWT issuance.
+Exact writes/commands/normal-login prerequisite: [fixture prep](c8-fixture-prep.md). No staging
+connection/write or credential access was executed in this offline implementation.
+
+Staging-preparation verification: **125 Java + 60 Backend Python + 11 Agent + 107 Gateway PASS**,
+zero failures/errors/skips; full offline stamp refreshed/matched, liveApproved=false. Approved pinned
+disposable environment recreated and removed. Operator confirmed no existing verified USER/password:
+C8_FIXTURE_PREP_BLOCKED on normal registration/received-email OTP and authorized Backend/mail operation,
+then seven approved fixture inserts. No artificially verified account or forged JWT is permitted.

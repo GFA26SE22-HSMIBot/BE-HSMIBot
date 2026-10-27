@@ -18,12 +18,10 @@ Use an existing isolated interpreter with jsonschema==4.19.2, PyYAML==6.0.2 and
 paho-mqtt==2.1.0 for the complete selection. Do not install dependencies implicitly. A complete
 passing selection writes target/c7-classpath.txt and target/c8-offline.json; the source/compiled
 fingerprint must match and be <24h old for activation. No stamp is live permission.
-Current revision: **121 Java + 55 Backend Python + 11 Agent PASS**, zero failures/errors/skips.
-Gateway was not rerun: all three pins are absent from the current interpreter; no download/install
-was performed. Historical unchanged-source coverage: 107 Gateway (13 transport, 14 launcher tests).
-Logs: /private/tmp/c8-mvp-java-final.log, c8-mvp-python.log and c8-mvp-upstream.log.
-Full offline stamp must be refreshed with the pinned interpreter before activation; this focused
-verification does not mint a replacement live-capable stamp.
+Current staging-fixture revision: **125 Java + 60 Backend Python + 11 Agent + 107 Gateway PASS**,
+zero failures/errors/skips. Full selected offline stamp refreshed and source/compiled fingerprint
+verified, liveApproved=false. Previously approved pinned disposable environment was recreated,
+versions/pip check verified and environment removed. Log: /private/tmp/c8-fixture-full-offline.log.
 Six Linux owner/pidfd cases, five deployment tests and unexported test_journal.py remain documented
 coverage limitations in [verification](c8-upstream-verification.json). Robot owner must disposition
 these for the actual staged environment; no test exemption replaces current readiness/exit checks.
@@ -49,6 +47,10 @@ these for the actual staged environment; no test exemption replaces current read
 
 ## Authentication and fixture: existing functionality, no JWT forging
 
+Use the focused [staging fixture preparation commands](c8-fixture-prep.md): seven isolated inserts
+only after explicit approval, existing verified USER/password, then genuine normal login/token capture.
+The tool adds no production endpoint and starts no service.
+
 Simplest: use an **existing ACTIVE, email-verified USER with a known password**, already OWNER of
 an isolated House/robot/fresh WAIT definition; normal POST `/api/auth/login` supplies the access JWT.
 New local accounts require normal register + real email OTP verification before login; normal Google
@@ -62,7 +64,8 @@ reuse a C7 run or change account/password/param_in directly during this attempt.
 is an already authorized, unused fixture with param_in exactly `{"duration_seconds":1}`, one enabled
 CONDITION/WAIT, timeoutSeconds=120, retryCount=0. DRAFT is accepted by production run creation;
 activation is NAVIGATE-only. If no such fixture exists, fixture provisioning remains a separate explicit
-Backend owner task; this revision does not add a database writer or authorization exception.
+Backend owner task; the separately guarded staging-only provisioner can insert the missing isolated definition
+only after explicit approval. It cannot repair accounts or bypass authorization.
 
 Future token capture (only after authorization): C8_LOGIN_REQUEST is an existing external 0600
 normal login JSON, C8_AUTH_BASE is the existing matching staging issuer's HTTPS or loopback base URL,
@@ -73,7 +76,7 @@ Stop the normal issuer Backend before the C8 adapter takes exclusive ownership.
 ```sh
 set -o pipefail
 umask 077
-curl --fail --silent --show-error -H 'Content-Type: application/json' --data-binary @"$C8_LOGIN_REQUEST" "$C8_AUTH_BASE/api/auth/login" |
+curl --fail --silent --show-error -H 'Content-Type: application/json' -H 'X-Client-Type: mobile' --data-binary @"$C8_LOGIN_REQUEST" "$C8_AUTH_BASE/api/auth/login" |
 python3 -B -c 'import json,os,sys; t=json.load(sys.stdin)["data"]["accessToken"]; assert isinstance(t,str) and t and "\n" not in t; f=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600); os.write(f,t.encode()); os.close(f)' "$C8_ACCESS_TOKEN_FILE"
 ```
 

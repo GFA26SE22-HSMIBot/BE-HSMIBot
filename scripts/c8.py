@@ -10,7 +10,7 @@ from c8_source import DEFAULT_SOURCE, DEFAULT_SUPPLEMENT, DEFAULT_OBSERVATION, D
 ROOT = Path(__file__).resolve().parents[1]
 ROBOT_COMMIT = "2cb10262faff7060747d91398a734ca988cba530"
 JAVA_TESTS = ",".join((
-    "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C8ObservationCoordinatorTest", "C8BoundedLauncherTest", "C8PayloadExportsTest", "C8RuntimeTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
+    "C8StagingFixtureTest", "C8SessionTest", "C8BackendTest", "C8AttemptTest", "C8NativeRobotSideTest", "C8CliObservationsTest", "C8ObservationCoordinatorTest", "C8BoundedLauncherTest", "C8PayloadExportsTest", "C8RuntimeTest", "C7SupportTest", "C7HistoryTest", "C7PhasesTest",
     "C7OrchestrationTest", "MqttContractTest", "MqttIntegrationContractTest", "MigrationDiscoveryTest"))
 
 

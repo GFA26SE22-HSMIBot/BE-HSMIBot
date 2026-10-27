@@ -788,3 +788,24 @@ không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation
   remains required because definition API does not expose legacy param_in and robot has no provisioning
   API. No auth/fixture bypass added. Exact future commands: docs/c8-preflight.md.
 - This task is offline only; production MQTT, migrations and C7 evidence remain unchanged; C8-LIVE NO_GO.
+
+
+## C8 staging-only fixture preparation — 2026-10-27
+
+- JDBC-only C8StagingFixture + scripts/c8_fixture.py plan/apply, no Spring startup or MQTT.
+  Reuses existing ACTIVE/verified USER with real BCrypt password; never creates/repairs account or JWT.
+  Explicit --approve-staging-writes is required for seven new fixture rows (House/OWNER/disabled
+  AwayMode/OFFLINE Robot/DRAFT Workflow/Task/WAIT Step) in one transaction, canonical C41/V1–V39
+  checks and Backend advisory lock. Same unused scope is repeatable; used/changed scope refuses.
+- Exact legacy param_in duration_seconds integer1, timeout120, retry0. No seed/C7/runtime rows mutated.
+  Normal HTTP login uses implemented native transport (X-Client-Type mobile, no Origin/Cookie), verifies
+  /api/accounts/me and saves only genuine access token privately. No runtime/DB operation executed here.
+- docs/c8-fixture-prep.md lists exact writes and approval commands; actual normal login needs a separately
+  authorized issuer. No retained pinned C8 interpreter found; full offline stamp must not be fabricated.
+
+- Selected staging preparation: 125 Java + 60 Backend Python + 11 Agent + 107 Gateway PASS, no failures,
+  errors or skips. Recreated prior-approved pinned disposable environment only; pip check/version proof
+  saved outside Git, environment removed. Full offline stamp refreshed and fingerprint matched.
+- User confirms no existing verified USER/password. Actual status C8_FIXTURE_PREP_BLOCKED: normal
+  registration/received-email OTP needs separately authorized Backend/SMTP and auth writes; fixture
+  inserts await explicit approval. No staging DB or real auth endpoint was accessed in this task.
