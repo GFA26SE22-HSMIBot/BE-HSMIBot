@@ -1,0 +1,11 @@
+.git
+.deploy-ssh
+.env
+target
+var
+tmp
+root
+*.log
+AGENTS.md
+PROJECT_CONTEXT.md
+README.md
