@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "stateDirectory": "/private/tmp/hsmibot-c8-REPLACE-empty-attempt",
+  "dbProperties": "/private/tmp/hsmibot-c8-inputs/db.properties",
+  "bootstrapProperties": "/private/tmp/hsmibot-c8-inputs/bootstrap.properties",
+  "credentialFile": "/private/tmp/hsmibot-c8-inputs/mqtt-credentials.json",
+  "caCertificate": "/private/tmp/hsmibot-c8-inputs/ca.pem",
+  "caSha256": "",
+  "trustStore": "/private/tmp/hsmibot-c8-inputs/truststore.p12",
+  "trustStorePasswordFile": "/private/tmp/hsmibot-c8-inputs/truststore.password",
+  "accessTokenFile": "/private/tmp/hsmibot-c8-inputs/access-token",
+  "approvalFile": "/private/tmp/hsmibot-c8-inputs/approval.json",
+  "brokerUri": "ssl://hsmibot.tailefcec3.ts.net:8883",
+  "serverPort": 18088,
+  "fixture": {"ownerAccountId": null, "robotDatabaseId": null, "workflowId": null},
+  "robot": {"rosContainer": "", "gatewayContainer": "", "evidenceDirectory": "", "stateDirectory": ""}
+}

@@ -33,6 +33,18 @@ class OpenApiIntegrationTest {
         mvc.perform(get("/api/accounts/me")).andExpect(status().isUnauthorized());
     }
 
+    @Test void mqttTransportChangesHaveExplicitHttpContracts() throws Exception {
+        var result=mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
+        var paths=json.readTree(result.getResponse().getContentAsString()).path("paths");
+        var create=paths.path("/api/houses/{houseId}/missions").path("post");
+        assertThat(create.path("responses").has("201")).isTrue();
+        assertThat(create.path("security").toString()).contains("bearerAuth");
+        assertThat(paths.has("/api/workflows/{workflowId}/runs")).isFalse();
+        assertThat(paths.has("/api/workflow-library")).isFalse();
+        assertThat(paths.has("/api/missions/{missionId}/execution")).isTrue();
+
+    }
+
     @Test void eachOperationHasConciseSummaryTypedSchemasExamplesAndExplicitSecurity() throws Exception {
         var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
         var api = json.readTree(result.getResponse().getContentAsString());

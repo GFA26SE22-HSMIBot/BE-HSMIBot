@@ -1,3 +1,5 @@
+> Current architecture (2026-10-28): Mission-only execution, MQTT v2, 37 active entity tables; AwayMode and system settings retained. See [mission-only runtime](docs/mission-only-runtime.md). Earlier snapshots below are historical and do not authorize v1 runtime activation.
+
 # HSMIBot API documentation conventions
 
 For every new or changed endpoint, define its OpenAPI contract alongside implementation.
@@ -492,3 +494,320 @@ khôi phục House cần hai admin đang bị chặn bởi quyết định này.
 
 Cập nhật theo yêu cầu người dùng: bỏ độ dài tối thiểu mật khẩu admin; vẫn bắt buộc
 không trống và tối đa 72 byte UTF-8 theo BCrypt. Không đổi validation mật khẩu USER.
+
+## Backend MQTT first slice — 2026-10-24
+
+- Base source `origin/main` 4d3d3d9; dùng WorkflowRun/TaskRun/StepRun, không nối Mission executor.
+- MQTT 5 TLS opt-in `MQTT_ENABLED=false` mặc định. Một robot wire ID `hsmibot` ánh xạ
+  `MQTT_ROBOT_DATABASE_ID`; chỉ một CONDITION/WAIT `duration_seconds=1` trong mỗi definition mới.
+- V38 chỉ thêm gateway_command.transport HTTP/MQTT và index/CHECK. Queue hiện có là durable outbox;
+  publish sau commit, retry cùng commandId/expiry. Robot phải lưu dedupe/cache result bền vững.
+- MQTT command không ra HTTP polling/HTTP ACK hoặc backend WAIT, kể cả khi tắt MQTT sau đó.
+  Receipt không hoàn tất step; StepResult cập nhật state machine/graph/context/history cùng transaction.
+  RESULT_ACK và inbound PUBACK sau commit; payload xung đột không ghi đè kết quả.
+- Expired chưa gửi -> CANCELED; đã dispatch -> RECONCILING, không tự gửi lệnh mới.
+  Reconnect giữ broker session, tạo MQTT client mới và phục hồi queue từ DB.
+- Bổ sung matcher JWT cho API WorkflowRun hiện có; create kiểm tra Workflow và robot cùng House.
+  Broker TLS/credentials và ACL từng principal là trust boundary, không dùng Account JWT trên MQTT.
+- Definition editor hiện vẫn validate NAVIGATE; fixture SQL riêng chỉ tạo definition trên staging cô lập,
+  không tạo/sửa WorkflowRun/StepRun/result và không thuộc Flyway. Chi tiết: docs/mqtt-transport.md.
+- Main có hai file V34 và yêu cầu reconciliation lịch sử/schema cũ; không sửa migration đã có,
+  không migrate DB ứng dụng, không khởi chạy staging hoặc thay .env/FE/ROS/phần cứng trong task này.
+- Test bổ sung: MQTT 5/TLS loopback bằng Paho thật + JWT HTTP tạo run mới tới SUCCEEDED,
+  reconnect/delayed result, duplicate/concurrency, expiry/schema/auth, commit failure/no ACK,
+  full application restart với H2 file, outbox retry và chống double execution qua legacy transport.
+  Đây là nghiệm thu tự động cô lập; chưa nghiệm thu broker staging/robot thật hoặc migration chain PostgreSQL.
+- Kiểm chứng cuối: `mvn -q clean verify` đạt 205 test thực thi, 0 failure/error; 150 test PostgreSQL
+  opt-in skip do không cấu hình PG_AUTH_TEST_URL. 22 test MQTT pass; OpenAPI JSON/YAML/UI pass.
+  Test House/Mapping dùng temp path canonical để tương thích macOS, không nới kiểm tra storage runtime.
+
+## C4.1 MQTT contract / Flyway V34 — 2026-10-24
+
+- Audit Git: V34 admin từ 9442893 (2026-10-21); seed trùng V34 từ e75dbd3 (2026-10-23),
+  merge 4d3d3d9. Tên seed Flow 1 nhưng chứa chín definition/version DRAFT, chỉ phụ thuộc bảng V30.
+- Audit read-only local PostgreSQL 16.15: hsmibot_staging đã áp dụng V34 single_system_admin
+  checksum 2022882591, V35 robot_realtime_g1, V36 staging_wait_attempt_authorization.
+  Không sửa DB/history WSS/G4; fingerprint history trước/sau giống nhau. Không biết history môi trường khác.
+- Giữ nguyên byte V34 admin và V35–V38 trên branch MQTT. Chuyển seed nguyên byte thành V39;
+  các migration V35–V38 không cần seed chạy trước. DB đã áp dụng seed dưới V34 phải dừng để chọn
+  DB mới hoặc kế hoạch compatibility riêng; không rename/repair lịch sử đã áp dụng.
+- DB WSS/G4 có V35/V36 khác branch MQTT nên không phải đích nâng cấp. Tạo DB riêng
+  hsmibot_mqtt_integration_c41 + owner không superuser, không tạo Account/House/Robot/run.
+  Config kết nối chỉ trong /private/tmp/hsmibot-mqtt-c41/db.env, không Git.
+- Raw bootstrap vẫn lỗi lịch sử V18 thiếu media.alert_id. Test chứng minh lỗi; DB MQTT mới dùng
+  helper PostgresMigrationCompatibility hiện có: V1–V17 -> thêm cột rõ ràng -> V18–V39, Flyway validate pass.
+  Không sửa V18 hay history. Bootstrap tự chạy từ DB hoàn toàn rỗng vẫn cần kế hoạch review riêng.
+- Canonical schema giữ docs/mqtt-v1.schema.json; handoff Robot: docs/robot-gateway-mqtt-v1.md;
+  audit/migration gates: docs/flyway-v34-c41.md; broker template không đặc quyền: deploy/mqtt/.
+  MQTT mặc định tắt; TLS/credentials/ACL riêng, một principal Backend được publish command và một laptop
+  giữ credential tại một thời điểm. Username-derived session chỉ là guard, không dùng client ID để cấp quyền.
+- Không sửa Java transport/state machine hoặc thêm fleet. Không start live Backend staging, container,
+  broker, ROS hay phần cứng. Chỉ dùng PostgreSQL server đã chạy cho audit read-only và DB MQTT mới.
+- Kiểm chứng: offline `mvn -q clean verify` 213 pass, 0 failure/error, 154 skip. Bốn test PostgreSQL C4.1
+  chạy riêng thực tế 4 pass, 0 skip (nằm trong 154 skip của lượt offline); 150 test PG cũ chưa chạy.
+  Schema test phụ được giữ trong DB MQTT, không DROP để cleanup. OpenAPI JSON/YAML/UI và MQTT C4 regression pass.
+
+## C7 Backend MQTT E2E readiness — 2026-10-24
+
+- Thêm harness test-only `scripts/c7.py` và `src/test/java/com/hsmibot/c7`, tái dùng Spring Boot,
+  HTTP WorkflowRun API, Paho/outbox/inbox/state machine C4; không sửa production transport hay MQTT v1.
+- Pin DB `hsmibot_mqtt_integration_c41` tại 127.0.0.1:55432, owner không superuser;
+  kiểm tra identity/checksum V1–V39, Hibernate validate, runtime Flyway tắt. Không truy cập DB WSS/G4.
+- Offline 36 test pass; PostgreSQL thực chạy 6 test pass, 0 failure/error/skip cho các test được chọn.
+  Bao gồm schema validation và fixture rollback; ba regression C4.1 dùng schema riêng được giữ lại.
+  Không chạy lại bootstrap public đã chuẩn bị hoặc toàn bộ 150 test PostgreSQL lịch sử.
+- Operator đã xác nhận độc quyền principal hsmibot-backend-active cho C7. Live vẫn NO-GO:
+  chưa có raw client password, Mac CA/truststore xác minh hoặc standalone Mock Robot sẵn sàng.
+  Artifact-only preflight dừng MISSING_PRIVATE_FILE; không start live Backend/workflow/MQTT/ROS/hardware.
+- Hướng dẫn Mac, private artifact formats, API create/start, evidence commit-before-ACK và stop/rollback:
+  `docs/c7-mqtt-e2e.md`. Private config `/private/tmp/hsmibot-c7/c7.json`; không ghi secret vào Git.
+
+## C7-UNBLOCK phased orchestration — 2026-10-24
+
+- Harness test-only tạo fixture qua HouseService/WorkflowService và repository hiện có rồi dùng API
+  runtime tạo đúng một run QUEUED; export ID thật, expiry/sessionId trong dispatch.json trước khi chờ Mock.
+  Chỉ start sau CONNACK thành công và SUBACK QoS 1 cho commands/result-acks; SESSION_CLAIMED không đủ.
+  Observer chặn publish command trước gate; timeout/failure/SIGTERM cancel bằng state machine hiện có.
+  MQTT-disabled `cancel` xử lý interrupted attempt, giữ marker/evidence; không tự retry run cũ.
+- Audit: không có API provision Robot; account cần fixture xác minh riêng. Workflow definition activation
+  vẫn chỉ NAVIGATE/Map READY và DTO không có paramIn. Dùng Account/Robot repository test-only, HouseService,
+  WorkflowService tạo DRAFT WAIT rồi TaskStepRepository đặt legacy input. Không tạo Map giả hay ACTIVE giả,
+  không nới validation production; runtime API hiện có chấp nhận definition DRAFT.
+- Python observer dành riêng test import Mock b86a42b/C5 transport và dùng cùng một MQTT client;
+  ghi actual callback/wire metadata vào JSONL và readiness snapshot riêng. Không sửa repo Robot/C5/ROS.
+  Adapter kiểm tra đủ actual events/IDs/payload/timestamp/elapsed/ACK, atomically publish summary,
+  giữ nguyên JSONL gốc và hash; không tự tạo success/ACK hoặc nhận log không có SUBACK evidence.
+- Kiểm chứng: 46 Java offline + 13 Python pass; 9 PostgreSQL test thực chạy pass; 0 failure/error/skip.
+  PG orchestration dùng schema mqtt_c7_* riêng được giữ lại, không tạo runtime row trong public;
+  broader 150 PG test lịch sử và public bootstrap không chạy lại. Production migrations/transport/schema v1 nguyên vẹn.
+- CA Mac/truststore đã xác minh; Pi host key verified trước read-only SSH public runbook/source.
+  Live vẫn NO-GO khi chưa provision Backend password/stage observer/confirm coordinated principals và clocks.
+  Không start live Backend, Mock, MQTT Gateway, ROS, broker/container hoặc hardware; không truy cập DB WSS/G4.
+
+## C7 final unblock / Robot 4caef9c — 2026-10-24
+
+- Xác minh read-only SSH public source/runbook khớp commit Robot 4caef9c. Readiness bắt buộc actual
+  SUBSCRIPTIONS_READY với ba ID đã commit, broker/port, epoch >0, qos=1 và đúng hai topic commands/result-acks;
+  đối chiếu callback cùng epoch và giữ sourceEvent nguyên dạng. SESSION_CLAIMED hay callback SUBACK riêng không đủ.
+- Activation production đúng là chỉ NAVIGATE, nhưng không chặn DRAFT tại C4 runtime/outbox. Regression mới
+  chứng minh DRAFT WAIT qua API create/start -> production MqttOutbox -> MqttInbound -> DB SUCCEEDED -> ACCEPTED,
+  kiểm tra commit bằng connection riêng trước publish và đúng một command duration_seconds integer 1.
+  Không gọi activate, đổi ACTIVE giả hoặc mở rộng production activation; fixture C7 hiện có là đủ.
+- Gate còn kiểm tra thời điểm SESSION_CLAIMED cho bounded session 60s; phải còn >10s lúc start. Publish bị chặn
+  trước session deadline/command expiry 2s và lỗi publication được latch để cancel ngay, không replay sau timeout.
+- Kiểm chứng cuối: 54 Java offline (gồm 5 NAVIGATE definition regression) + 16 Python pass;
+  10 PostgreSQL test thực chạy pass trong schema riêng, 0 failure/error/skip. Không chạy broader historical PG suite
+  hay public bootstrap. Public C41 giữ 39 migration; không tạo fixture/run live trong public.
+- Live chưa chạy; cần Backend password, stage observer mới kèm c7_evidence.py trên Pi chạy Mock 4caef9c,
+  Robot credential/venv, clock sync và coordinated authorization. Giữ CA/truststore/config private ngoài Git.
+  MQTT v1, toàn bộ production source/migration và legacy WSS/G4 không đổi.
+
+## C8-BE-HANDOFF-PREP — 2026-10-26
+
+- Bổ sung harness test-only C8 dùng lại C7Fixtures và production WorkflowRunService/MQTT outbox/inbox;
+  ID do Backend tạo, run scope mới, chỉ CONDITION/WAIT duration_seconds là integer 1.
+  Guard giới hạn đúng một command/prepare/publication, giữ duplicate inbox và commit trước RESULT_ACK;
+  readiness/result timeout, cancellation, private consumed marker/scope và helper advisory lock cùng C7.
+- `python3 -B scripts/c8.py offline` chỉ chạy test in-process/H2, Maven offline và không import .env.
+  Không chạy PostgreSQL/migration, live Backend/broker/Gateway/ROS, SSH hoặc phần cứng; không sửa C7 evidence.
+- C8-LIVE vẫn NO_GO: source Robot chuẩn ở Pi commit d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3,
+  không phải ../HSMIBot. Chưa có export native readiness/ownership/handoff/result/cleanup contract trên Mac.
+  Không đoán schema/CLI hoặc dùng Mock evidence thay ROS. `check/run/cancel/fenced` C8 đều fail-closed.
+- Cần export source không nhạy cảm và hoàn tất binding/launcher/recovery trước live; danh sách file,
+  gates/evidence/thứ tự shutdown ở docs/c8-backend-handoff.md. Checkout có V39; fact staging chỉ xác nhận
+  V38 nên phải đối soát read-only sau khi được phép, không tự migrate/repair dữ liệu C7.
+- Kiểm chứng cuối: 55 Java + 30 Python pass, 0 failure/error/skip; gồm 21 Java và 3 Python C8 mới.
+  Hai regression socket fixture/listener trong selection ban đầu bị sandbox chặn và đã loại khỏi
+  target C8 offline; không tính là live test thành công. `git diff --check` pass.
+
+## C8 Verified Robot Source Handoff — 2026-10-26
+
+- Đã review 27 file source export Robot d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3 ngoài Git Backend;
+  SHA256 archive khớp 591ebc58091d869612cface04e110b983b1543f24a8d76f4a176f7abe88e4834.
+  Không có symlink/private-key/JWT/credential URL hoặc literal nhạy cảm được phát hiện; không import/chạy
+  source export, đọc config/journal/credentials runtime hoặc sửa export. Lock chỉ lưu hash/path source.
+- C8NativeRobotSide triển khai binding test-only cho native report 5s/epoch/tuple, Agent owner status,
+  disabled config projection và ROS event + journal mapping/fingerprint/deadline/ACKED. Dùng lại Session,
+  production outbox/inbox và fixture C7; native shape được kiểm thử bằng collection mô phỏng, không phải ROS live.
+- Report native không có timestamp/sessionId/lease; owner status ghi READINESS_UNVERIFIED; stdout không có
+  RESULT_ACK persisted event. Không tái dùng C7 Mock readiness/evidence. Live cần owned collector kiểm tra
+  nguồn/freshness/ownership và ACKED row theo quyền riêng; CLI vẫn fail-closed, không tự bắt đầu runtime.
+- Export thiếu 9 module Agent pure closure (xem docs/c8-backend-handoff.md); chưa chạy pipeline Agent/Gateway
+  thực từ export. Python local thiếu jsonschema/Paho/PyYAML; không tải dependency hoặc thay validator bằng giả.
+- Audit C4.1 đã ghi C41 public qua V39; MigrationDiscoveryTest pin V34/V35–V39 và unique V1–V39.
+  Fact V38 success không đồng nghĩa thiếu V39. Chỉ xác minh source/historical evidence; không query DB hiện tại.
+  Không sửa production source/migration, C7 code/evidence hoặc thực thi live/SSH/Docker/ROS/MQTT.
+- Kiểm chứng selected cuối: 69 Java + 35 Python pass, 0 failure/error/skip; gồm native report/64-bit ID,
+  mapping/fingerprint/ACKED, timeout/epoch/ownership loss, production commit-before-ACK/duplicates và
+  MigrationDiscoveryTest. `git diff --check` pass; 27 file export vẫn khớp archive, live vẫn NO_GO.
+
+## C8 Final Offline Integration — 2026-10-26
+
+- Allowlist 9 file Agent còn thiếu được suy ra từ lệnh git archive trong runbook Robot đã pin;
+  chỉ isolated_wait/registry/request_pipeline được chứng minh là direct import. Sáu file còn lại thuộc
+  staging closure khai báo, chưa khẳng định import graph bên trong khi source chưa được export.
+  Manifest docs/c8-agent-source-export.txt và `scripts/c8.py export-list` chứa đúng path repo-relative.
+  Test upstream còn thiếu helpers.py và test_isolated_wait_agent.py theo import/load_source thật;
+  hai file test này không nằm trong manifest runtime tối thiểu.
+- C8CliObservations buffer native report/result trên owned stream, sequence/capture metadata nội bộ;
+  duplicate không gia hạn freshness, epoch/ID/conflicting result sai bị latch, epoch 0 disconnected
+  chỉ chờ connection đầu tiên. Không đọc journal và không suy diễn RESULT_ACK từ stdout.
+- Cleanup chỉ phối hợp request Gateway stop -> Agent down -> status với budget 20/10/10s; runner mặc
+  định bị chặn, không thực thi Docker. Stop request/status exit 2 không chứng minh native exit;
+  luôn giữ C8_NATIVE_CLEANUP_UNCONFIRMED nếu chỉ có CLI evidence. Session giữ nguyên lỗi gốc cùng cả
+  lỗi cleanup Backend/native, không retry mù. Không mở rộng đảm bảo recovery của Robot.
+- Dừng tại boundary cần Agent modules để import/chạy pipeline thực và cần authorized owned collector
+  để chứng minh current custody/freshness/ACKED/exit. Source export, C7 evidence/code, production và
+  migration không thay đổi; không SSH/runtime/credentials/private config/journal hoặc staging writes.
+- Kiểm chứng cuối: 80 Java + 38 Python pass, 0 failure/error/skip; `git diff --check` pass,
+  27 file export vẫn khớp archive. CLI live vẫn bị chặn; chưa nhập/chạy Agent pipeline thực.
+
+## C8 Agent Source Verification — 2026-10-26
+
+- Supplement 11 file khớp archive SHA256 8fcb234177520c6c7aa01b9c743363c8a92a0b52751dca5e7125450509aff5de;
+  review nội dung/path/type/hash và xác minh đủ 9 module runtime + 2 file test. Cả 38 file của hai export
+  giữ nguyên ngoài Git Backend; lock chỉ chứa provenance/path/hash. Không đọc secrets/config/journal runtime.
+- Đã đóng import graph 10 module WAIT-only (gồm entrypoint và package init); external chỉ stdlib,
+  rclpy/std_msgs, không adapter/hardware. Không còn thiếu source runtime Agent. Pipeline thực giữ private
+  ROS IDs; Gateway journal ánh xạ numeric tuple. WAIT chỉ int 1, actual ConditionStep/StepResult;
+  duplicate Agent là in-memory FAILED, cancellation WAIT không được hỗ trợ và không chứng minh exit.
+- Runner mới chạy 11 upstream Agent test không sửa source, dùng fake ROS/manual executor/sleep đã export
+  trong temp tree ngoài Git, chặn network/process/device/private-state I/O. Ba test normal/historical không
+  được chọn vì thiếu source ngoài WAIT closure. Gateway suite chưa chạy: thiếu jsonschema/PyYAML/Paho;
+  không cài dependency hoặc thay protocol validator. rclpy/std_msgs local cũng không có.
+- Kiểm chứng selected: 80 Java + 42 Python Backend + 11 Python upstream Agent pass, 0 failure/error/skip
+  trong selection. Production MQTT/migration/C7 code/evidence giữ nguyên; không SSH/start runtime/DB writes.
+- C8-LIVE vẫn NO_GO: chưa có authorized owned collector/launcher, durable ACKED observation, actual Agent
+  exit và same-container Gateway stopped proof. Runbook nêu path observation hiện có và đề xuất Robot helper
+  tối thiểu có điều kiện nếu chỉ dùng stdout/status; không sửa Agent execution/MQTT để tạo evidence giả.
+
+## C8 Backend ↔ Robot Observation Integration — 2026-10-26
+
+- Observation export Robot 3785029b1d63d8b1bbbddebf7e98803b89bdae22 khớp archive SHA256
+  4803f74764475e4641eb9a45f74a2659c5f5a17595ae4bcda85e8b3d7b19df7c. Review đủ 8 file,
+  supersede đúng 5 path cũ; tổng 46 entry / 41 file effective từ ba export vẫn nguyên ngoài Git Backend.
+- C8ObservationCoordinator test-scope dùng lại native readiness, strict tuple và production fixture/outbox/
+  inbox: pin snapshot instance/PID/start/epoch, giữ freshness khi duplicate, xác minh observer Agent trước
+  dispatch; sau Backend commit đóng gate, stop/wait exact Gateway, kiểm metadata, down original PID/start,
+  giữ pidfd exit + launch status, rồi so ACKED summary hash/ROS mapping sau stop. Không dựng journal row giả.
+- Native Agent exit_code=null chỉ chứng minh đã thoát; cần launch status 0 riêng. status exit 2 không phải
+  exit proof. ACK inspector đòi uid 10001/lock/writer stopped/WAL sạch; live_execution_verified vẫn false.
+  Cleanup/inspection one-shot, bounded, giữ lỗi gốc và cleanup errors; không nới acceptance deadline.
+- CLI live và default Port vẫn bị chặn. Không SSH/Docker/ROS/MQTT/Backend live, đọc credentials/config/
+  journal runtime, staging write hoặc migration. Production MQTT, migrations và C7 code/evidence giữ nguyên.
+- Selected regression: 92 Java + 45 Python Backend + 11 upstream Agent pass, 0 failure/error/skip.
+  Gateway upstream chưa chạy tại Mac: thiếu jsonschema/PyYAML/Paho và môi trường Linux pidfd/proc cho
+  observation tests; không download/install/stub dependency. Ba Agent normal/historical test vẫn không chọn.
+- C8-LIVE NO_GO: cần authorized owned Port/launcher, pinned offline Gateway/observation/transport regression,
+  current custody/readiness/TLS/ACL/DB/clock/DDS/image và actual tuple/result/ACKED/exit evidence. Source
+  observation gap đã có interface; không cần sửa Agent execution hoặc MQTT protocol để tạo evidence.
+
+## C8 Final Backend Preflight — 2026-10-26
+
+- User đã cho phép cài tạm jsonschema 4.19.2, PyYAML 6.0.2, paho-mqtt 2.1.0 và dependency bắt buộc
+  trong venv riêng /private/tmp; không cài global/project/Pi. Xác minh version và pip check pass.
+  Runtime transitive thực tế: attrs 26.1.0, jsonschema-specifications 2025.9.1, referencing 0.37.0,
+  rpds-py 2026.9.1; đây là resolution trên Mac Python 3.14.6, không phải pin mới cho Robot.
+- Gateway upstream selected 93 pass: protocol 12, engine 29, config/ROS 14, Paho transport 13,
+  C8 actual WAIT→ACKED 15, observation portable 10. Schema test dùng Backend contract thật làm reference
+  ở expected temp path, đã đối chiếu bytes Robot package; không tạo deployment template giả.
+- Sáu Linux/owner-path test và năm deployment test thiếu sáu source template không được chọn, không
+  tính pass/skip; test_journal.py chưa export nên không gán count. Không thêm pidfd/API stub.
+  scripts/c8_upstream.py --require-gateway vẫn exit 2 vì full coverage chưa đủ; C8-LIVE NO_GO.
+- Tổng selected: 92 Java + 47 Python Backend + 11 upstream Agent + 93 upstream Gateway pass,
+  0 failure/error/skip. Hai test mới chỉ kiểm exact dependency gate và inventory/exclusion coverage.
+- docs/c8-preflight.md tách pre-command GO khỏi result/ACKED/exit evidence chỉ có khi chạy live;
+  source mapping/result summary ở docs/c8-upstream-verification.json. Owned Port/launcher còn thiếu,
+  runtime health/identity/TLS/ACL/DB/clock/DDS và actual acceptance evidence chưa kiểm chứng.
+- Venv/build files đã dọn, giữ test/dependency summaries ngoài Git. Production/migrations/C7 evidence,
+  Robot exports và staging config giữ nguyên. Không SSH/start service/MQTT/staging write/hardware.
+
+
+## C8 Bounded Launcher Alignment — 2026-10-26
+
+- Backend baseline 8ea0347815b0dce11b2c83818b76842e4b257af7; Robot launcher source
+  2cb10262faff7060747d91398a734ca988cba530 reviewed read-only. Four-file individual SHA256 lock,
+  no archive supplied; newest overlay wins (50 supplied entries / 43 effective files).
+- Test-scope C8BoundedLauncher requires C8_OWNED_READY + actual ready.json and matching native helper,
+  IDs/process/instance/epoch/readiness/freshness. Conservative local 60-second deadline includes startup;
+  no cross-host monotonic subtraction. Preserves two 10-second startup windows and stricter expiry.
+- One request-stop STOP newline delegates all normal Robot cleanup to the retained launcher; bounded
+  post-stop wait/inspection, primary + cleanup failures retained, no second native cleanup owner.
+- C8PayloadExports observes actual production COMMAND/inbound STEP_RESULT/post-commit RESULT_ACK,
+  raw immutable private bodies. Inbox callback wire capture covers Paho raw-this proxy bypass;
+  no synthetic result/ACK or blind resend. Explicit collector-host path mapping avoids Mac/Pi path assumptions.
+- Selected offline: 108 Java + 50 Backend Python + 11 Agent + 107 Gateway pass, 0 failure/error/skip.
+  Gateway includes all 13 Paho transport and 14 launcher/collector tests. Exact approved dependency pins
+  and pip check verified in disposable /private/tmp venv, removed afterward; no global/project/Pi install.
+- Full Gateway still incomplete: six Linux/owner-path, five deployment tests, missing test_journal.py;
+  strict Gateway gate exits 2. Three Agent historical/normal tests remain outside WAIT closure.
+- C8-LIVE NO_GO. Default Channel/CLI remain blocked; an authorized owned runtime binding, current
+  live preflight/readiness and actual post-run evidence are still required. No SSH/services/live MQTT,
+  staging DB/migration, hardware, private runtime state, production MQTT or C7 evidence changes.
+- Current source mapping, commands, pre-run vs post-run gates and recovery: docs/c8-backend-handoff.md,
+  docs/c8-preflight.md; exact counts/exclusions: docs/c8-upstream-verification.json.
+
+
+## C8 Real Runtime Adapter — 2026-10-27
+
+- Operational executable C8Runtime/C8SshChannel/C8Processes on the existing C7/C8 harness classpath;
+  real bounded OS/SSH and authenticated production HTTP, not the simulated unit-test Channel.
+  No production MQTT/JAR/schema migration or C7 behavior/evidence changes.
+- Default disabled. Explicit --live-approved + enabled private config + exact config/source-bound
+  ≤15-minute owner approval + <24h passing source/compiled-artifact stamp are all required.
+  Runtime checks canonical C41 identity/checksums/DB lock/clock, existing admin, no other active run,
+  pinned CA/principal, fixed SSH host pin, 43 Robot source + 13 staged file hashes and inspector uid10001.
+- Existing user token and fresh accessible preprovisioned WAIT-only definition are inputs; no JWT
+  issuance, fixture/account repair or House/AccountEligibility bypass. Existing authenticated controllers
+  create/start/cancel/query; production transactions/outbox/inbox/publish and command scope remain intact.
+- One fresh committed queued tuple held ≤45s for tuple/session-bound one-shot operator launch release;
+  native C8_OWNED_READY/ready.json is still mandatory before dispatch, within the same startup-inclusive
+  60s deadline. Approval revocation/expiry also fences actual publication. No blind retries.
+- The real channel retains the original launcher, writes STOP once, waits for native-owned cleanup,
+  uses an existing separate uid10001 inspection SSH login with no sudo/provisioning, copies only actual
+  private payloads/ACK summary and invokes unchanged collector. Recovery is authenticated, MQTT-disabled,
+  history-checked and explicitly leaves Robot exit uncertain until independent owner evidence.
+- Selected offline: 119 Java + 55 Backend Python + 11 Agent + 107 Gateway pass; no failures/errors/skips.
+  Includes real controller JWT/House checks, injected process/source/clock/UID/timeouts, successful actual
+  body transfer, ambiguous launch/STOP and unchanged prior readiness/expiry/missing-ACK/cancellation tests.
+- C8-LIVE NO_GO: no runtime, SSH, live MQTT, staging DB access/migration, secrets or Robot commands here.
+  Valid runtime inputs/approval, real token + accessible fixture, existing inspection login, incomplete
+  Linux/deployment coverage disposition and actual live safety/acceptance evidence remain required.
+  Exact activation/rollback/config/approval: docs/c8-preflight.md and c8-*.example.json.
+
+
+## C8 Academic MVP manual acceptance — 2026-10-27
+
+- Supersedes dedicated uid10001 inspector SSH and hardcoded host-key prerequisites in the previous
+  runtime-adapter snapshot. Real channel uses existing hsmibot with standard strict SSH host
+  authentication; unchanged source/staged WAIT hashes, authority, readiness and expiry/one-shot fences.
+- No automatic journal access/collector/final PASS. After confirmed launcher STOP/cleanup and actual
+  payload transfer, c8-manual-evidence-pending.json records independent authenticated Backend terminal
+  GET only. Locally authorized Pi operator runs unchanged ACKED inspector as existing journal UID
+  (e.g. existing local sudo authorization), then native collector as evidence owner. No new account,
+  permission change, fabricated summary or journal transfer. Actual ACKED remains mandatory for PASS.
+- Existing normal verified USER login supplies JWT; accessible fresh preprovisioned WAIT definition
+  remains required because definition API does not expose legacy param_in and robot has no provisioning
+  API. No auth/fixture bypass added. Exact future commands: docs/c8-preflight.md.
+- This task is offline only; production MQTT, migrations and C7 evidence remain unchanged; C8-LIVE NO_GO.
+
+
+## C8 staging-only fixture preparation — 2026-10-27
+
+- JDBC-only C8StagingFixture + scripts/c8_fixture.py plan/apply, no Spring startup or MQTT.
+  Reuses existing ACTIVE/verified USER with real BCrypt password; never creates/repairs account or JWT.
+  Explicit --approve-staging-writes is required for seven new fixture rows (House/OWNER/disabled
+  AwayMode/OFFLINE Robot/DRAFT Workflow/Task/WAIT Step) in one transaction, canonical C41/V1–V39
+  checks and Backend advisory lock. Same unused scope is repeatable; used/changed scope refuses.
+- Exact legacy param_in duration_seconds integer1, timeout120, retry0. No seed/C7/runtime rows mutated.
+  Normal HTTP login uses implemented native transport (X-Client-Type mobile, no Origin/Cookie), verifies
+  /api/accounts/me and saves only genuine access token privately. No runtime/DB operation executed here.
+- docs/c8-fixture-prep.md lists exact writes and approval commands; actual normal login needs a separately
+  authorized issuer. No retained pinned C8 interpreter found; full offline stamp must not be fabricated.
+
+- Selected staging preparation: 125 Java + 60 Backend Python + 11 Agent + 107 Gateway PASS, no failures,
+  errors or skips. Recreated prior-approved pinned disposable environment only; pip check/version proof
+  saved outside Git, environment removed. Full offline stamp refreshed and fingerprint matched.
+- User confirms no existing verified USER/password. Actual status C8_FIXTURE_PREP_BLOCKED: normal
+  registration/received-email OTP needs separately authorized Backend/SMTP and auth writes; fixture
+  inserts await explicit approval. No staging DB or real auth endpoint was accessed in this task.

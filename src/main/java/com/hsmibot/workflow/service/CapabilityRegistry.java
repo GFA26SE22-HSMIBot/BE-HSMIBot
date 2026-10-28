@@ -18,7 +18,7 @@ public class CapabilityRegistry {
         StepType.COMMUNICATE, List.of(StepAction.RECEIVE_COMMAND));
     private final Map<StepAction, ActionOwner> owners = Map.ofEntries(
         Map.entry(StepAction.PUSH_ALERT, ActionOwner.BACKEND), Map.entry(StepAction.LOG_EVENT, ActionOwner.BACKEND),
-        Map.entry(StepAction.CHECK_IF, ActionOwner.BACKEND), Map.entry(StepAction.WAIT, ActionOwner.BACKEND),
+        Map.entry(StepAction.CHECK_IF, ActionOwner.BACKEND), Map.entry(StepAction.WAIT, ActionOwner.ROBOT),
         Map.entry(StepAction.MOVE_TO_POINT, ActionOwner.ROBOT), Map.entry(StepAction.PATROL_ZONE, ActionOwner.ROBOT),
         Map.entry(StepAction.DOCK, ActionOwner.ROBOT), Map.entry(StepAction.ANALYZE_VISION, ActionOwner.ROBOT),
         Map.entry(StepAction.READ_ENVIRONMENT, ActionOwner.ROBOT), Map.entry(StepAction.CAPTURE_MEDIA, ActionOwner.ROBOT),

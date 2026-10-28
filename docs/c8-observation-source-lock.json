@@ -1,0 +1,17 @@
+{
+  "robotRepository": "GFA26SE22-HSMIBot",
+  "branch": "feat/mqtt-robot-integration",
+  "commit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
+  "baseCommit": "d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3",
+  "archiveSha256": "4803f74764475e4641eb9a45f74a2659c5f5a17595ae4bcda85e8b3d7b19df7c",
+  "files": {
+    "ops/mqtt/C8-WAIT-GATEWAY.md": "eccbd92c595dff11f8ebecd4dc68ffab188232ac66643b0eb318d91d357ca221",
+    "ops/mqtt/c8_agent_owner.py": "7757ae19b025b5d0eb2f11f8eade33b8a4da650864dd4c8f2a6797ad9a5894d6",
+    "ops/mqtt/c8_observe.py": "a699c332a05b907adc680491d2388b3dece6876f2ef89560b153e868278d8622",
+    "ops/mqtt/compose.c8.yaml": "2c7f2aa6c48d903c50bc7ee4dd7cf016df3b684fb8eb8e2f6f579500c4ddf21b",
+    "ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/__main__.py": "54a68b8f55fd838b9dcf1fcd0af481fa1fd0b191bca53cd9c9e77b42acb59bca",
+    "ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/observation.py": "0084f45f60e9b0f8439b1e596c0d3715ad63a7913774b0d6d00b8b45b55cc6da",
+    "ros2_ws/src/robot_mqtt_gateway/test/test_c8.py": "48d455239ad8e15435ef5d69a2f57dfd471d9f1f63d9aa5c5833fe666b603626",
+    "ros2_ws/src/robot_mqtt_gateway/test/test_c8_observation.py": "a5e45cf122a2ccc2112814b7fe8e2fe198661f06186ac30267e91084f2141639"
+  }
+}

@@ -1,3 +1,5 @@
+> Historical v39 reference. The current implementation is [Mission-only MQTT v2](mission-only-runtime.md); these v1 activation instructions are not valid for the current code.
+
 # Workflow Backend execution — phase 1
 
 Baseline: GFA Robot–BE–FE handover 2026-10-16, sections 3–5, 7, 10,

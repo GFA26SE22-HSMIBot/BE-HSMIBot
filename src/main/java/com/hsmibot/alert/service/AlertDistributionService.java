@@ -15,7 +15,7 @@ import java.time.LocalDateTime;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
-import com.hsmibot.push.service.WebPushService;
+
 
 @Service
 public class AlertDistributionService {
@@ -25,7 +25,7 @@ public class AlertDistributionService {
     private final AlertRecipientRepository recipients;
     private final HouseMemberRepository members;
     private final MissionEventRepository events;
-    private final WebPushService webPush;
+
 
     private final Duration cooldown;
     @Autowired
@@ -33,9 +33,8 @@ public class AlertDistributionService {
                                     HouseMemberRepository members, MissionEventRepository events,
                                     com.hsmibot.house.service.HouseAccess access,
                                     com.hsmibot.house.service.HousePolicyService policies,
-                                    WebPushService webPush,
                                     @Value("${app.alert.cooldown:PT5M}") Duration cooldown) {
-        this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events; this.access = access; this.policies = policies; this.webPush = webPush;
+        this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events; this.access = access; this.policies = policies;
         this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ZERO : cooldown;
     }
     @Transactional
@@ -68,7 +67,7 @@ public class AlertDistributionService {
             var recipient = new AlertRecipient(); recipient.setAlert(alert); recipient.setHouseMember(member);
             recipient.setDeliveryChannel("IN_APP"); recipient.setDeliveryOrder(order++); recipient.setDeliveryStatus("PENDING");
             recipient.setLocationSnapshot(AlertLocationSnapshot.from(alert));
-            recipients.save(recipient); if (webPush != null) webPush.enqueue(recipient);
+            recipients.save(recipient);
         }
         return result(alert, house.getHouseId(), false, false, order);
     }
@@ -90,7 +89,7 @@ public class AlertDistributionService {
         int order=0;
         for (var member : members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)) {
             var recipient=new AlertRecipient(); recipient.setAlert(alert); recipient.setHouseMember(member); recipient.setDeliveryChannel("IN_APP");
-            recipient.setDeliveryOrder(order++); recipient.setDeliveryStatus("PENDING"); recipient.setLocationSnapshot(AlertLocationSnapshot.from(alert)); recipients.save(recipient); if (webPush != null) webPush.enqueue(recipient);
+            recipient.setDeliveryOrder(order++); recipient.setDeliveryStatus("PENDING"); recipient.setLocationSnapshot(AlertLocationSnapshot.from(alert)); recipients.save(recipient);
         }
         return result(alert, house.getHouseId(), false, false, order);
     }

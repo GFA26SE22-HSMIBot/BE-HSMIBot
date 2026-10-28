@@ -1,0 +1,185 @@
+{
+  "backendBaseline": "d2b5013d1f85499cd47a97f633aa09897d7afbb5",
+  "robotObservationCommit": "3785029b1d63d8b1bbbddebf7e98803b89bdae22",
+  "robotBaseCommit": "d4bb6548e174a83a2790923e0ade2aa4ae7aa1c3",
+  "python": "3.13.18",
+  "platform": "macOS ARM64",
+  "approvedPinnedDependencies": {
+    "jsonschema": "4.19.2",
+    "PyYAML": "6.0.2",
+    "paho-mqtt": "2.1.0"
+  },
+  "resolvedRequiredRuntimeDistributions": {
+    "PyYAML": "6.0.2",
+    "attrs": "26.1.0",
+    "jsonschema": "4.19.2",
+    "jsonschema-specifications": "2025.9.1",
+    "paho-mqtt": "2.1.0",
+    "referencing": "0.37.0",
+    "rpds-py": "2026.9.1"
+  },
+  "pipCheck": "PASS",
+  "results": {
+    "backendJava": {
+      "passed": 125,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "backendPython": {
+      "passed": 72,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "upstreamAgentSelected": {
+      "passed": 11,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "upstreamGatewaySelected": {
+      "passed": 113,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "verification": "Official scripts/c8.py offline exit 0 on complete d5984e4 overlay; zero failures/errors/skips in selected tests"
+    },
+    "entrypointShell": {
+      "passed": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  },
+  "gatewaySuiteCounts": {
+    "test_protocol": 12,
+    "test_engine": 29,
+    "test_config_and_ros": 14,
+    "test_transport": 13,
+    "test_c8": 17,
+    "test_c8_observation": 14,
+    "test_c8_run": 20
+  },
+  "schemaReference": "Backend docs/mqtt-v1.schema.json staged as upstream docs/contracts/mqtt-v1/mqtt-v1.schema.json; bytes verified equal pinned Robot packaged schema",
+  "gatewayNotSelected": {
+    "test_c8.C8Tests.test_agent_down_signals_only_verified_pidfd_and_status_never_signals": "Linux pidfd APIs absent on Mac",
+    "test_c8.C8Tests.test_agent_duplicate_lock_precedes_ros_init_and_sigterm_closes_worker": "fixed Agent owner path and real /proc; needs reviewed isolated Linux fixture environment",
+    "test_c8_observation.ObservationTests.test_ready_snapshot_binds_freshness_process_scope_and_instance": "Linux pidfd APIs absent on Mac",
+    "test_c8_observation.ObservationTests.test_owned_exit_observation_waits_for_same_pidfd_without_signaling": "Linux pidfd APIs absent on Mac",
+    "test_c8_observation.ObservationTests.test_owner_change_missing_pidfd_poll_error_and_timeout_never_prove_exit": "Linux pidfd APIs absent on Mac",
+    "test_c8_observation.ObservationTests.test_gateway_snapshot_lifecycle_and_cleanup_preserve_original_failure": "actual /proc process metadata unavailable on Mac and blocked by offline guard"
+  },
+  "gatewayDeploymentNotSelected": {
+    "tests": 5,
+    "missingRepositoryPaths": [
+      "ops/mqtt/gateway.staging.json.example",
+      "ops/mqtt/authority-review.json.example",
+      "ops/mqtt/compose.staging.yaml",
+      "ops/mqtt/cyclonedds.xml.example",
+      "ops/mqtt/acl.contract.example"
+    ]
+  },
+  "additionalUnexportedTestSource": "ros2_ws/src/robot_mqtt_gateway/test/test_journal.py (inventory/count not available in exports)",
+  "agentNotSelected": {
+    "test_every_gateway_allowlisted_operation_except_wait_is_rejected": "requires unexported historical robot_gateway/realtime_protocol.py",
+    "test_normal_default_still_constructs_original_adapters_and_dispatch_rules": "requires unexported normal robot_agent/agent_node.py; outside WAIT closure",
+    "test_standard_main_and_test_selection_are_distinct_without_real_ros": "requires normal agent_node.py/setup.py and Linux ownership entrypoint",
+    "test_idle_wait_is_bounded_and_sigterm_drains_and_destroys_node": "Linux /proc and real isolated Agent owner lock; not executed on Mac; native observed/reaped zero exit remains mandatory"
+  },
+  "strictGatewayExit": 2,
+  "liveStatus": "NO_GO",
+  "temporaryEnvironment": "Existing operator-provided /private/tmp/hsmibot-c8-pinned-venv retained; no installation or download performed",
+  "robotLauncherCommit": "d5984e4e6a2892d3eaad18246d7824b3c46f1a77",
+  "launcherSourceProvenance": "Original nine-file d5984e4 export unchanged; three additional files from exact same Git commit via strict read-only SSH Git archive (pax commit verified). Archive/per-file SHA256 recorded in c8-launcher-source-lock.json.",
+  "sourceFilesVerified": 58,
+  "effectiveSourceFiles": 46,
+  "offlineLogs": [
+    "/private/tmp/c8-runtime-final-regression.log",
+    "/private/tmp/c8-runtime-gateway-strict.log",
+    "/private/tmp/c8-runtime-install.log",
+    "/private/tmp/c8-runtime-pip-check.log",
+    "/private/tmp/c8-mvp-python.log",
+    "/private/tmp/c8-mvp-upstream.log",
+    "/private/tmp/c8-mvp-java-retry.log",
+    "/private/tmp/c8-mvp-java-final.log",
+    "/private/tmp/c8-fixture-full-offline.log",
+    "/private/tmp/c8-fixture-dependency-install.log",
+    "/private/tmp/c8-fixture-pip-check.log",
+    "/private/tmp/c8-fixture-dependency-versions.json",
+    "/private/tmp/c8-attempt2-java.log",
+    "/private/tmp/c8-attempt2-python-verified.log",
+    "/private/tmp/c8-attempt2-upstream.log",
+    "/private/tmp/c8-attempt2-pinned-install.log",
+    "/private/tmp/c8-d5984e4-offline-regression.log"
+  ],
+  "runtimeAdapter": {
+    "implemented": true,
+    "externalDependenciesSimulatedInTests": true,
+    "liveActivated": false,
+    "liveInputsVerified": false,
+    "activation": "scripts/c8.py preflight|run|launch|cancel --config PRIVATE_CONFIG --live-approved",
+    "ssh": "Existing hsmibot login; standard StrictHostKeyChecking=yes; no hardcoded SSH host fingerprint/custom knownHosts/inspectionSshUser",
+    "acceptance": "Manual post-run local ACKED inspection and native collector mandatory; adapter emits pending only, never final PASS",
+    "singleCommand": "scripts/c8_once.py --config PRIVATE_CONFIG --launcher-source REVIEWED_REPAIR_EXPORT --live-approved"
+  },
+  "academicMvpVerification": {
+    "backendJavaPassed": 121,
+    "backendPythonPassed": 55,
+    "upstreamAgentPassed": 11,
+    "failures": 0,
+    "errors": 0,
+    "skippedInSelections": 0,
+    "gatewayRerun": false,
+    "gatewayRerunLimitation": "jsonschema==4.19.2, PyYAML==6.0.2 and paho-mqtt==2.1.0 are absent from current interpreter; no install/download performed",
+    "initialJavaInvocation": "Runner setup errors (/var/tmp not writable; missing c8.robot-source) resolved with TMPDIR/java.io.tmpdir=/private/tmp and actual source path; full selected rerun PASS",
+    "liveStatus": "NO_GO"
+  },
+  "fixturePreparation": {
+    "backendJavaPassed": 125,
+    "backendPythonPassed": 60,
+    "upstreamAgentPassed": 11,
+    "upstreamGatewayPassed": 107,
+    "failures": 0,
+    "errors": 0,
+    "skippedInSelections": 0,
+    "offlineStampRefreshed": true,
+    "stampSourceAndCompiledFingerprintMatched": true,
+    "liveApproved": false,
+    "stagingAccessed": false,
+    "userConfirmedExistingVerifiedUserWithKnownPassword": false,
+    "status": "C8_FIXTURE_PREP_BLOCKED",
+    "blocker": "Normal registration and received-email OTP verification require separately authorized Backend/SMTP operation and authentication writes; seven fixture inserts also await explicit approval",
+    "provisioner": "JDBC-only; existing eligible USER; exactly seven isolated insert rows; no account/run/command mutations"
+  },
+  "attempt2OfflineVerification": {
+    "backendJavaPassed": 125,
+    "backendPythonPassed": 71,
+    "upstreamAgentPassed": 11,
+    "upstreamGatewayPassed": 109,
+    "entrypointShellPassed": 3,
+    "failures": 0,
+    "errors": 0,
+    "skippedInSelections": 0,
+    "liveDispatchPerformedByTests": false,
+    "newLinuxBoundedSpinTestExecutedOnMac": false
+  },
+  "d5984e4OfflineRepair": {
+    "gatewayLifecycleFailureCause": "New test configured spin_once callback but overlay still loaded observation-commit __main__.py using rclpy.spin. Exact d5984e4 __main__.py fixes overlay; no Robot source edited.",
+    "readonlyBuildTestFailureCause": "Two actual Docker build sources were absent from temporary staging; now hash-verified and copied from external support export.",
+    "supportExport": "/private/tmp/hsmibot-c8-attempt3-launcher-source-offline-support",
+    "officialCommand": "/private/tmp/hsmibot-c8-pinned-venv/bin/python -B scripts/c8.py offline --launcher-source /private/tmp/hsmibot-c8-attempt3-launcher-source",
+    "exit": 0,
+    "backendJavaPassed": 125,
+    "backendPythonPassed": 72,
+    "upstreamAgentPassed": 11,
+    "upstreamGatewayPassed": 113,
+    "failures": 0,
+    "errors": 0,
+    "skippedInSelections": 0,
+    "stampGeneratedByOfficialOfflinePath": true,
+    "pythonAndJavaFingerprintMatched": true,
+    "liveApproved": false,
+    "robotRuntimeChanged": false
+  }
+}

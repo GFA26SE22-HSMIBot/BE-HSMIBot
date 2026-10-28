@@ -1,0 +1,15 @@
+{
+  "scope": "C8_WAIT_ONLY_ONCE",
+  "sourceFingerprint": "",
+  "configSha256": "",
+  "at": "",
+  "expiresAt": "",
+  "exclusiveBackend": false,
+  "exclusiveMqttPrincipal": false,
+  "mqttPublishAclReviewed": false,
+  "robotOwnerReady": false,
+  "backendOwnerReady": false,
+  "authorityValid": false,
+  "imageAndDdsReviewed": false,
+  "coverageReviewed": false
+}

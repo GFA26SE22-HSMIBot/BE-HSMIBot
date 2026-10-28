@@ -1,0 +1,13 @@
+# Usernames are public labels, not credentials. No anonymous or wildcard grants.
+# Exactly ONE Backend principal may have command write access in this broker namespace.
+user hsmibot-backend-active
+topic write hsmibot/v1/robots/hsmibot/commands
+topic read hsmibot/v1/robots/hsmibot/command-acks
+topic read hsmibot/v1/robots/hsmibot/step-results
+topic write hsmibot/v1/robots/hsmibot/result-acks
+
+user hsmibot-robot
+topic read hsmibot/v1/robots/hsmibot/commands
+topic write hsmibot/v1/robots/hsmibot/command-acks
+topic write hsmibot/v1/robots/hsmibot/step-results
+topic read hsmibot/v1/robots/hsmibot/result-acks

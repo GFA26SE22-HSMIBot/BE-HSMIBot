@@ -1,0 +1,26 @@
+# Template only. No container is started by tests or configuration generation.
+services:
+  mqtt:
+    image: ${MOSQUITTO_IMAGE:?Set an approved eclipse-mosquitto image tag or digest supporting linux/arm64}
+    user: "1883:1883"
+    privileged: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    ports:
+      - "${MQTT_BIND_ADDRESS:?Set the Raspberry Pi LAN address}:8883:8883"
+    volumes:
+      - type: bind
+        source: ${MOSQUITTO_CONFIG_DIR:?Set an absolute directory containing mosquitto.conf, acl, passwords, tls/}
+        target: /mosquitto/config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MOSQUITTO_DATA_DIR:?Set an absolute pre-created directory writable by UID 1883}
+        target: /mosquitto/data
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m

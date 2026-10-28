@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StepTypeCatalogServiceTest {
     @Test
     void exposesAllStandardTypesAndActionSchemas() {
-        var service = new StepTypeCatalogService(new StepCapabilityRegistry(new StepHandlerRegistry(List.of())));
+        var service = new StepTypeCatalogService(new StepCapabilityRegistry());
 
         var catalog = service.list();
 

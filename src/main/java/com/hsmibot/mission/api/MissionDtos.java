@@ -7,14 +7,14 @@ import java.time.LocalDateTime;
 
 public final class MissionDtos {
     private MissionDtos() {}
-    @Schema(description="Tạo Mission; Binding tạo snapshot và reservation thực thi. Thiếu adapter trả 503; Mission legacy không Binding không được Executor chạy")
+    @Schema(description="Tạo Mission; Workflow tạo snapshot và Task/Step thực thi. Thiếu adapter trả 503; Mission legacy không Workflow không được Executor chạy")
     public record Create(@NotNull @Schema(description="Robot thuộc House trên đường dẫn", example="7", requiredMode=Schema.RequiredMode.REQUIRED) Long robotId,
                          @NotBlank @Size(max=255) @Schema(description="Tên Mission, tối đa 255 ký tự", example="Tuần tra tầng một", requiredMode=Schema.RequiredMode.REQUIRED) String name,
                          @NotBlank @Size(max=64) @Schema(description="Loại Mission, tối đa 64 ký tự", example="PATROL", requiredMode=Schema.RequiredMode.REQUIRED) String type,
                          @Min(0) @Max(100) @Schema(description="Độ ưu tiên 0–100; mặc định 0", example="5") Integer priority,
                          @Size(max=64) @Schema(description="Nguồn kích hoạt tối đa 64 ký tự; mặc định MANUAL; MEMBER chỉ MANUAL", example="MANUAL") String triggerType,
                          @Schema(description="Tọa độ đích X tùy chọn cho OWNER, mét; MEMBER không được ghi đè", example="1.5") BigDecimal targetX, @Schema(description="Tọa độ đích Y tùy chọn cho OWNER, mét; MEMBER không được ghi đè", example="2.5") BigDecimal targetY,
-                         @Positive @Schema(description="Binding thuộc House; bắt buộc với MEMBER, OWNER có thể tạo Mission thủ công không dùng Binding",example="1") Long bindingId) {
+                         @Positive @Schema(description="Workflow thuộc House; bắt buộc với mọi Mission; workflow ACTIVE thuộc cùng House",example="1") Long workflowId) {
         public Create(Long robotId,String name,String type,Integer priority,String triggerType,BigDecimal targetX,BigDecimal targetY){this(robotId,name,type,priority,triggerType,targetX,targetY,null);}
     }
     @Schema(description="Sự kiện Mission; endpoint dùng JWT tài khoản, chưa xác thực robot Gateway")

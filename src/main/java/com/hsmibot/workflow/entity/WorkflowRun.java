@@ -1,4 +1,0 @@
-package com.hsmibot.workflow.entity;
-import com.hsmibot.common.entity.AuditableEntity; import com.hsmibot.robot.entity.Robot; import jakarta.persistence.*; import lombok.*; import java.time.LocalDateTime;
-@Entity @Table(name="workflow_run") @Getter @Setter @NoArgsConstructor
-public class WorkflowRun extends AuditableEntity { @Id @GeneratedValue(strategy=GenerationType.IDENTITY) @Column(name="run_id") Long runId; @ManyToOne(fetch=FetchType.LAZY) @JoinColumn(name="workflow_id") Workflow workflow; @ManyToOne(fetch=FetchType.LAZY) @JoinColumn(name="robot_id") Robot robot; @Column(name="requested_by_account_id") Long requestedByAccountId; String status; @Column(name="started_at") LocalDateTime startedAt; @Column(name="completed_at") LocalDateTime completedAt; @Column(name="error_message",columnDefinition="text") String errorMessage; }

@@ -18,11 +18,11 @@ import static com.hsmibot.house.service.HouseAccess.error;
 @Service
 public class FaceService {
  private final HouseAccess access;private final FaceProfileRepository profiles;
- private final FaceImageRepository images;private final FileCleanupJobRepository jobs;
+ private final FaceImageRepository images;
  private final PrivateFaceStorage storage;private final Clock clock;private final TransactionTemplate tx;
  public FaceService(HouseAccess access,FaceProfileRepository profiles,FaceImageRepository images,
-   FileCleanupJobRepository jobs,PrivateFaceStorage storage,Clock clock,PlatformTransactionManager manager) {
-   this.access=access;this.profiles=profiles;this.images=images;this.jobs=jobs;this.storage=storage;this.clock=clock;
+   PrivateFaceStorage storage,Clock clock,PlatformTransactionManager manager) {
+   this.access=access;this.profiles=profiles;this.images=images;this.storage=storage;this.clock=clock;
    tx=new TransactionTemplate(manager);
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
@@ -71,7 +71,7 @@ public class FaceService {
    } catch(RuntimeException failure) {
      if(key.get()!=null) {
        try {storage.delete(key.get());} catch(IOException io) {
-         tx.executeWithoutResult(s->enqueue(key.get(),null));
+         failure.addSuppressed(io);
        }
      }
      throw failure;
@@ -88,19 +88,13 @@ public class FaceService {
    if(i.getStatus()!=ImageStatus.AVAILABLE)throw error(404,"FACE_IMAGE_NOT_FOUND","Ảnh đã bị xóa.");
    return new Download(storage.read(i.getStorageKey()),i.getContentType());
  }
- @Transactional public DeleteView delete(Long id,Long hid,Long mid,Long iid) {
-   access.lock(hid);access.face(id,hid,mid);var p=profile(mid);var i=image(p,iid);
-   if(i.getStatus()==ImageStatus.AVAILABLE) {
-     i.setStatus(ImageStatus.DELETING);i.setUpdatedAt(now());images.saveAndFlush(i);enqueue(i.getStorageKey(),iid);
-     if(images.countByProfileFaceProfileIdAndStatus(p.getFaceProfileId(),ImageStatus.AVAILABLE)==0) {
-       p.setStatus(FaceStatus.INACTIVE);p.setUpdatedAt(now());profiles.save(p);
-     }
-   }
-   return new DeleteView(iid,"DELETING");
- }
- private void enqueue(String key,Long iid) {
-   if(jobs.findByStorageKey(key).isPresent())return;
-   var j=new FileCleanupJob();j.setStorageKey(key);j.setImageId(iid);j.setNextAttemptAt(clock.instant());
-   j.setCreatedAt(now());j.setUpdatedAt(now());jobs.saveAndFlush(j);
+ public DeleteView delete(Long id,Long hid,Long mid,Long iid) {
+   String key=tx.execute(status->{access.lock(hid);access.face(id,hid,mid);var p=profile(mid);var i=image(p,iid);
+     i.setStatus(ImageStatus.DELETING);i.setUpdatedAt(now());images.saveAndFlush(i);
+     if(images.countByProfileFaceProfileIdAndStatus(p.getFaceProfileId(),ImageStatus.AVAILABLE)==0){p.setStatus(FaceStatus.INACTIVE);p.setUpdatedAt(now());}
+     return i.getStorageKey();});
+   try{storage.delete(key);}catch(IOException e){throw error(503,"FACE_STORAGE_UNAVAILABLE","Xóa file chưa thành công; ảnh đã ẩn, hãy thử lại cùng yêu cầu.");}
+   tx.executeWithoutResult(status->{access.lock(hid);access.face(id,hid,mid);images.delete(image(profile(mid),iid));});
+   return new DeleteView(iid,"DELETED");
  }
 }

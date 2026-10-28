@@ -99,6 +99,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/alerts", "/api/alerts/**", "/api/notifications", "/api/media/**", "/api/mission-events/**").authenticated()
                 .requestMatchers("/api/admin/**", "/api/auth/reauthenticate", "/api/workflow-library", "/api/workflow-library/**").authenticated()
                 .requestMatchers("/api/houses", "/api/houses/**").authenticated()
+                .requestMatchers("/api/workflows/*/runs", "/api/workflow-runs/**").authenticated()
                 .requestMatchers("/api/maps/**").authenticated()
                 .requestMatchers("/api/missions/**").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/step-types", "/api/step-types/**").authenticated()

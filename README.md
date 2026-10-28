@@ -1,3 +1,5 @@
+> Current architecture (2026-10-28): Mission-only execution, MQTT v2, 37 active entity tables; AwayMode and system settings retained. See [mission-only runtime](docs/mission-only-runtime.md). Earlier snapshots below are historical and do not authorize v1 runtime activation.
+
 # HSMIBot Backend
 
 Spring Boot 4.1.1, Java 21, PostgreSQL. Authentication is independent of House membership.
@@ -618,3 +620,45 @@ with robot reservation, dispatch/results, cancellation and restart reconciliatio
 The default adapter is unavailable (503); no real robot connector or simulation
 is enabled in production. See [execution contract and rollout limits](docs/workflow-execution.md)
 for APIs, V19 migration, state semantics and dedicated database tests.
+
+### MQTT command/result — first slice (2026-10-24)
+
+MQTT 5 TLS is opt-in and disabled by default. One configured robot (`hsmibot`) can execute a newly
+created WorkflowRun containing one CONDITION/WAIT step for one second. The committed gateway command
+queue is the outbox; transport ownership excludes HTTP polling and backend WAIT execution. Result ACK
+follows database commit. This is separate from the Mission executor and does not claim live robot acceptance.
+
+See [contract, source audit and exact staging runbook](docs/mqtt-transport.md),
+[shared JSON schema](docs/mqtt-v1.schema.json) and
+[explicit isolated-staging definition fixture](scripts/mqtt-wait-definition.sql).
+C4.1 preserves admin V34 and moves the conflicting seed unchanged to V39. See the
+[history audit and migration gates](docs/flyway-v34-c41.md),
+[Robot Gateway Integration Contract](docs/robot-gateway-mqtt-v1.md), and
+[nonprivileged Raspberry Pi broker templates](deploy/mqtt/README.md).
+Legacy WSS/G4 is a separate database lineage; raw empty-DB setup still requires the documented V18 preparation.
+
+C8's source-pinned Gateway/ROS contract binding and **NO_GO** interlock are documented in
+[the C8 Backend runbook](docs/c8-backend-handoff.md) and [executable preflight plan](docs/c8-preflight.md).
+Offline tests verify the external Robot export,
+native readiness/result correlation and production Backend persistence. The four verified Robot exports
+now bind C8_OWNED_READY/ready.json, the launcher-owned 60-second observation deadline, one-shot STOP,
+actual production MQTT payload exports, original Agent exit and post-stop ACKED hashes.
+The complete WAIT-only Agent import closure and selected upstream Agent tests pass offline.
+The previous runtime-adapter selection passed 119 Java, 55 Backend Python, 11 Agent and 107 Gateway cases
+(including 13 Paho transport and 14 bounded-launcher tests) in the approved disposable environment. Remaining
+Linux/full-suite coverage and current live preflight/evidence are required before live GO.
+The real guarded operator adapter now uses authenticated production HTTP/MQTT and standard strict SSH;
+activation requires explicit approval, private provisioned inputs and independent Robot readiness.
+The academic adapter leaves final ACKED/collector verification to a locally authorized Pi operator;
+no dedicated inspector SSH account is needed and pending evidence is never final PASS.
+See the preflight plan for exact login/run/launch/manual acceptance/cancel commands; default activation remains disabled.
+The exact nine-file supplement is listed in [the export allowlist](docs/c8-agent-source-export.txt)
+and printed by `python3 -B scripts/c8.py export-list`; runtime operations stay blocked.
+
+C7 Mac preparation and the phased Spring Boot/PostgreSQL/MQTT test are documented in
+[the C7 runbook](docs/c7-mqtt-e2e.md). The harness exports committed QUEUED IDs, waits for actual
+Mock CONNACK/both SUBACKs and Robot 4caef9c's native SUBSCRIPTIONS_READY, then starts once.
+The DRAFT WAIT fixture completes through the existing outbox/inbox without an activation call.
+A test-only observer and JSONL adapter preserve
+real wire evidence. Offline checks passed; live execution requires private credentials,
+the staged Pi observer and explicit authorization. Production transport/contracts are unchanged.

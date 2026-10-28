@@ -3,7 +3,7 @@ package com.hsmibot.mission.api;
 import com.hsmibot.common.api.*;
 import com.hsmibot.common.security.CurrentAccountResolver;
 import com.hsmibot.mission.execution.MissionExecutionService;
-import com.hsmibot.mission.entity.ExecutionHistory;
+
 import io.swagger.v3.oas.annotations.*;
 import io.swagger.v3.oas.annotations.media.*;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
@@ -25,14 +25,10 @@ import java.security.Principal;
 public class MissionExecutionController {
  private final MissionExecutionService execution;
  private final CurrentAccountResolver accounts;
- @Schema(description="Envelope chi tiết thực thi; dữ liệu legacy có thể không có runId/snapshot")
+ @Schema(description="Envelope chi tiết thực thi; dữ liệu legacy có thể không có snapshot")
  public record DetailResponse(MissionExecutionService.Detail data) {}
- @Schema(description="Trang lịch sử thực thi theo ID tăng dần")
- public record HistoryPage(java.util.List<ExecutionHistory> content,long totalElements,int totalPages,int size,int number) {}
  @Operation(operationId="getMissionExecution",summary="Xem chi tiết thực thi Mission")
- @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Snapshot và các Step, input/output JSON dạng chuỗi; không gọi Robot",content=@Content(mediaType="application/json",schema=@Schema(implementation=DetailResponse.class),examples=@ExampleObject(value="{\"data\":{\"missionId\":1,\"runId\":null,\"status\":\"QUEUED\",\"snapshot\":null,\"steps\":[]}}")))
+ @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Snapshot và các Step, input/output JSON dạng chuỗi; không gọi Robot",content=@Content(mediaType="application/json",schema=@Schema(implementation=DetailResponse.class),examples=@ExampleObject(value="{\"data\":{\"missionId\":1,\"status\":\"QUEUED\",\"snapshot\":null,\"context\":\"{}\",\"tasks\":[],\"steps\":[]}}")))
  @GetMapping("/execution") public ApiResponse<MissionExecutionService.Detail> detail(@Parameter(hidden=true) Principal principal,@Parameter(description="ID Mission; cần quyền HISTORY hiện tại trong House",example="1") @PathVariable Long missionId){return ApiResponse.of(execution.detail(accounts.resolve(principal,null),missionId));}
- @Operation(operationId="listMissionExecutionHistory",summary="Xem lịch sử thực thi từng bước")
- @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Trang lịch sử dispatch, kết quả, hủy và đối soát; thứ tự ID tăng dần",content=@Content(mediaType="application/json",schema=@Schema(implementation=HistoryPage.class),examples=@ExampleObject(value="{\"content\":[],\"totalElements\":0,\"totalPages\":0,\"size\":20,\"number\":0}")))
- @GetMapping("/execution/history") public Page<ExecutionHistory> history(@Parameter(hidden=true) Principal principal,@Parameter(description="ID Mission; cần quyền HISTORY hiện tại trong House",example="1") @PathVariable Long missionId,@org.springdoc.core.annotations.ParameterObject @PageableDefault(size=20) Pageable page){return execution.executionHistory(accounts.resolve(principal,null),missionId,page);}
+
 }

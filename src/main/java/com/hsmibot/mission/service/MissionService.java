@@ -18,53 +18,41 @@ import java.time.ZoneOffset;
 
 @Service
 public class MissionService {
-    private final com.hsmibot.mission.execution.MissionExecutionService execution;
-    private final com.hsmibot.mission.execution.WorkflowExecutor executor;
-    private final tools.jackson.databind.json.JsonMapper json;
+    private final HouseAccess access;
+    private final MissionRepository missions;
+    private final RobotRepository robots;
+    private final MissionEventRepository events;
+    private final ZoneRepository zones;
+    private final Clock clock;
     private final com.hsmibot.house.service.HousePolicyService policies;
-    private final com.hsmibot.workflow.library.WorkflowLibraryService library;
-    private final com.hsmibot.workflow.repository.WorkflowRepository workflows;
-    private final HouseAccess access; private final MissionRepository missions; private final RobotRepository robots;
-    private final MissionEventRepository events; private final MissionStatusHistoryRepository history;
-    private final ZoneRepository zones; private final Clock clock;
-    public MissionService(HouseAccess access, MissionRepository missions, RobotRepository robots, MissionEventRepository events,
-                          MissionStatusHistoryRepository history, ZoneRepository zones, Clock clock, com.hsmibot.house.service.HousePolicyService policies, com.hsmibot.workflow.library.WorkflowLibraryService library, com.hsmibot.workflow.repository.WorkflowRepository workflows, com.hsmibot.mission.execution.MissionExecutionService execution, com.hsmibot.mission.execution.WorkflowExecutor executor, tools.jackson.databind.json.JsonMapper json) {
-        this.execution=execution;this.executor=executor;this.json=json;
-        this.access=access; this.missions=missions; this.robots=robots; this.events=events; this.history=history; this.zones=zones; this.clock=clock;this.policies=policies;this.library=library;this.workflows=workflows;
+    private final com.hsmibot.workflow.service.WorkflowService workflows;
+    private final com.hsmibot.workflow.repository.WorkflowRepository definitions;
+    private final com.hsmibot.mission.execution.MissionExecutionService execution;
+    private final tools.jackson.databind.json.JsonMapper json;
+    public MissionService(HouseAccess a,MissionRepository m,RobotRepository r,MissionEventRepository e,ZoneRepository z,Clock c,
+      com.hsmibot.house.service.HousePolicyService p,com.hsmibot.workflow.service.WorkflowService w,
+      com.hsmibot.workflow.repository.WorkflowRepository d,com.hsmibot.mission.execution.MissionExecutionService x,tools.jackson.databind.json.JsonMapper j){
+      access=a;missions=m;robots=r;events=e;zones=z;clock=c;policies=p;workflows=w;definitions=d;execution=x;json=j;
     }
-    @Transactional
-    public MissionDtos.View create(Long accountId, Long houseId, MissionDtos.Create req) { return create(accountId,houseId,req,null); }
-    @Transactional
-    public MissionDtos.View create(Long accountId, Long houseId, MissionDtos.Create req,String requestKey) {
-        access.lock(houseId);
-        var member=access.member(accountId,houseId);
-        if(member.getRole()==com.hsmibot.house.entity.MemberRole.MEMBER && req.bindingId()==null)throw error(403,"BINDING_REQUIRED","MEMBER chỉ được tạo Mission qua Binding được phép.");
-        if(member.getRole()==com.hsmibot.house.entity.MemberRole.MEMBER && (req.targetX()!=null || req.targetY()!=null || (req.triggerType()!=null && !"MANUAL".equals(req.triggerType()))))throw error(403,"MISSION_PARAMETERS_DENIED","MEMBER không được ghi đè tọa độ hoặc nguồn kích hoạt của Binding.");
-        Robot robot=robots.findByRobotIdAndHouseHouseId(req.robotId(),houseId).orElseThrow(() -> error(404,"ROBOT_NOT_FOUND","Robot không thuộc nhà này."));
-        robots.lock(req.robotId()).orElseThrow();
-        if(requestKey!=null && !requestKey.matches("[A-Za-z0-9_.:-]{1,128}"))throw error(400,"INVALID_REQUEST","Idempotency-Key cần 1..128 ký tự chữ, số, _, ., :, -.");
-        String fingerprint=fingerprint(req);
-        if(requestKey!=null){
-            var replay=missions.findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(req.robotId(),accountId,requestKey);
-            if(replay.isPresent()){
-                if(!fingerprint.equals(replay.get().getRequestFingerprint()))throw error(409,"MISSION_REQUEST_KEY_CONFLICT","Idempotency-Key đã dùng với nội dung khác.");
-                return view(replay.get());
-            }
-        }
-        java.util.Map<String,Object> snapshot=null;
-        com.hsmibot.workflow.library.HouseWorkflowBinding binding=null;
-        if(req.bindingId()!=null){
-            if(req.targetX()!=null||req.targetY()!=null)throw error(400,"MISSION_PARAMETERS_DENIED","Mission qua Binding không được ghi đè tọa độ.");
-            binding=library.executable(accountId,houseId,req.bindingId());
-            snapshot=execution.validateSnapshot(houseId,req.robotId(),library.snapshot(accountId,houseId,binding));
-        }
-        execution.requireFree(req.robotId());
-        var m=new Mission(); m.setRobot(robot); m.setRequestedBy(member.getAccount()); m.setMissionName(req.name()); m.setMissionType(req.type());
-        m.setPriority(req.priority()==null?0:req.priority()); m.setTriggerType(req.triggerType()==null?"MANUAL":req.triggerType());
-        m.setTargetPositionX(req.targetX()); m.setTargetPositionY(req.targetY()); m.setStatus(MissionStatus.QUEUED.name());
-        if(binding!=null){m.setBindingId(binding.getBindingId());m.setWorkflow(workflows.findById(binding.getWorkflowId()).orElseThrow());m.setMissionType(m.getWorkflow().getWorkflowType());m.setExecutionSnapshot(snapshot);m.setExecutionRunId(java.util.UUID.randomUUID().toString());}
-        m.setRequestKey(requestKey);m.setRequestFingerprint(fingerprint);
-        m.setCreatedAt(now()); missions.saveAndFlush(m); if(binding!=null)execution.initialize(m); record(m,null,MissionStatus.QUEUED.name(),"MISSION_CREATED","ACCOUNT",accountId); return view(m);
+    @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req){return create(accountId,houseId,req,null);}
+    @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req,String requestKey){
+      access.lock(houseId);var member=access.member(accountId,houseId);
+      var robot=robots.findByRobotIdAndHouseHouseId(req.robotId(),houseId).orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
+      robots.lock(req.robotId()).orElseThrow();
+      if(req.workflowId()==null)throw error(400,"WORKFLOW_REQUIRED","Mỗi Mission cần workflowId thuộc House.");
+      if(req.targetX()!=null||req.targetY()!=null)throw error(400,"MISSION_PARAMETERS_DENIED","Tọa độ lấy từ Workflow snapshot.");
+      if(member.getRole()==com.hsmibot.house.entity.MemberRole.MEMBER&&req.triggerType()!=null&&!"MANUAL".equals(req.triggerType()))throw error(403,"MISSION_PARAMETERS_DENIED","MEMBER chỉ chạy thủ công.");
+      if(requestKey!=null&&!requestKey.matches("[A-Za-z0-9_.:-]{1,128}"))throw error(400,"INVALID_REQUEST","Idempotency-Key không hợp lệ.");
+      var fingerprint=fingerprint(req);
+      if(requestKey!=null){var old=missions.findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(req.robotId(),accountId,requestKey);if(old.isPresent()){if(!fingerprint.equals(old.get().getRequestFingerprint()))throw error(409,"MISSION_REQUEST_KEY_CONFLICT","Khóa đã dùng với nội dung khác.");return view(old.get());}}
+      var definition=definitions.findByHouseHouseIdAndWorkflowId(houseId,req.workflowId()).orElseThrow(()->error(404,"WORKFLOW_NOT_FOUND","Workflow không thuộc House."));
+      if(definition.getStatus()!=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_NOT_ACTIVE","Workflow phải ACTIVE.");
+      var snapshot=workflows.get(accountId,houseId,req.workflowId());execution.requireFree(req.robotId());
+      var m=new Mission();m.setRobot(robot);m.setRequestedBy(member.getAccount());m.setWorkflow(definition);
+      m.setMissionName(req.name());m.setMissionType(snapshot.workflowType());m.setPriority(req.priority()==null?0:req.priority());
+      m.setTriggerType(req.triggerType()==null?"MANUAL":req.triggerType());m.setStatus("QUEUED");m.setCreatedAt(now());
+      m.setExecutionSnapshot(java.util.Map.of("workflow",snapshot));m.setRequestKey(requestKey);m.setRequestFingerprint(fingerprint);
+      missions.saveAndFlush(m);execution.initialize(m,snapshot);return view(m);
     }
     @Transactional(readOnly=true)
     public Page<MissionDtos.View> list(Long accountId, Long houseId, String status, Long robotId, LocalDateTime from, LocalDateTime to, Pageable page) {
@@ -76,8 +64,8 @@ public class MissionService {
     public MissionDtos.View get(Long accountId, Long id) { var m=getAccessible(accountId,id);policies.require(accountId,m.getRobot().getHouse().getHouseId(),com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);return view(m); }
     public MissionDtos.View transition(Long accountId, Long id, MissionStatus target, String reason) {
         switch(target){
-            case RUNNING -> executor.start(accountId,id);
-            case CANCELLED -> executor.cancel(accountId,id,reason);
+            case RUNNING -> execution.start(accountId,id);
+            case CANCELLED -> execution.cancel(accountId,id,reason);
             case PAUSED -> execution.unsupportedControl(accountId,id);
             default -> throw error(409,"MISSION_INVALID_TRANSITION","Trạng thái thực thi chỉ được cập nhật qua Executor.");
         }
@@ -106,9 +94,6 @@ public class MissionService {
     }
     @Transactional(readOnly=true)
     public Page<MissionDtos.EventView> eventList(Long accountId, Long houseId, String type, LocalDateTime from, LocalDateTime to, Pageable page) { policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to); return events.search(houseId,type,from,to,page).map(this::eventView); }
-    @Transactional(readOnly=true)
-    public Page<MissionDtos.HistoryView> history(Long accountId, Long id, Pageable page) { var m=getAccessible(accountId,id); policies.require(accountId,m.getRobot().getHouse().getHouseId(),com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);return history.findByMissionMissionIdOrderByOccurredAtDesc(m.getMissionId(),page).map(h->new MissionDtos.HistoryView(h.getHistoryId(),id,h.getFromStatus(),h.getToStatus(),h.getReason(),h.getSource(),h.getChangedBy()==null?null:h.getChangedBy().getAccountId(),h.getOccurredAt(),h.getCreatedAt())); }
-    private void record(Mission m,String from,String to,String reason,String source,Long accountId){var h=new MissionStatusHistory();h.setMission(m);h.setFromStatus(from);h.setToStatus(to);h.setReason(reason);h.setSource(source);h.setChangedBy(accountId==null?null:access.account(accountId));h.setOccurredAt(now());h.setCreatedAt(now());history.save(h);}
     public MissionDtos.View view(Mission m){return new MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getMissionType(),m.getPriority(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());}
     private MissionDtos.EventView eventView(MissionEvent e){return new MissionDtos.EventView(e.getMissionEventId(),e.getMission().getMissionId(),e.getMissionStep()==null?null:e.getMissionStep().getMissionStepId(),e.getEventType(),e.getSeverity(),e.getSource(),e.getTitle(),e.getDescription(),e.getDetectedPositionX(),e.getDetectedPositionY(),e.getDetectedZone()==null?null:e.getDetectedZone().getZoneId(),e.getOccurredAt(),e.getIdempotencyKey());}
     private void validateWindow(LocalDateTime from,LocalDateTime to){if(from!=null&&to!=null&&!from.isBefore(to))throw error(400,"INVALID_REQUEST","from phải trước to.");}

@@ -21,7 +21,7 @@ public class Schedule extends AuditableEntity {
     @Column(name="schedule_id") private Long scheduleId;
     @ManyToOne(fetch=FetchType.LAZY,optional=false) @JoinColumn(name="house_id",nullable=false) private House house;
     @ManyToOne(fetch=FetchType.LAZY) @JoinColumn(name="workflow_id") private Workflow workflow;
-    @Column(name="binding_id") private Long bindingId;
+
     @Column(name="created_by_account_id",nullable=false) private Long createdByAccountId;
     @Column(name="schedule_name",nullable=false) private String scheduleName;
     @Column(name="description",columnDefinition="text") private String description;

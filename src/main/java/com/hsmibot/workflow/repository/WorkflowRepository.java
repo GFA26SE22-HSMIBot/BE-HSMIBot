@@ -7,9 +7,9 @@ import org.springframework.data.repository.query.Param;
 import java.util.*;
 
 public interface WorkflowRepository extends JpaRepository<Workflow,Long> {
-    @Query("select w from Workflow w where w.house.houseId=:houseId and w.status=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE and exists (select b.bindingId from HouseWorkflowBinding b where b.houseId=:houseId and b.workflowId=w.workflowId and b.enabled=true and b.memberExecutionEnabled=true)")
+    @Query("select w from Workflow w where w.house.houseId=:houseId and w.status=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE")
     Page<Workflow> memberVisible(@Param("houseId") Long houseId,Pageable page);
-    @Query("select count(b)>0 from HouseWorkflowBinding b where b.houseId=:houseId and b.workflowId=:workflowId and b.enabled=true and b.memberExecutionEnabled=true")
+    @Query("select count(w)>0 from Workflow w where w.house.houseId=:houseId and w.workflowId=:workflowId and w.status=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE")
     boolean memberCanRead(@Param("houseId") Long houseId,@Param("workflowId") Long workflowId);
     Optional<Workflow> findByHouseHouseIdAndWorkflowId(Long houseId,Long workflowId);
     Page<Workflow> findByHouseHouseId(Long houseId,Pageable pageable);

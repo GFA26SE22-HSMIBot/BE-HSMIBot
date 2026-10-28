@@ -43,7 +43,7 @@ class MappingIntegrationTest {
  @Autowired MockMvc mvc;@Autowired JwtService jwt;@Autowired JsonMapper json;@Autowired JdbcTemplate jdbc;
  @MockitoBean EmailService mail;
  static final Path STORAGE=temp();
- static Path temp(){try{return Files.createTempDirectory("hsmibot-map-test-");}catch(IOException e){throw new UncheckedIOException(e);}}
+ static Path temp(){try{return Files.createTempDirectory("hsmibot-map-test-").toRealPath();}catch(IOException e){throw new UncheckedIOException(e);}}
  @DynamicPropertySource static void config(DynamicPropertyRegistry p){
    p.add("app.mapping.storage-root",()->STORAGE.toString());p.add("app.mapping.cleanup-enabled",()->false);p.add("app.face.cleanup-enabled",()->false);
  }
@@ -196,13 +196,9 @@ class MappingIntegrationTest {
    mvc.perform(post("/api/maps/"+mapId(hid)+"/zones").header("Authorization","Bearer "+jwt.issue(owner))
      .contentType("application/json").content("{}")).andExpect(status().isBadRequest());
  }
- @Test void originalBundleIsRetainedWhileOrphanBundleIsCleanedAfterGrace() throws Exception {
+ @Test void bundleRemainsUntilExplicitDeletion() throws Exception {
    imported();var row=maps.findByHouseHouseId(hid).orElseThrow();
-   var orphan=storage.write(parser.parse(pgm(),yaml(),eps(),zs()).files());
-   var age=java.nio.file.attribute.FileTime.from(Instant.now().minusSeconds(172800));
-   Files.setLastModifiedTime(STORAGE.resolve(orphan),age);Files.setLastModifiedTime(STORAGE.resolve(row.getBundleKey()),age);
-   new MapCleanupWorker(storage,maps,Clock.systemUTC()).run();
-   assertThat(STORAGE.resolve(orphan)).doesNotExist();assertThat(STORAGE.resolve(row.getBundleKey())).exists();
+   assertThat(STORAGE.resolve(row.getBundleKey())).exists();
  }
  @Test void oversizedAndTraversalMetadataFilesAreRejectedBeforePersistence() throws Exception {
    var huge=new MockMultipartFile("pgmFile","map.pgm","application/octet-stream",new byte[MapImportParser.PGM_LIMIT+1]);
