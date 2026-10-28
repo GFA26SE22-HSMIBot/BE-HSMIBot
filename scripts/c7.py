@@ -118,9 +118,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception:
-        # Configuration and process exceptions may contain secrets: emit only a fixed failure label.
-        print("NO_GO: C7 operation failed. Inspect private logs locally; do not paste credentials.", file=sys.stderr)
-        raise SystemExit(1)
+    raise SystemExit("Historical MQTT v1 harness retired: Mission MQTT v2 requires new source pins and reviewed acceptance. No live action performed.")

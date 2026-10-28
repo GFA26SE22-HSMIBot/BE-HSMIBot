@@ -30,8 +30,8 @@ import java.util.UUID;
  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="410",description="OWNERSHIP_TRANSFER_EXPIRED",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"OWNERSHIP_TRANSFER_EXPIRED\",\"message\":\"Yêu cầu đã hết hạn.\",\"fieldErrors\":{}}")))
 })
 public class AdminController {
-private final AdminService service;private final OwnershipService ownership;private final CurrentAccountResolver accounts;
-public AdminController(AdminService service,OwnershipService ownership,CurrentAccountResolver accounts){this.service=service;this.ownership=ownership;this.accounts=accounts;}
+private final AdminService service;private final CurrentAccountResolver accounts;
+public AdminController(AdminService service,CurrentAccountResolver accounts){this.service=service;this.accounts=accounts;}
 
 @GetMapping("/accounts") @Operation(operationId="listSystemAccounts",summary="ADMIN xem danh sách tài khoản")
 public ApiResponse<Page<AdminService.AccountView>> list(@Parameter(hidden=true) Principal p,@Parameter(description="Trang từ 0",example="0") @RequestParam(defaultValue="0") @Min(0) int page,@Parameter(description="Số bản ghi 1..100",example="20") @RequestParam(defaultValue="20") @Min(1) @Max(100) int size){return ApiResponse.of(service.list(accounts.resolve(p,null),page,size));}
@@ -47,11 +47,5 @@ public ApiResponse<Page<SecurityAuditEvent>> audit(@Parameter(hidden=true) Princ
 public ApiResponse<AdminService.Setting> setting(@Parameter(hidden=true) Principal p,@Parameter(description="Key được hỗ trợ: maintenance.message",example="maintenance.message") @PathVariable String key){return ApiResponse.of(service.getSetting(accounts.resolve(p,null),key));}
 @PutMapping("/system-settings/{key}") @Operation(operationId="updateSystemSetting",summary="ADMIN cập nhật cấu hình hệ thống được phép")
 public ApiResponse<AdminService.Setting> setting(@Parameter(hidden=true) Principal p,@Parameter(description="Key được hỗ trợ: maintenance.message",example="maintenance.message") @PathVariable String key,@Valid @RequestBody AdminService.Setting b){return ApiResponse.of(service.setting(accounts.resolve(p,null),key,b));}
-@PostMapping("/ownership-recoveries") @Operation(operationId="requestOwnershipRecovery",summary="ADMIN mở hồ sơ khôi phục OWNER")
-public ApiResponse<OwnershipService.View> recover(@Parameter(hidden=true) Principal p,@Valid @RequestBody OwnershipService.Recovery b){return ApiResponse.of(ownership.recover(accounts.resolve(p,null),b));}
-@PostMapping("/ownership-recoveries/{requestId}/approve") @Operation(operationId="approveOwnershipRecovery",summary="ADMIN khác phê duyệt khôi phục OWNER")
-public ApiResponse<OwnershipService.View> approve(@Parameter(hidden=true) Principal p,@Parameter(description="UUID yêu cầu chuyển hoặc khôi phục quyền") @PathVariable UUID requestId,@Valid @RequestBody OwnershipService.Confirm b){return ApiResponse.of(ownership.approve(accounts.resolve(p,null),requestId,b));}
-@PostMapping("/ownership-recoveries/{requestId}/cancel") @Operation(operationId="cancelOwnershipRecovery",summary="ADMIN hủy hồ sơ khôi phục OWNER")
-public ApiResponse<OwnershipService.View> cancel(@Parameter(hidden=true) Principal p,@Parameter(description="UUID yêu cầu chuyển hoặc khôi phục quyền") @PathVariable UUID requestId){return ApiResponse.of(ownership.cancelRecovery(accounts.resolve(p,null),requestId));}
 
 }

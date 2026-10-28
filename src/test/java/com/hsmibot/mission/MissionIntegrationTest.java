@@ -35,7 +35,10 @@ class MissionIntegrationTest {
     @Autowired HouseRepository houseRepository;
     @Autowired HouseMemberRepository members;
     @Autowired RobotRepository robots;
-    Long owner, member, outsider, houseId, otherHouseId, robotId;
+    @Autowired com.hsmibot.workflow.repository.WorkflowRepository workflows;
+    @Autowired com.hsmibot.workflow.repository.WorkflowTaskRepository workflowTasks;
+    @Autowired com.hsmibot.workflow.repository.TaskStepRepository workflowSteps;
+    Long owner, member, outsider, houseId, otherHouseId, robotId, workflowId;
 
     @BeforeEach void setup() {
         owner = account(); member = account(); outsider = account();
@@ -49,6 +52,10 @@ class MissionIntegrationTest {
         var robot = new Robot(); robot.setHouse(houseRepository.findById(houseId).orElseThrow());
         robot.setSerialNumber(UUID.randomUUID().toString()); robot.setRobotName("Test robot");
         robotId = robots.saveAndFlush(robot).getRobotId();
+        var w=new com.hsmibot.workflow.entity.Workflow();w.setHouse(houseRepository.findById(houseId).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Wait");w.setWorkflowType("INSPECTION");w.setStatus(com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE);w.setVariableContract(java.util.Map.of());workflowId=workflows.saveAndFlush(w).getWorkflowId();
+        var t=new com.hsmibot.workflow.entity.WorkflowTask();t.setWorkflow(w);t.setTaskName("Wait");t.setSequenceNo(1);t.setStatus(com.hsmibot.workflow.entity.DefinitionStatus.ENABLED);t.setRequired(true);workflowTasks.saveAndFlush(t);
+        var st=new com.hsmibot.workflow.entity.TaskStep();st.setWorkflowTask(t);st.setSequenceNo(1);st.setStepName("Wait");st.setStepType("CONDITION");st.setAction("WAIT");st.setStatus(com.hsmibot.workflow.entity.DefinitionStatus.ENABLED);st.setStaticConfig(java.util.Map.of("schemaVersion",1,"duration_seconds",1));st.setInputContract(java.util.Map.of());st.setOutputMapping(java.util.Map.of());workflowSteps.saveAndFlush(st);
+
     }
     Long account() {
         var a = new Account(); a.setEmail(UUID.randomUUID()+"@example.com"); a.setFullName("Mission tester");
@@ -59,7 +66,7 @@ class MissionIntegrationTest {
     Long create(Long accountId) throws Exception {
         var response = mvc.perform(post("/api/houses/{id}/missions", houseId)
             .header("Authorization", "Bearer " + jwt.issue(accountId)).contentType(MediaType.APPLICATION_JSON)
-            .content("{\"robotId\":"+robotId+",\"name\":\"Inspect\",\"type\":\"INSPECTION\"}"))
+            .content("{\"robotId\":"+robotId+",\"name\":\"Inspect\",\"type\":\"INSPECTION\",\"workflowId\":"+workflowId+"}"))
             .andExpect(status().isCreated()).andExpect(jsonPath("$.data.status").value("QUEUED")).andReturn();
         return json.readTree(response.getResponse().getContentAsString()).path("data").path("id").asLong();
     }
@@ -71,17 +78,17 @@ class MissionIntegrationTest {
         mvc.perform(get("/api/missions/{id}",id).header("Authorization","Bearer "+jwt.issue(owner)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.houseId").value(houseId));
         mvc.perform(post("/api/missions/{id}/start",id).header("Authorization","Bearer "+jwt.issue(owner)))
-            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MISSION_EXECUTION_SOURCE_REQUIRED"));
+            .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("ROBOT_EXECUTION_UNAVAILABLE"));
         for(String action:new String[]{"pause","resume"})mvc.perform(post("/api/missions/{id}/"+action,id).header("Authorization","Bearer "+jwt.issue(owner)))
             .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MISSION_PAUSE_UNSUPPORTED"));
         mvc.perform(post("/api/missions/{id}/cancel",id).header("Authorization","Bearer "+jwt.issue(owner)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
-        mvc.perform(get("/api/missions/{id}/history",id).header("Authorization","Bearer "+jwt.issue(owner)))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2));
+        mvc.perform(get("/api/missions/{id}/execution",id).header("Authorization","Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
     }
 
     @Test void anonymousAndHeaderOnlyRequestsCannotAccessAnyMissionRoute() throws Exception {
-        for (String suffix : new String[]{"", "/history"}) {
+        for (String suffix : new String[]{"", "/execution"}) {
             mvc.perform(get("/api/missions/1"+suffix).header("X-Account-Id", owner)).andExpect(status().isUnauthorized());
         }
         for (String suffix : new String[]{"/start","/pause","/resume","/cancel","/events"}) {
@@ -95,7 +102,7 @@ class MissionIntegrationTest {
     }
     @Test void outsiderCannotReadMutateOrAppendAndCannotSpoofAccountHeader() throws Exception {
         Long id = create(owner);
-        for (String suffix : new String[]{"", "/history"}) {
+        for (String suffix : new String[]{"", "/execution"}) {
             mvc.perform(get("/api/missions/"+id+suffix).header("Authorization","Bearer "+jwt.issue(outsider))
                 .header("X-Account-Id",owner)).andExpect(status().isForbidden());
         }
@@ -106,10 +113,10 @@ class MissionIntegrationTest {
         mvc.perform(get("/api/houses/{id}/mission-events",houseId).header("Authorization","Bearer "+jwt.issue(outsider)))
             .andExpect(status().isForbidden());
     }
-    @Test void memberNeedsBindingAndRobotMustBelongToHouseAndRemovedMembershipLosesAccess() throws Exception {
+    @Test void memberNeedsWorkflowAndRobotMustBelongToHouseAndRemovedMembershipLosesAccess() throws Exception {
         mvc.perform(post("/api/houses/{id}/missions",houseId).header("Authorization","Bearer "+jwt.issue(member))
             .contentType(MediaType.APPLICATION_JSON).content("{\"robotId\":"+robotId+",\"name\":\"Manual\",\"type\":\"PATROL\"}"))
-            .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("BINDING_REQUIRED"));
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("WORKFLOW_REQUIRED"));
         Long id = create(owner);
         mvc.perform(post("/api/houses/{id}/missions",otherHouseId).header("Authorization","Bearer "+jwt.issue(outsider))
             .contentType(MediaType.APPLICATION_JSON).content("{\"robotId\":"+robotId+",\"name\":\"Wrong house\",\"type\":\"PATROL\"}"))
@@ -144,6 +151,7 @@ class MissionIntegrationTest {
         mvc.perform(get("/api/houses/{id}/mission-events",houseId).param("eventType","WAYPOINT_REACHED")
             .param("from","2026-10-18T00:00:00").param("to","2026-10-19T00:00:00")
             .header("Authorization","Bearer "+jwt.issue(owner))).andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1));
+        mvc.perform(post("/api/missions/{id}/cancel",id).header("Authorization","Bearer "+jwt.issue(owner))).andExpect(status().isOk());
         Long other = create(owner);
         mvc.perform(post("/api/missions/{id}/events",other).header("Authorization","Bearer "+jwt.issue(owner))
             .contentType(MediaType.APPLICATION_JSON).content(event(key)))

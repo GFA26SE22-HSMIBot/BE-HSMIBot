@@ -15,7 +15,7 @@ public class MqttSettings {
     private String username = "";
     private String password = "";
     private String clientId = "hsmibot-backend";
-    private String topicPrefix = "hsmibot/v1/robots/hsmibot";
+    private String topicPrefix = "hsmibot/v2/robots/hsmibot";
     private int retrySeconds = 5;
 
     public String commands() { return topicPrefix + "/commands"; }

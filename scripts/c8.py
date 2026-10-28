@@ -68,8 +68,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (Exception, KeyboardInterrupt):
-        print("NO_GO: C8 offline checks failed; inspect local test reports.", file=sys.stderr)
-        raise SystemExit(1)
+    raise SystemExit("Historical MQTT v1 harness retired: Mission MQTT v2 requires new source pins and reviewed acceptance. No live action performed.")

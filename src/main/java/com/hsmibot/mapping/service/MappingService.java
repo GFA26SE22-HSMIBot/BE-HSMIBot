@@ -101,9 +101,11 @@ public class MappingService {
    if(finalCheck.zoneCount()>0||finalCheck.endpointCount()>0||finalCheck.groupCount()>0||finalCheck.robotCount()>0||finalCheck.activeMissionCount()>0||finalCheck.historyReferenceCount()>0)
      throw mapInUse("MAP_IN_USE","Map vừa phát sinh hoặc còn dữ liệu tham chiếu; không thể xóa.",finalCheck);
    String bundle=m.getBundleKey();
-   jdbc.update("insert into map_storage_cleanup(bundle_key,status,attempts,next_attempt_at,last_error,created_at,updated_at) values (?, 'PENDING', 0, ?, null, ?, ?)",bundle,now(),now(),now());
    try{maps.delete(m);maps.flush();}
    catch(DataIntegrityViolationException conflict){throw mapInUse("MAP_IN_USE","Database còn foreign key hoặc tham chiếu nghiệp vụ tới Map.",finalCheck);}
+   org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){
+     @Override public void afterCommit(){try{storage.delete(bundle);}catch(java.io.IOException e){org.slf4j.LoggerFactory.getLogger(MappingService.class).warn("Map {} removed; bundle {} requires manual storage cleanup",mapId,bundle);}}
+   });
    return new Deleted(mapId);
  }
  @Transactional public MapView get(Long id,Long mapId){return view(map(id,mapId,false));}

@@ -1,3 +1,5 @@
+> Historical v39 reference. The current implementation is [Mission-only MQTT v2](mission-only-runtime.md); these v1 activation instructions are not valid for the current code.
+
 # C8 academic one-WAIT preflight — C8-LIVE NO_GO
 
 Backend starting HEAD `1b095a71e88b2d7734ca0f604712e37ea8a7daa2`;

@@ -9,7 +9,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.ZoneId;
 import java.util.Set;
 
-/** Shared wire contract is also published in docs/mqtt-v1.schema.json. No transport secrets in JSON. */
+/** Shared wire contract is also published in docs/mqtt-v2.schema.json. No transport secrets in JSON. */
 @Component
 public class MqttContract {
     public static final String ROBOT = "hsmibot";
@@ -25,12 +25,12 @@ public class MqttContract {
                     .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build().readTree(payload);
         } catch (Exception e) { throw invalid(); }
         Set<String> fields = "COMMAND_ACK".equals(expectedType)
-                ? Set.of("schemaVersion","type","robotId","commandId","workflowRunId","stepRunId","status")
-                : Set.of("schemaVersion","type","robotId","commandId","workflowRunId","stepRunId","status","output","error");
+                ? Set.of("schemaVersion","type","robotId","commandId","missionId","missionStepId","status")
+                : Set.of("schemaVersion","type","robotId","commandId","missionId","missionStepId","status","output","error");
         if (!n.isObject() || !n.propertyNames().equals(fields)
-                || !n.path("schemaVersion").isIntegralNumber() || !n.path("schemaVersion").canConvertToInt() || n.path("schemaVersion").asInt() != 1
+                || !n.path("schemaVersion").isIntegralNumber() || !n.path("schemaVersion").canConvertToInt() || n.path("schemaVersion").asInt() != 2
                 || !expectedType.equals(n.path("type").asText()) || !ROBOT.equals(n.path("robotId").asText())) throw invalid();
-        for (String key : Set.of("commandId","workflowRunId","stepRunId"))
+        for (String key : Set.of("commandId","missionId","missionStepId"))
             if (!n.path(key).isIntegralNumber() || !n.path(key).canConvertToLong() || n.path(key).asLong() <= 0) throw invalid();
         if ("COMMAND_ACK".equals(expectedType)) {
             if (!"RECEIVED".equals(n.path("status").asText())) throw invalid();
@@ -49,18 +49,18 @@ public class MqttContract {
         var n = identity(c, "COMMAND");
         n.put("stepType", "CONDITION"); n.put("action", "WAIT");
         n.putObject("input").put("duration_seconds", 1);
-        n.put("expiresAt", c.getExpiresAt().atZone(ZoneId.systemDefault()).toInstant().toString());
+        n.put("expiresAt", c.getExpiresAt().atZone(java.time.ZoneOffset.UTC).toInstant().toString());
         return n.toString();
     }
     public String resultAck(GatewayCommand c) {
         return identity(c, "RESULT_ACK").put("status", "ACCEPTED").toString();
     }
     private tools.jackson.databind.node.ObjectNode identity(GatewayCommand c, String type) {
-        return json.createObjectNode().put("schemaVersion", 1).put("type", type).put("robotId", ROBOT)
-                .put("commandId", c.getCommandId()).put("workflowRunId", c.getStepRun().getTaskRun().getWorkflowRun().getRunId())
-                .put("stepRunId", c.getStepRun().getStepRunId());
+        return json.createObjectNode().put("schemaVersion", 2).put("type", type).put("robotId", ROBOT)
+                .put("commandId", c.getCommandId()).put("missionId", c.getMissionStep().getMissionTask().getMission().getMissionId())
+                .put("missionStepId", c.getMissionStep().getMissionStepId());
     }
     public static ApiException invalid() {
-        return new ApiException(HttpStatus.BAD_REQUEST, "MQTT_PAYLOAD_INVALID", "MQTT payload không đúng contract v1.");
+        return new ApiException(HttpStatus.BAD_REQUEST, "MQTT_PAYLOAD_INVALID", "MQTT payload không đúng contract v2.");
     }
 }

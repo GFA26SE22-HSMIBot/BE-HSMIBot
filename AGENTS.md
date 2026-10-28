@@ -1,3 +1,5 @@
+> Current architecture (2026-10-28): Mission-only execution, MQTT v2, 37 active entity tables; AwayMode and system settings retained. See [mission-only runtime](docs/mission-only-runtime.md). Earlier snapshots below are historical and do not authorize v1 runtime activation.
+
 # HSMIBot API documentation conventions
 
 For every new or changed endpoint, define its OpenAPI contract alongside implementation.

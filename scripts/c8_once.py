@@ -252,7 +252,5 @@ def main():
             json.dump(disabled,f,indent=2);f.write('\n');f.flush();os.fsync(f.fileno())
 
 
-if __name__ == '__main__':
-    try:raise SystemExit(main())
-    except (Exception,KeyboardInterrupt):
-        print('C8_NO_GO: preparation inputs invalid; no automatic retry',file=sys.stderr);raise SystemExit(2)
+if __name__ == "__main__":
+    raise SystemExit("Historical MQTT v1 harness retired: Mission MQTT v2 requires new source pins and reviewed acceptance. No live action performed.")

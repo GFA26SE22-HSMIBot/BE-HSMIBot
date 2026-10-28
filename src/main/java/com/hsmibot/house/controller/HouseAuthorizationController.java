@@ -30,22 +30,12 @@ import java.util.UUID;
  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="410",description="OWNERSHIP_TRANSFER_EXPIRED",content=@Content(schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"OWNERSHIP_TRANSFER_EXPIRED\",\"message\":\"Yêu cầu đã hết hạn.\",\"fieldErrors\":{}}")))
 })
 public class HouseAuthorizationController {
-private final HousePolicyService policies;private final OwnershipService ownership;private final CurrentAccountResolver accounts;
-public HouseAuthorizationController(HousePolicyService policies,OwnershipService ownership,CurrentAccountResolver accounts){this.policies=policies;this.ownership=ownership;this.accounts=accounts;}
+private final HousePolicyService policies;private final CurrentAccountResolver accounts;
+public HouseAuthorizationController(HousePolicyService policies,CurrentAccountResolver accounts){this.policies=policies;this.accounts=accounts;}
 
 @GetMapping("/access-policy") @Operation(operationId="getHouseAccessPolicy",summary="Xem chính sách chung của MEMBER")
 public ApiResponse<HousePolicyService.Policy> policy(@Parameter(hidden=true) Principal p,@Parameter(description="ID House trong phạm vi được phép",example="1") @PathVariable @Positive Long houseId){return ApiResponse.of(policies.get(accounts.resolve(p,null),houseId));}
 @PutMapping("/access-policy") @Operation(operationId="updateHouseAccessPolicy",summary="OWNER cập nhật chính sách MEMBER")
 public ApiResponse<HousePolicyService.Policy> policy(@Parameter(hidden=true) Principal p,@Parameter(description="ID House trong phạm vi được phép",example="1") @PathVariable @Positive Long houseId,@Valid @RequestBody HousePolicyService.Policy b){return ApiResponse.of(policies.update(accounts.resolve(p,null),houseId,b));}
-@PostMapping("/ownership-transfers") @Operation(operationId="requestOwnershipTransfer",summary="OWNER yêu cầu chuyển quyền trong 24 giờ")
-public ApiResponse<OwnershipService.View> create(@Parameter(hidden=true) Principal p,@Parameter(description="ID House trong phạm vi được phép",example="1") @PathVariable @Positive Long houseId,@Valid @RequestBody OwnershipService.Create b){return ApiResponse.of(ownership.create(accounts.resolve(p,null),houseId,b));}
-@GetMapping("/ownership-transfers/{requestId}") @Operation(operationId="getOwnershipTransfer",summary="Các bên liên quan xem yêu cầu chuyển quyền")
-public ApiResponse<OwnershipService.View> get(@Parameter(hidden=true) Principal p,@Parameter(description="ID House trong phạm vi được phép",example="1") @PathVariable @Positive Long houseId,@Parameter(description="UUID yêu cầu chuyển hoặc khôi phục quyền") @PathVariable UUID requestId){return ApiResponse.of(ownership.get(accounts.resolve(p,null),houseId,requestId));}
-@PostMapping("/ownership-transfers/{requestId}/accept") @Operation(operationId="acceptOwnershipTransfer",summary="MEMBER được chọn xác nhận nhận quyền OWNER")
-public ApiResponse<OwnershipService.View> accept(@Parameter(hidden=true) Principal p,@Parameter(description="ID House trong phạm vi được phép",example="1") @PathVariable @Positive Long houseId,@Parameter(description="UUID yêu cầu chuyển hoặc khôi phục quyền") @PathVariable UUID requestId,@Valid @RequestBody OwnershipService.Confirm b){return ApiResponse.of(ownership.accept(accounts.resolve(p,null),houseId,requestId,b,"TRANSFER"));}
-@PostMapping("/ownership-transfers/{requestId}/cancel") @Operation(operationId="cancelOwnershipTransfer",summary="OWNER hủy yêu cầu chuyển quyền")
-public ApiResponse<OwnershipService.View> cancel(@Parameter(hidden=true) Principal p,@Parameter(description="ID House trong phạm vi được phép",example="1") @PathVariable @Positive Long houseId,@Parameter(description="UUID yêu cầu chuyển hoặc khôi phục quyền") @PathVariable UUID requestId){return ApiResponse.of(ownership.cancel(accounts.resolve(p,null),houseId,requestId));}
-@PostMapping("/ownership-recoveries/{requestId}/accept") @Operation(operationId="acceptOwnershipRecovery",summary="Người nhận xác nhận khôi phục OWNER đã được phê duyệt")
-public ApiResponse<OwnershipService.View> recovery(@Parameter(hidden=true) Principal p,@Parameter(description="ID House trong phạm vi được phép",example="1") @PathVariable @Positive Long houseId,@Parameter(description="UUID yêu cầu chuyển hoặc khôi phục quyền") @PathVariable UUID requestId,@Valid @RequestBody OwnershipService.Confirm b){return ApiResponse.of(ownership.accept(accounts.resolve(p,null),houseId,requestId,b,"RECOVERY"));}
 
 }

@@ -1,3 +1,5 @@
+> Historical v39 reference. The current implementation is [Mission-only MQTT v2](mission-only-runtime.md); these v1 activation instructions are not valid for the current code.
+
 # Backend MQTT first vertical slice
 
 Implemented against `origin/main` / branch base `4d3d3d94a2fcf8d2801eeb712a7a5f943f37754b`.

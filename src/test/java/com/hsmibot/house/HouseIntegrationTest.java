@@ -44,7 +44,7 @@ class HouseIntegrationTest {
  @Autowired HouseService houses; @Autowired InvitationService invitations; @Autowired FaceService faces;
  @Autowired AccountRepository accounts; @Autowired HouseRepository houseRepo; @MockitoSpyBean HouseMemberRepository members;
  @Autowired HouseInvitationRepository inviteRepo; @Autowired FaceProfileRepository profiles; @MockitoSpyBean FaceImageRepository images;
- @Autowired FileCleanupJobRepository jobs; @MockitoSpyBean PrivateFaceStorage storage; @Autowired SensorCatalog catalog;
+ @MockitoSpyBean PrivateFaceStorage storage; @Autowired SensorCatalog catalog;
  @Autowired MockMvc mvc; @Autowired JwtService jwt; @Autowired JsonMapper json;
  @Autowired PlatformTransactionManager manager;
  @MockitoBean EmailService mail;
@@ -163,18 +163,13 @@ class HouseIntegrationTest {
    var extra=png();forbidden(()->faces.upload(owner,hid,mid,extra),"FACE_IMAGE_LIMIT_EXCEEDED");
    assertThat(faces.status(owner,hid,mid,new StatusWrite("ACTIVE")).status()).isEqualTo(FaceStatus.ACTIVE);
  }
- @Test void deletingLastImageImmediatelyBlocksAccessAndCleanupRemovesFileAndMetadata() throws Exception {
+ @Test void deletingLastImageHidesItAndRemovesFileAndMetadata() throws Exception {
    faces.create(owner,hid,mid);var image=faces.upload(owner,hid,mid,png());
-   faces.status(owner,hid,mid,new StatusWrite("ACTIVE"));
-   faces.delete(owner,hid,mid,image.imageId());faces.delete(owner,hid,mid,image.imageId());
+   String key=images.findById(image.imageId()).orElseThrow().getStorageKey();
+   faces.status(owner,hid,mid,new StatusWrite("ACTIVE"));faces.delete(owner,hid,mid,image.imageId());
    forbidden(()->faces.download(owner,hid,mid,image.imageId()),"FACE_IMAGE_NOT_FOUND");
    assertThat(faces.get(owner,hid,mid).status()).isEqualTo(FaceStatus.INACTIVE);
-   var key=images.findById(image.imageId()).orElseThrow().getStorageKey();
-   assertThat(jobs.findByStorageKey(key)).isPresent();
-   new FaceCleanupWorker(storage,images,jobs,manager,Clock.systemUTC()).run();
-   assertThat(images.findById(image.imageId())).isEmpty();
-   assertThat(jobs.findByStorageKey(key)).isEmpty();
-   assertThat(STORAGE.resolve(key)).doesNotExist();
+   assertThat(images.findById(image.imageId())).isEmpty();assertThat(STORAGE.resolve(key)).doesNotExist();
  }
  @Test void removingMemberRevokesTargetInvitationAndDisablesFace() {
    faces.create(owner,hid,mid);var invite=invitations.create(owner,hid,inviteBody(mid));
@@ -238,24 +233,15 @@ class HouseIntegrationTest {
    assertThat(faces.get(owner,hid,mid).images()).isEmpty();
    try(var files=Files.list(STORAGE)){assertThat(files.count()).isEqualTo(count);}
  }
- @Test void deletionFailureIsRetriedWithoutRestoringAccess() throws Exception {
+ @Test void deletionFailureCanBeRetriedWithoutRestoringAccess() throws Exception {
    faces.create(owner,hid,mid);var image=faces.upload(owner,hid,mid,png());
    String key=images.findById(image.imageId()).orElseThrow().getStorageKey();
-   faces.delete(owner,hid,mid,image.imageId());
    doThrow(new IOException("test unavailable storage")).when(storage).delete(key);
-   var worker=new FaceCleanupWorker(storage,images,jobs,manager,Clock.systemUTC());worker.run();
-   var job=jobs.findByStorageKey(key).orElseThrow();
-   assertThat(job.getAttempts()).isEqualTo(1);assertThat(STORAGE.resolve(key)).exists();
+   forbidden(()->faces.delete(owner,hid,mid,image.imageId()),"FACE_STORAGE_UNAVAILABLE");
+   assertThat(STORAGE.resolve(key)).exists();
    forbidden(()->faces.download(owner,hid,mid,image.imageId()),"FACE_IMAGE_NOT_FOUND");
-   doCallRealMethod().when(storage).delete(key);
-   job.setNextAttemptAt(Instant.now().minusSeconds(1));jobs.saveAndFlush(job);worker.run();
-   assertThat(jobs.findByStorageKey(key)).isEmpty();assertThat(STORAGE.resolve(key)).doesNotExist();
- }
- @Test void orphanScanRemovesOnlyOldUnreferencedGeneratedFile() throws Exception {
-   var prepared=storage.prepare(png());String key=storage.write(prepared);
-   Files.setLastModifiedTime(STORAGE.resolve(key),java.nio.file.attribute.FileTime.from(Instant.now().minusSeconds(172800)));
-   new FaceCleanupWorker(storage,images,jobs,manager,Clock.systemUTC()).run();
-   assertThat(STORAGE.resolve(key)).doesNotExist();
+   doCallRealMethod().when(storage).delete(key);faces.delete(owner,hid,mid,image.imageId());
+   assertThat(images.findById(image.imageId())).isEmpty();assertThat(STORAGE.resolve(key)).doesNotExist();
  }
  @Test void accountInactiveCannotUseHouseEndpoints() throws Exception {
    var a=accounts.findById(owner).orElseThrow();a.deactivate();accounts.saveAndFlush(a);

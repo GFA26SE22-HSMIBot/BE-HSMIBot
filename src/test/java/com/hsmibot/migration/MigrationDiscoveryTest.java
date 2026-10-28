@@ -13,7 +13,7 @@ class MigrationDiscoveryTest {
         var info=Flyway.configure().dataSource("jdbc:h2:mem:migration_discovery","sa","")
                 .locations("classpath:db/migration").load().info().all();
         assertThat(Arrays.stream(info).map(m->m.getVersion().getVersion()).toList())
-                .containsExactly(java.util.stream.IntStream.rangeClosed(1,39).mapToObj(String::valueOf).toArray(String[]::new));
+                .containsExactly(java.util.stream.IntStream.rangeClosed(1,40).mapToObj(String::valueOf).toArray(String[]::new));
         assertThat(info[33].getScript()).isEqualTo("V34__single_system_admin.sql");
         assertThat(info[33].getChecksum()).isEqualTo(2022882591);
         assertThat(info[38].getScript()).isEqualTo("V39__seed_core_workflow_flow1.sql");

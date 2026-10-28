@@ -27,7 +27,7 @@ public class StepTypeCatalogService {
             type("NOTIFY", "Thông báo", action("PUSH_ALERT", "Tạo và phân phối cảnh báo.", field("alert_type", "string", true), field("severity", "string", true), field("message", "string", true)),
                 action("LOG_EVENT", "Ghi Mission Event.", field("event_type", "string", true), field("severity", "string", true), field("description", "string", true))),
             type("CONDITION", "Điều kiện và chờ", action("CHECK_IF", "Kiểm tra điều kiện workflow.", field("left_operand", "string", true), field("operator", "string", true, List.of("EQ", "NE", "GT", "GTE", "LT", "LTE", "IN", "NOT_IN")), field("right_operand", "object", true), field("on_true", "string", true), field("on_false", "string", true)),
-                action("WAIT", "Chờ trong một khoảng thời gian.", field("duration_seconds", "integer", true, null, 1.0, 3600.0, null))),
+                action("WAIT", "Chờ trong một khoảng thời gian.", field("duration_seconds", "integer", true, null, 1.0, 1.0, null))),
             type("COMMUNICATE", "Giao tiếp", action("RECEIVE_COMMAND", "Nhận lệnh từ nguồn giao tiếp.", field("input_type", "string", true, List.of("TEXT", "VOICE"))))
         );
     }
