@@ -20,9 +20,9 @@ END $$;
 
 -- Archive name is scoped to this application schema so independent test/deployment schemas cannot collide.
 -- FK relationships follow PostgreSQL table OIDs into the archive; archived history remains queryable.
-DO $$ DECLARE t text; archive text := current_schema() || '_legacy_v39'; BEGIN
+DO $$ DECLARE t text; archive text := current_schema() || '_legacy_v45'; BEGIN
  IF length(archive)>63 THEN RAISE EXCEPTION 'Schema name too long for distinct archive'; END IF;
- EXECUTE format('CREATE SCHEMA %I',archive);
+ EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I',archive);
  FOREACH t IN ARRAY ARRAY['ownership_request','workflow_definition','workflow_version','house_workflow_binding',
  'workflow_run','task_run','step_run','workflow_run_context','workflow_run_history','workflow_event_outbox',
  'mission_status_history','mission_execution_history','step_dispatch','robot_execution_reservation',
