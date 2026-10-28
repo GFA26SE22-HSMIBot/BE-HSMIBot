@@ -43,3 +43,4 @@ var/private-maps/
 
 # Database backups contain private application data.
 var/backups/
+.deploy-ssh/
