@@ -209,14 +209,14 @@ class WorkflowIntegrationTest {
             Map.of("eventType", "PATROL_DONE", "severity", "SEVERE", "description", "Xong")));
         service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Kiểm tra", "CONDITION", "CHECK_IF",
             Map.of("leftOperand", "x", "operator", "EQ", "rightOperand", 1, "onTrue", "Ghi log", "onFalse", "Không có")));
-        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Chụp", "EXECUTE_ACTION", "CAPTURE_MEDIA", Map.of("mode", "SNAPSHOT")));
+        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Nghe lệnh", "COMMUNICATE", "RECEIVE_COMMAND", Map.of()));
 
         var issues = service.validate(ownerId, houseId, workflow.workflowId()).issues();
         assertThat(issues).extracting(i -> i.code()).contains("WORKFLOW_STATIC_CONFIG_INVALID", "WORKFLOW_ACTION_NOT_EXECUTABLE");
         assertThat(issues).extracting(i -> i.message())
             .anyMatch(m -> m.startsWith("severity"))
             .anyMatch(m -> m.startsWith("onTrue")).anyMatch(m -> m.startsWith("onFalse"))
-            .anyMatch(m -> m.contains("EXECUTE_ACTION/CAPTURE_MEDIA"));
+            .anyMatch(m -> m.contains("COMMUNICATE/RECEIVE_COMMAND"));
         fails(() -> service.activate(ownerId, houseId, workflow.workflowId()), "WORKFLOW_VALIDATION_FAILED");
     }
 

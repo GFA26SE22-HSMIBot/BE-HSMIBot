@@ -24,6 +24,8 @@ import java.time.Duration;
 public class MediaUploadService {
     private static final Set<String> IMAGE_TYPES = Set.of("image/jpeg", "image/png", "image/webp");
     private static final Set<String> VIDEO_TYPES = Set.of("video/mp4", "video/webm", "video/quicktime");
+    private static final java.util.Map<String, String> EXTENSIONS = java.util.Map.of("image/jpeg", ".jpg", "image/png", ".png",
+            "image/webp", ".webp", "video/mp4", ".mp4", "video/webm", ".webm", "video/quicktime", ".mov");
     private final MediaRepository media;
     private final SupabaseMediaStorage storage;
     private final long maxSize; private final AlertRepository alerts; private final MissionEventRepository events;
@@ -41,7 +43,7 @@ public class MediaUploadService {
         if ("AVAILABLE".equals(current.getUploadStatus()) && current.getObjectKey() != null) {
             return MediaResponse.from(current);
         }
-        Media upload = begin(mediaId, robotId, association);
+        Media upload = begin(mediaId, robotId, association, file.getContentType().toLowerCase(Locale.ROOT), file.getSize());
         String objectKey = upload.getObjectKey();
         try {
             String url = storage.upload(objectKey, upload.getMimeType(), file.getBytes());
@@ -74,13 +76,20 @@ public class MediaUploadService {
         return new MediaDownloadUrlResponse(storage.signedUrl(current.getObjectKey(),seconds),expires);
     }
 
-    private Media begin(Long mediaId, Long robotId, Association association) {
-        return beginInTransaction(mediaId, robotId, association);
+    private Media begin(Long mediaId, Long robotId, Association association, String contentType, long size) {
+        return beginInTransaction(mediaId, robotId, association, contentType, size);
     }
 
     @Transactional
-    protected Media beginInTransaction(Long mediaId, Long robotId, Association association) {
+    protected Media beginInTransaction(Long mediaId, Long robotId, Association association, String contentType, long size) {
         Media m = media.findById(mediaId).orElseThrow(() -> notFound());
+        // The stored object carries the type actually uploaded (a reserved VIDEO may arrive as WebM).
+        m.setMimeType(contentType);
+        m.setFileSize(size);
+        if (m.getCapturedAt() == null) m.setCapturedAt(LocalDateTime.now());
+        String extension = EXTENSIONS.get(contentType);
+        if (extension != null && m.getFileName() != null && !m.getFileName().endsWith(extension))
+            m.setFileName(m.getFileName().replaceFirst("\\.[A-Za-z0-9]+$", "") + extension);
         if (m.getObjectKey() == null || !m.getObjectKey().startsWith("media/house-")) {
             String reference = association.alertId() != null ? "alert-" + association.alertId() : "event-" + association.eventId();
             m.setObjectKey("media/house-" + association.houseId() + "/robot-" + robotId + "/" + reference

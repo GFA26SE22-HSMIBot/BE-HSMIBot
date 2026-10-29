@@ -31,6 +31,7 @@ Installed handlers (`mission/execution/*Handler`) are the single source of execu
 | SENSE_AND_DETECT / READ_ENVIRONMENT | ROBOT | `sensors` (unique subset of SMOKE, TEMPERATURE, HUMIDITY, AIR_QUALITY), optional `durationSeconds` 1..60, `sampleIntervalMs` 100..10000 (default 500); raw ADC/DHT22 values |
 | SENSE_AND_DETECT / ANALYZE_VISION | ROBOT | `mode` (PERSON_DETECTION, FACE_DETECTION, FACE_RECOGNITION, MOTION), optional `minConfidence` 0..1 (detection modes only), `maxAgeSeconds` 1..10; Step timeout clamped to 1..30 s |
 | EXECUTE_ACTION / PLAY_AUDIO | ROBOT | `mode` TTS only (no verified SIREN sound yet), `content` 1..200 characters |
+| EXECUTE_ACTION / CAPTURE_MEDIA | ROBOT | `mode` SNAPSHOT or VIDEO; VIDEO `durationSeconds` 1..15 (default 5); STREAM is not a Mission step |
 | NOTIFY / LOG_EVENT | BACKEND | `eventType` (A-Z0-9_), `severity` (INFO, LOW, MEDIUM, HIGH, WARNING, CRITICAL), `description`, optional `title` |
 | NOTIFY / PUSH_ALERT | BACKEND | `alertType`, `severity`, `message`, optional `title`, optional `recipientScope=HOUSE_MEMBERS` |
 | CONDITION / CHECK_IF | BACKEND | `leftOperand`, `operator` (EQ, NE, GT, GTE, LT, LTE, IN, NOT_IN), `rightOperand`, `onTrue`, `onFalse` |
@@ -41,8 +42,9 @@ Installed handlers (`mission/execution/*Handler`) are the single source of execu
 - A failed step fails the Mission and skips the remaining steps, unless its Task has `required=false`: that Task becomes FAILED, its remaining steps SKIPPED, and execution continues with the next Task. Mission context accumulates every step output.
 - Cancel while a Robot step is in flight: no further step is dispatched; the Mission ends CANCELLED once the Robot reports, unless that was the final step and it succeeded. A late result after RECONCILING settles the step but never resumes later steps.
 - A navigation step that follows a Robot result is armed after that result commits, on the lease's single-threaded scheduler, after releasing the previous lease. If arming fails (authority expired, lease busy) the step fails as NAVIGATION_NOT_ARMED without ever being published; a never-armed command expires unpublished.
-- Sensing and audio use the WAIT outbox (no lease). Success outputs are compact and fixed: READ_ENVIRONMENT `{sensors, sample_count, smoke, temperature, humidity, air_quality_raw}` (null when absent), ANALYZE_VISION `{mode, detected, count, max_confidence, recognition_status, person_id, unknown_person}`, PLAY_AUDIO `{mode, backend}`; CHECK_IF can branch on them (e.g. `smoke` GT 300).
-- Not yet executable: PATROL_ZONE, DOCK, CAPTURE_MEDIA (needs an upload path), RECEIVE_COMMAND. Input/output mappings are rejected; `retryCount` is never acted on (WAIT still requires 0).
+- Sensing and audio use the WAIT outbox (no lease). Success outputs are compact and fixed: READ_ENVIRONMENT `{sensors, sample_count, smoke, temperature, humidity, air_quality_raw}` (null when absent), ANALYZE_VISION `{mode, detected, count, max_confidence, recognition_status, person_id, unknown_person}`, PLAY_AUDIO `{mode, backend}`, CAPTURE_MEDIA `{mode, media_id, mime_type, size_bytes, duration_seconds, upload_status:"AVAILABLE"}`; CHECK_IF can branch on them (e.g. `smoke` GT 300).
+- CAPTURE_MEDIA: at dispatch (not at start validation) the Backend reserves a `MEDIA_CAPTURED` Mission Event and a PENDING Media row and sends its `media_id`. The Robot uploads the JPEG/MP4/WebM to `POST /api/gateway/robots/{robotId}/media/{mediaId}/upload` (`X-Robot-Gateway-Key` = `ROBOT_GATEWAY_SHARED_SECRET`, ≤ 25 MB, Supabase Storage via `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`) and only then reports success; a result for another `media_id` is rejected. Clients view it with `GET /api/media/{id}/download-url` (signed, private bucket) or list it by `GET /api/media/event/{eventId}`.
+- Not yet executable: PATROL_ZONE, DOCK, RECEIVE_COMMAND. Input/output mappings are rejected; `retryCount` is never acted on (WAIT still requires 0).
 
 ## MQTT v2
 

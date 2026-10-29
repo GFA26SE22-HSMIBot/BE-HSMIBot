@@ -44,7 +44,7 @@ class MissionMultiStepIntegrationTest {
  @Autowired AccountRepository accounts; @Autowired HouseRepository houses; @Autowired HouseMemberRepository members;
  @Autowired RobotRepository robots; @Autowired MapRepository maps; @Autowired EndpointRepository endpoints;
  @Autowired WorkflowRepository workflows; @Autowired WorkflowTaskRepository tasks; @Autowired TaskStepRepository definitions;
- @Autowired GatewayCommandRepository commands; @Autowired MissionEventRepository events;
+ @Autowired GatewayCommandRepository commands; @Autowired MissionEventRepository events; @Autowired com.hsmibot.media.repository.MediaRepository media;
  @Autowired AlertRepository alerts; @Autowired AlertRecipientRepository recipients;
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
@@ -200,9 +200,9 @@ class MissionMultiStepIntegrationTest {
   assertThat(stepStatus(id)).containsExactly(entry("Chờ 1","COMPLETED"),entry("Chờ 2","CANCELLED"));
  }
  @Test void startValidatesEveryStepBeforeAnythingRuns(){
-  var unsupported=mission(log("Ghi"),step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("mode","SNAPSHOT")));
+  var unsupported=mission(log("Ghi"),step("Về dock","NAVIGATE","DOCK",Map.of("dock_endpoint_id","1")));
   assertThatThrownBy(()->execution.start(owner,unsupported)).isInstanceOfSatisfying(com.hsmibot.common.api.ApiException.class,e->{
-   assertThat(e.code()).isEqualTo("WORKFLOW_ACTION_NOT_EXECUTABLE");assertThat(e.getMessage()).contains("Chụp");});
+   assertThat(e.code()).isEqualTo("WORKFLOW_ACTION_NOT_EXECUTABLE");assertThat(e.getMessage()).contains("Về dock");});
   assertThat(missionStatus(unsupported)).isEqualTo("QUEUED");assertThat(events.findAll().stream().filter(e->e.getMission()!=null&&e.getMission().getMissionId().equals(unsupported))).isEmpty();
   execution.cancel(owner,unsupported,null);
   var invalid=mission(waitStep("Chờ"),step("Ghi","NOTIFY","LOG_EVENT",Map.of("eventType","lower case","severity","INFO","description","x")));
@@ -276,7 +276,7 @@ class MissionMultiStepIntegrationTest {
   for(var type:body)for(var action:type.path("actions")){executable.put(action.path("action").asText(),action.path("executable").asBoolean());owners.put(action.path("action").asText(),action.path("owner").asText());}
   assertThat(executable).hasSize(12);
   assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
-   "READ_ENVIRONMENT","ANALYZE_VISION","PLAY_AUDIO");
+   "READ_ENVIRONMENT","ANALYZE_VISION","PLAY_AUDIO","CAPTURE_MEDIA");
   assertThat(owners).containsEntry("CHECK_IF","BACKEND").containsEntry("WAIT","ROBOT").containsEntry("PUSH_ALERT","BACKEND").containsEntry("MOVE_TO_POINT","ROBOT");
  }
 
@@ -334,6 +334,55 @@ class MissionMultiStepIntegrationTest {
   var sent=sense(id,last(id),json.createObjectNode().put("action","PLAY_AUDIO").put("mode","TTS").put("backend","WONDERECHO_PRESET"));
   assertThat(sent.path("input").toString()).isEqualTo("{\"mode\":\"TTS\",\"content\":\"Moving forward\"}");
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
+ }
+ tools.jackson.databind.node.ObjectNode captured(long mediaId,String mode,String mime,Double seconds){
+  var out=json.createObjectNode().put("action","CAPTURE_MEDIA").put("mode",mode).put("media_id",mediaId).put("mime_type",mime).put("size_bytes",48211);
+  if(seconds==null)out.putNull("duration_seconds");else out.put("duration_seconds",seconds);
+  return out.put("upload_status","AVAILABLE");
+ }
+ @Test void captureSnapshotReservesStepMediaAndCompletesOnlyForThatMedia(){
+  var id=started(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("schemaVersion",1,"mode","SNAPSHOT")));
+  var c=last(id);var input=json.readTree(mqtt.prepare(c.getCommandId()).payload()).path("input");
+  long mediaId=input.path("media_id").asLong();
+  assertThat(input.path("mode").asText()).isEqualTo("SNAPSHOT");assertThat(input.has("duration_seconds")).isFalse();
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   var m=media.findById(mediaId).orElseThrow();
+   assertThat(m.getUploadStatus()).isEqualTo("PENDING");assertThat(m.getMediaType()).isEqualTo("IMAGE");
+   assertThat(m.getMissionEvent().getEventType()).isEqualTo("MEDIA_CAPTURED");
+   assertThat(m.getMissionEvent().getMission().getMissionId()).isEqualTo(id);
+   assertThat(m.getMissionEvent().getMissionStep().getMissionStepId()).isEqualTo(commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());
+  });
+  var stepId=new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());
+  var result=json.createObjectNode().put("schemaVersion",2).put("type","STEP_RESULT").put("robotId","hsmibot").put("commandId",c.getCommandId())
+   .put("missionId",id).put("missionStepId",stepId).put("status","SUCCEEDED");result.putNull("error");
+  result.set("output",captured(mediaId+1,"SNAPSHOT","image/jpeg",null));
+  assertThatThrownBy(()->mqtt.receive(contract.parse(result.toString().getBytes(),"STEP_RESULT"))).as("another media_id").isInstanceOf(com.hsmibot.common.api.ApiException.class);
+  result.set("output",captured(mediaId,"SNAPSHOT","video/mp4",null));
+  assertThatThrownBy(()->contract.parse(result.toString().getBytes(),"STEP_RESULT")).as("snapshot must be an image").isInstanceOf(com.hsmibot.common.api.ApiException.class);
+  result.set("output",captured(mediaId,"SNAPSHOT","image/jpeg",null));
+  mqtt.receive(contract.parse(result.toString().getBytes(),"STEP_RESULT"));
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");
+ }
+ @Test void captureVideoDefaultsToFiveSecondsAndConfigIsBounded(){
+  var id=started(step("Quay","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("schemaVersion",1,"mode","VIDEO")));
+  var c=last(id);long mediaId=json.readTree(c.getPayload()).path("media_id").asLong();
+  String type=new TransactionTemplate(manager).execute(tx->media.findById(mediaId).orElseThrow().getMediaType());
+  assertThat(type).isEqualTo("VIDEO");
+  var sent=sense(id,c,captured(mediaId,"VIDEO","video/webm",5.0));
+  assertThat(sent.path("input").path("duration_seconds").asInt()).isEqualTo(5);
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");
+  for(var bad:List.<Map<String,Object>>of(Map.of("mode","STREAM"),Map.of("mode","VIDEO","durationSeconds",16),
+    Map.of("mode","SNAPSHOT","durationSeconds",3),Map.of("mode","SNAPSHOT","storage_required",true))){
+   var m=mission(step("Quay","EXECUTE_ACTION","CAPTURE_MEDIA",bad));
+   assertThatThrownBy(()->execution.start(owner,m)).as(bad.toString()).hasMessageContaining("Quay");execution.cancel(owner,m,null);
+  }
+ }
+ @Test void startValidationReservesNoMediaForStepsThatHaveNotRun(){
+  long before=media.count();
+  var id=started(environment("Đọc khói"),step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("schemaVersion",1,"mode","SNAPSHOT")));
+  assertThat(media.count()).as("only dispatch reserves media").isEqualTo(before);
+  sense(id,last(id),readings(10));
+  assertThat(media.count()).isEqualTo(before+1);
  }
  @Test void sensingConfigsAreValidatedLikeTheSchema(){
   for(var bad:List.<Map<String,Object>>of(Map.of("sensors",List.of()),Map.of("sensors",List.of("SMOKE","SMOKE")),Map.of("sensors",List.of("CO2")),
