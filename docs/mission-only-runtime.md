@@ -22,7 +22,7 @@ One House owns one Map and multiple house-specific Workflows. A manual or schedu
 
 ## MQTT v2
 
-Shared schema: `docs/mqtt-v2.schema.json`, byte-identical to Robot `robot_mqtt_gateway/schema/mqtt-v2.schema.json` and `docs/contracts/mqtt-v2/mqtt-v2.schema.json`.
+Shared schema: `docs/mqtt-v2.schema.json`, byte-identical to Robot `robot_mqtt_gateway/schema/mqtt-v2.schema.json` and `docs/contracts/mqtt-v2/mqtt-v2.schema.json`. The Robot side of v2 is on HSMIBot branch `feat/mqtt-v2`; the Broker runs on the VPS at `ssl://hsmibot-vps.tailefcec3.ts.net:8883` (Tailscale only), so `MQTT_URI` uses that name with `MQTT_TOPIC_PREFIX=hsmibot/v2/robots/hsmibot`.
 
 Messages use schemaVersion=2, commandId + missionId + missionStepId. Default topics start `hsmibot/v2/robots/hsmibot/`. COMMAND, COMMAND_ACK, STEP_RESULT and RESULT_ACK are QoS1/nonretained. CANCEL (`cancels`, Backend → Robot, QoS1, expiry 10 s) carries only the common identity. TELEMETRY (`telemetry`, a separate write-only `hsmibot-robot-telemetry` principal, QoS0, expiry 5 s) carries bootId/sequence/sentAt plus nullable pose, batteryMillivolts and navigation; it never grants execution authority. See `deploy/mqtt/acl.example` for the three-principal ACL. Broker principal ACLs must be configured for v2 before enabling; existing private credentials/configuration are not changed. Use a new v2 journal namespace/state directory; do not reuse or erase v1 execution evidence.
 
