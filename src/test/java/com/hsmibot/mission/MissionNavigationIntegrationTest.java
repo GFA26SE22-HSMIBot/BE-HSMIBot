@@ -198,6 +198,32 @@ class MissionNavigationIntegrationTest {
     valid.replace("\"armed\":false","\"armed\":\"no\""),valid.substring(0,valid.length()-1)+",\"extra\":1}",valid+" {}"))
    assertThatThrownBy(()->contract.telemetry(bad.getBytes())).as(bad).isInstanceOf(com.hsmibot.common.api.ApiException.class);
  }
+ String withPlan(String telemetry,String plan){return telemetry.substring(0,telemetry.length()-1)+",\"plan\":"+plan+"}";}
+ @Test void optionalPlanIsStrictWhenPresent(){
+  var valid=telemetryJson(boot,1,"null","7900","null");
+  var plan="{\"frameId\":\"map\",\"ageMs\":300,\"points\":[[0.5,1],[1.25,-0.4]]}";
+  assertThat(contract.telemetry(withPlan(valid,plan).getBytes()).path("plan").path("points").size()).isEqualTo(2);
+  var many=String.join(",",java.util.Collections.nCopies(33,"[0,0]"));
+  for(String bad:List.of(plan.replace("map","odom"),plan.replace("[[0.5,1],","["),plan.replace("[0.5,1]","[0.5,1,2]"),
+    plan.replace("0.5","1000.5"),plan.replace("300","-1"),plan.replace("}",",\"extra\":1}"),"null","[]",
+    "{\"frameId\":\"map\",\"ageMs\":1,\"points\":["+many+"]}",plan.replace("[0.5,1]","[\"0.5\",1]")))
+   assertThatThrownBy(()->contract.telemetry(withPlan(valid,bad).getBytes())).as(bad).isInstanceOf(com.hsmibot.common.api.ApiException.class);
+ }
+ @Test void statusExposesTheLatestPlanOnlyWhileItIsReported() throws Exception{
+  var pose="{\"frameId\":\"map\",\"x\":0.5,\"y\":1,\"yaw\":0,\"ageMs\":10}";var nav="{\"armed\":true,\"faulted\":false,\"graphReady\":true}";
+  var planBoot="d".repeat(32);
+  var sending=withPlan(telemetryJson(planBoot,1,pose,"7500",nav),"{\"frameId\":\"map\",\"ageMs\":300,\"points\":[[0.5,1],[1,1.2],[1.25,-0.4]]}");
+  inbound.accept(settings.telemetry(),sending.getBytes(),false,0,wire);
+  var robots=json.readTree(mvc.perform(get("/api/houses/"+house+"/robots/status").with(jwt().jwt(j->j.subject(owner.toString()))))
+   .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data");
+  var plan=java.util.stream.StreamSupport.stream(robots.spliterator(),false)
+   .filter(r->r.path("robotId").asLong()==robot).findFirst().orElseThrow().path("plan");
+  assertThat(plan.path("frameId").asText()).isEqualTo("map");assertThat(plan.path("ageMs").asInt()).isEqualTo(300);
+  assertThat(plan.path("points").size()).isEqualTo(3);
+  assertThat(plan.path("points").path(2).path("x").asDouble()).isEqualTo(1.25);assertThat(plan.path("points").path(2).path("y").asDouble()).isEqualTo(-0.4);
+  inbound.accept(settings.telemetry(),telemetryJson(planBoot,2,pose,"7500",nav).getBytes(),false,0,wire);
+  assertThat(status.status(owner,robot).plan()).as("telemetry without a plan clears it").isNull();
+ }
  @Test void ownerRegistersAndMembersListHouseRobots() throws Exception{
   var body="{\"robotName\":\"HSMIBot Pi\",\"serialNumber\":\"HSMI-PI5-"+UUID.randomUUID()+"\",\"model\":\"MK1\"}";
   var created=json.readTree(mvc.perform(post("/api/houses/"+house+"/robots").with(jwt().jwt(j->j.subject(owner.toString())))

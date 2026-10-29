@@ -46,6 +46,13 @@ public class RobotTelemetryService {
             @Schema(description="Cầu nối motor đang giữ lease thực thi.",example="false") boolean armed,
             @Schema(description="Cầu nối motor đã khóa lỗi; cần kiểm tra trước lần chạy tiếp.",example="false") boolean faulted,
             @Schema(description="Đồ thị ROS FULL đúng chủ sở hữu.",example="true") boolean graphReady) {}
+    @Schema(name="RobotPlanPoint") public record PlanPoint(
+            @Schema(description="Mét, frame map.",example="1.3") double x,
+            @Schema(description="Mét, frame map.",example="-0.2") double y) {}
+    @Schema(name="RobotPlan") public record Plan(
+            @Schema(description="Luôn là map.",example="map") String frameId,
+            @Schema(description="Tuổi đường đi khi robot gửi (ms).",example="300") int ageMs,
+            @Schema(description="Đường Nav2 toàn cục đã rút gọn (2..32 điểm, từ vị trí robot tới đích).") List<PlanPoint> points) {}
     @Schema(name="RobotStatus") public record Status(
             @Schema(example="5") Long robotId,
             @Schema(description="Nhận telemetry trong cửa sổ online gần nhất.",example="true") boolean online,
@@ -56,9 +63,10 @@ public class RobotTelemetryService {
             @Schema(description="Điện áp pin thô (mV).",example="7900",nullable=true) Integer batteryMillivolts,
             @Schema(description="Điện áp pin (V).",example="7.90",nullable=true) BigDecimal batteryVoltage,
             @Schema(description="Phần trăm ước lượng; null nếu chưa cấu hình dải mV.",example="72.50",nullable=true) BigDecimal batteryLevel,
-            @Schema(nullable=true) Navigation navigation) {}
+            @Schema(nullable=true) Navigation navigation,
+            @Schema(description="Đường Nav2 đang đi; null khi robot không có đường mới (đứng yên, đã tới đích) hoặc offline.",nullable=true) Plan plan) {}
     private record Snapshot(String bootId, long sequence, Instant sentAt, Instant receivedAt, Pose pose,
-                            Integer batteryMillivolts, Navigation navigation) {}
+                            Integer batteryMillivolts, Navigation navigation, Plan plan) {}
 
     private static final Logger log = LoggerFactory.getLogger(RobotTelemetryService.class);
     private final MqttSettings settings;
@@ -126,7 +134,7 @@ public class RobotTelemetryService {
                         robot.getLastOrientation() == null ? 0 : robot.getLastOrientation().doubleValue(), null);
         Instant seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
         return new Status(robot.getRobotId(), false, "DATABASE", seen, null, pose, null, robot.getBatteryVoltage(),
-                robot.getBatteryLevel(), null);
+                robot.getBatteryLevel(), null, null);
     }
 
     @Scheduled(fixedDelayString="${app.robot.mqtt.telemetry-sweep-ms:1000}")
@@ -203,7 +211,7 @@ public class RobotTelemetryService {
     private Status view(Long robotId, Snapshot s, boolean online) {
         Integer mv = s.batteryMillivolts();
         return new Status(robotId, online, "MQTT", s.receivedAt(), s.sentAt(), s.pose(), mv,
-                mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation());
+                mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation(), online ? s.plan() : null);
     }
 
     private Snapshot snapshot(JsonNode n, Instant received) {
@@ -211,7 +219,15 @@ public class RobotTelemetryService {
         return new Snapshot(n.path("bootId").asText(), n.path("sequence").asLong(), Instant.parse(n.path("sentAt").asText()), received,
                 p.isNull() ? null : new Pose("map", p.path("x").asDouble(), p.path("y").asDouble(), p.path("yaw").asDouble(), p.path("ageMs").asInt()),
                 battery.isNull() ? null : battery.asInt(),
-                nav.isNull() ? null : new Navigation(nav.path("armed").asBoolean(), nav.path("faulted").asBoolean(), nav.path("graphReady").asBoolean()));
+                nav.isNull() ? null : new Navigation(nav.path("armed").asBoolean(), nav.path("faulted").asBoolean(), nav.path("graphReady").asBoolean()),
+                plan(n.path("plan")));
+    }
+
+    private static Plan plan(JsonNode p) {
+        if (p.isMissingNode()) return null;
+        var points = new java.util.ArrayList<PlanPoint>(p.path("points").size());
+        for (var point : p.path("points")) points.add(new PlanPoint(point.path(0).asDouble(), point.path(1).asDouble()));
+        return new Plan("map", p.path("ageMs").asInt(), List.copyOf(points));
     }
 
     private boolean online(Snapshot s) {

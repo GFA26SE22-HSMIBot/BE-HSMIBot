@@ -28,7 +28,8 @@ public class RobotController {
     private static final String STATUS = "{\"robotId\":5,\"online\":true,\"source\":\"MQTT\",\"lastSeenAt\":\"2026-10-28T12:00:01Z\","
             + "\"sentAt\":\"2026-10-28T12:00:00.950Z\",\"pose\":{\"frameId\":\"map\",\"x\":1.25,\"y\":-0.4,\"yaw\":1.57,\"ageMs\":120},"
             + "\"batteryMillivolts\":7900,\"batteryVoltage\":7.90,\"batteryLevel\":null,"
-            + "\"navigation\":{\"armed\":false,\"faulted\":false,\"graphReady\":true}}";
+            + "\"navigation\":{\"armed\":true,\"faulted\":false,\"graphReady\":true},"
+            + "\"plan\":{\"frameId\":\"map\",\"ageMs\":300,\"points\":[{\"x\":1.25,\"y\":-0.4},{\"x\":1.6,\"y\":-0.1},{\"x\":2.0,\"y\":0.3}]}}";
     private static final String UNAUTHORIZED = "{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}";
     private static final String DENIED = "{\"code\":\"HOUSE_ACCESS_DENIED\",\"message\":\"Bạn không có quyền truy cập nhà này.\",\"fieldErrors\":{}}";
     private final RobotService robots;
