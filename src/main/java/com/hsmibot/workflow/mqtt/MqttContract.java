@@ -16,6 +16,10 @@ public class MqttContract {
     public static final String CANCELED_BY_BACKEND = "CANCELED_BY_BACKEND";
     private static final Set<String> TELEMETRY = Set.of("schemaVersion","type","robotId","bootId","sequence","sentAt",
             "pose","batteryMillivolts","navigation");
+    // The robot omits "plan" (never null) when Nav2 has no fresh global plan.
+    private static final Set<String> TELEMETRY_WITH_PLAN = Set.of("schemaVersion","type","robotId","bootId","sequence","sentAt",
+            "pose","batteryMillivolts","navigation","plan");
+    public static final int PLAN_MAX_POINTS = 32;
     private final JsonMapper json;
     public MqttContract(JsonMapper json) { this.json = json; }
 
@@ -134,7 +138,7 @@ public class MqttContract {
 
     public JsonNode telemetry(byte[] payload) {
         var n = strict(payload);
-        if (!n.isObject() || !n.propertyNames().equals(TELEMETRY)
+        if (!n.isObject() || !(n.propertyNames().equals(TELEMETRY) || n.propertyNames().equals(TELEMETRY_WITH_PLAN))
                 || !n.path("schemaVersion").isIntegralNumber() || n.path("schemaVersion").asInt() != 2
                 || !"TELEMETRY".equals(n.path("type").asText()) || !ROBOT.equals(n.path("robotId").asText())
                 || !n.path("bootId").isTextual() || !n.path("bootId").asText().matches("[0-9a-f]{32}")
@@ -155,6 +159,15 @@ public class MqttContract {
         if (!navigation.isNull() && (!navigation.isObject() || !navigation.propertyNames().equals(Set.of("armed","faulted","graphReady"))
                 || !navigation.path("armed").isBoolean() || !navigation.path("faulted").isBoolean()
                 || !navigation.path("graphReady").isBoolean())) throw invalid();
+        if (n.has("plan")) {
+            var plan = n.path("plan"); var points = plan.path("points");
+            if (!plan.isObject() || !plan.propertyNames().equals(Set.of("frameId","ageMs","points"))
+                    || !"map".equals(plan.path("frameId").asText())
+                    || !plan.path("ageMs").isIntegralNumber() || plan.path("ageMs").asLong() < 0 || plan.path("ageMs").asLong() > 60000
+                    || !points.isArray() || points.size() < 2 || points.size() > PLAN_MAX_POINTS) throw invalid();
+            for (var point : points)
+                if (!point.isArray() || point.size() != 2 || !bounded(point.path(0), 1000) || !bounded(point.path(1), 1000)) throw invalid();
+        }
         return n;
     }
     private static boolean bounded(JsonNode value, double limit) {
