@@ -31,7 +31,11 @@ public class MqttCommandService {
  @Transactional public Publication prepare(Long id){return prepare(id,true);}
  @Transactional public Publication prepare(Long id,boolean connected){
   var c=locked(id);var s=c.getMissionStep();var m=s.getMissionTask().getMission();
-  if(MqttContract.isNavigation(c))return null; // only the owned 50 ms lease may publish navigation
+  if(MqttContract.isNavigation(c)){
+   // Only the owned 50 ms lease may publish navigation; a never-armed command (e.g. restart before arming) just expires.
+   if("QUEUED".equals(c.getStatus())&&c.getAttempts()==0&&"RUNNING".equals(m.getStatus())&&!now().isBefore(c.getExpiresAt()))execution.expire(c);
+   return null;
+  }
   if(!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId())||!Set.of("QUEUED","DELIVERED").contains(c.getStatus()))return null;
   if(!now().isBefore(c.getExpiresAt())){execution.expire(c);return null;}
   if(!connected||!"RUNNING".equals(m.getStatus()))return null;

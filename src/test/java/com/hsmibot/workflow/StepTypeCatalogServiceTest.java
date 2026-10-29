@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StepTypeCatalogServiceTest {
     @Test
     void exposesAllStandardTypesAndActionSchemas() {
-        var service = new StepTypeCatalogService(new StepCapabilityRegistry());
+        var service = new StepTypeCatalogService(new StepCapabilityRegistry(new CapabilityRegistry(), new StepHandlerRegistry(List.of())));
 
         var catalog = service.list();
 
@@ -24,5 +24,15 @@ class StepTypeCatalogServiceTest {
             assertThat(field.name()).isEqualTo("path_pattern");
             assertThat(field.allowedValues()).containsExactly("ZIGZAG", "WALL_FOLLOWING");
         });
+    }
+
+    @Test
+    void ownersComeFromOneRegistryAndNothingIsExecutableWithoutAHandler() {
+        var registry = new StepCapabilityRegistry(new CapabilityRegistry(), new StepHandlerRegistry(List.of()));
+        assertThat(registry.catalog()).hasSize(12).noneMatch(StepCapabilityRegistry.Capability::executable);
+        assertThat(registry.catalog()).filteredOn(c -> c.action().equals("CHECK_IF")).singleElement()
+            .extracting(StepCapabilityRegistry.Capability::owner).isEqualTo("BACKEND");
+        assertThat(registry.catalog()).filteredOn(c -> c.action().equals("WAIT")).singleElement()
+            .extracting(StepCapabilityRegistry.Capability::owner).isEqualTo("ROBOT");
     }
 }

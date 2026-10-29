@@ -181,6 +181,45 @@ class WorkflowIntegrationTest {
             DefinitionStatus.ENABLED, config, Map.of(), Map.of());
     }
 
+    private StepWrite stepOf(String name, String type, String action, Map<String, Object> config) {
+        return new StepWrite(name, type, action, null, 60, 0, null, DefinitionStatus.ENABLED, config, Map.of(), Map.of());
+    }
+
+    @Test
+    void activationAcceptsBackendStepsValidatedByTheirExecutionHandlers() {
+        var workflow = service.create(ownerId, houseId, workflow("Nhiều bước"));
+        var task = service.addTask(ownerId, houseId, workflow.workflowId(), task("Kiểm tra"));
+        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Chờ", "CONDITION", "WAIT", Map.of("schemaVersion", 1, "durationSeconds", 1)));
+        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Kiểm tra", "CONDITION", "CHECK_IF",
+            Map.of("schemaVersion", 1, "leftOperand", "duration_seconds", "operator", "EQ", "rightOperand", 1, "onTrue", "Báo động", "onFalse", "END")));
+        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Ghi log", "NOTIFY", "LOG_EVENT",
+            Map.of("schemaVersion", 1, "eventType", "PATROL_DONE", "severity", "INFO", "description", "Xong")));
+        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Báo động", "NOTIFY", "PUSH_ALERT",
+            Map.of("schemaVersion", 1, "alertType", "FIRE_DETECTED", "severity", "CRITICAL", "message", "Cháy", "recipientScope", "HOUSE_MEMBERS")));
+
+        assertThat(service.validate(ownerId, houseId, workflow.workflowId()).issues()).isEmpty();
+        assertThat(service.activate(ownerId, houseId, workflow.workflowId()).status()).isEqualTo(WorkflowStatus.ACTIVE);
+    }
+
+    @Test
+    void activationRejectsUnknownBranchTargetsBadSeveritiesAndActionsWithoutAHandler() {
+        var workflow = service.create(ownerId, houseId, workflow("Sai nhánh"));
+        var task = service.addTask(ownerId, houseId, workflow.workflowId(), task("Kiểm tra"));
+        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Ghi log", "NOTIFY", "LOG_EVENT",
+            Map.of("eventType", "PATROL_DONE", "severity", "SEVERE", "description", "Xong")));
+        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Kiểm tra", "CONDITION", "CHECK_IF",
+            Map.of("leftOperand", "x", "operator", "EQ", "rightOperand", 1, "onTrue", "Ghi log", "onFalse", "Không có")));
+        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), stepOf("Chụp", "EXECUTE_ACTION", "CAPTURE_MEDIA", Map.of("mode", "SNAPSHOT")));
+
+        var issues = service.validate(ownerId, houseId, workflow.workflowId()).issues();
+        assertThat(issues).extracting(i -> i.code()).contains("WORKFLOW_STATIC_CONFIG_INVALID", "WORKFLOW_ACTION_NOT_EXECUTABLE");
+        assertThat(issues).extracting(i -> i.message())
+            .anyMatch(m -> m.startsWith("severity"))
+            .anyMatch(m -> m.startsWith("onTrue")).anyMatch(m -> m.startsWith("onFalse"))
+            .anyMatch(m -> m.contains("EXECUTE_ACTION/CAPTURE_MEDIA"));
+        fails(() -> service.activate(ownerId, houseId, workflow.workflowId()), "WORKFLOW_VALIDATION_FAILED");
+    }
+
     private Long account() {
         var account = new Account();
         account.setEmail(UUID.randomUUID() + "@example.com");

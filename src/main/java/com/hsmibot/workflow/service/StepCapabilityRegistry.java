@@ -1,33 +1,44 @@
 package com.hsmibot.workflow.service;
 
+import com.hsmibot.mission.execution.StepHandlerRegistry;
 import org.springframework.stereotype.Component;
 import java.util.*;
 import static com.hsmibot.house.service.HouseAccess.error;
 
-/** Business catalog is distinct from installed execution handlers and live robot capabilities. */
-@Component @lombok.RequiredArgsConstructor
+/** Business catalog with owners from {@link CapabilityRegistry} and executability from installed handlers; neither proves a live robot. */
+@Component
 public class StepCapabilityRegistry {
+    private static final Map<String,List<String>> ORDER=orderedCatalog();
 
     public record Capability(
         @io.swagger.v3.oas.annotations.media.Schema(description="Step Type chuẩn GFA",example="NAVIGATE") String type,
         @io.swagger.v3.oas.annotations.media.Schema(description="Action chuẩn GFA",example="MOVE_TO_POINT") String action,
-        @io.swagger.v3.oas.annotations.media.Schema(description="Lớp chịu trách nhiệm; CONDITION cần chốt placement",example="ROBOT") String owner,
+        @io.swagger.v3.oas.annotations.media.Schema(description="Lớp thực thi: ROBOT hoặc BACKEND",example="ROBOT") String owner,
         @io.swagger.v3.oas.annotations.media.Schema(description="BE có handler; không chứng minh adapter khả dụng hoặc Robot đã nghiệm thu") boolean executable) {}
+
+    private final CapabilityRegistry registry;
+    private final StepHandlerRegistry handlers;
+    public StepCapabilityRegistry(CapabilityRegistry registry,StepHandlerRegistry handlers) {
+        this.registry=registry;this.handlers=handlers;
+        for(var h:handlers.all())if(!registry.supports(h.type(),h.action())||registry.owner(h.action())!=h.owner())
+            throw new IllegalStateException("Handler "+h.type()+"/"+h.action()+" disagrees with the capability catalog");
+    }
     public List<Capability> catalog() {
         var result=new ArrayList<Capability>();
-        add(result,"NAVIGATE","ROBOT","MOVE_TO_POINT","PATROL_ZONE","DOCK");
-        add(result,"SENSE_AND_DETECT","ROBOT","ANALYZE_VISION","READ_ENVIRONMENT");
-        add(result,"EXECUTE_ACTION","ROBOT","CAPTURE_MEDIA","PLAY_AUDIO");
-        add(result,"NOTIFY","BACKEND","PUSH_ALERT","LOG_EVENT");
-        add(result,"CONDITION","ROBOT","CHECK_IF","WAIT");
-        add(result,"COMMUNICATE","ROBOT","RECEIVE_COMMAND");
+        ORDER.forEach((type,actions)->{for(var action:actions)result.add(new Capability(type,action,registry.owner(action).name(),handlers.executable(type,action)));});
         return List.copyOf(result);
     }
-    private void add(List<Capability> result,String type,String owner,String... actions) {
-        for(var action:actions)result.add(new Capability(type,action,owner,"CONDITION".equals(type)&&"WAIT".equals(action)));
-    }
     public void requireExecutable(String type,String action) {
-        if(catalog().stream().noneMatch(c->c.type().equals(type)&&c.action().equals(action)&&c.executable()))
-            throw error(409,"WORKFLOW_ACTION_NOT_EXECUTABLE","Chưa có handler thực thi: "+type+"/"+action);
+        if(!handlers.executable(type,action))throw error(409,"WORKFLOW_ACTION_NOT_EXECUTABLE","Chưa có handler thực thi: "+type+"/"+action);
+    }
+    private static Map<String,List<String>> orderedCatalog() {
+        var order=new LinkedHashMap<String,List<String>>();
+        order.put("NAVIGATE",List.of("MOVE_TO_POINT","PATROL_ZONE","DOCK"));
+        order.put("SENSE_AND_DETECT",List.of("ANALYZE_VISION","READ_ENVIRONMENT"));
+        order.put("EXECUTE_ACTION",List.of("CAPTURE_MEDIA","PLAY_AUDIO"));
+        order.put("NOTIFY",List.of("PUSH_ALERT","LOG_EVENT"));
+        order.put("CONDITION",List.of("CHECK_IF","WAIT"));
+        order.put("COMMUNICATE",List.of("RECEIVE_COMMAND"));
+        return Collections.unmodifiableMap(order);
     }
 }
