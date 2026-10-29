@@ -41,12 +41,8 @@ public class MqttContract {
         if ("COMMAND_ACK".equals(expectedType)) {
             if (!"RECEIVED".equals(n.path("status").asText())) throw invalid();
         } else if ("SUCCEEDED".equals(n.path("status").asText())) {
-            // The persisted command decides which of the two success shapes is acceptable.
-            var out = n.path("output");
-            boolean wait = out.isObject() && out.size() == 1 && out.path("duration_seconds").isIntegralNumber()
-                    && out.path("duration_seconds").canConvertToInt() && out.path("duration_seconds").asInt() == 1;
-            boolean navigation = out.isObject() && out.size() == 1 && "MOVE_TO_POINT".equals(out.path("action").asText());
-            if ((!wait && !navigation) || !n.path("error").isNull()) throw invalid();
+            // Shape only; the persisted command decides which action's output is acceptable.
+            if (successAction(n.path("output")) == null || !n.path("error").isNull()) throw invalid();
         } else if ("FAILED".equals(n.path("status").asText())) {
             if (!n.path("output").isNull() || !n.path("error").isTextual()
                     || n.path("error").asText().isBlank() || n.path("error").asText().codePointCount(0,n.path("error").asText().length()) > 256) throw invalid();
@@ -54,8 +50,53 @@ public class MqttContract {
         return n;
     }
 
+    /** The action whose exact success output this is (WAIT carries none), or null for any other shape. */
+    public static String successAction(JsonNode out) {
+        if (!out.isObject()) return null;
+        if (out.size() == 1 && out.path("duration_seconds").isIntegralNumber()
+                && out.path("duration_seconds").canConvertToInt() && out.path("duration_seconds").asInt() == 1) return "WAIT";
+        String action = out.path("action").asText();
+        boolean valid = switch (action) {
+            case "MOVE_TO_POINT" -> out.size() == 1;
+            case "READ_ENVIRONMENT" -> out.propertyNames().equals(Set.of("action","sensors","sample_count","smoke","temperature","humidity","air_quality_raw"))
+                    && sensors(out.path("sensors")) && integer(out.path("sample_count"), 1, 601, false)
+                    && integer(out.path("smoke"), 0, 65535, true) && number(out.path("temperature"), -50, 150, true)
+                    && number(out.path("humidity"), 0, 100, true) && integer(out.path("air_quality_raw"), 0, 65535, true);
+            case "ANALYZE_VISION" -> out.propertyNames().equals(Set.of("action","mode","detected","count","max_confidence","recognition_status","person_id","unknown_person"))
+                    && VISION_MODES.contains(out.path("mode").asText()) && out.path("mode").isTextual()
+                    && (out.path("detected").isNull() || out.path("detected").isBoolean())
+                    && integer(out.path("count"), 0, 1000, true) && number(out.path("max_confidence"), 0, 1, true)
+                    && (out.path("recognition_status").isNull() || Set.of("KNOWN","UNKNOWN","UNVERIFIED").contains(out.path("recognition_status").asText()) && out.path("recognition_status").isTextual())
+                    && (out.path("person_id").isNull() || out.path("person_id").isTextual() && !out.path("person_id").asText().isEmpty() && out.path("person_id").asText().length() <= 64)
+                    && (out.path("unknown_person").isNull() || out.path("unknown_person").isBoolean());
+            case "PLAY_AUDIO" -> out.propertyNames().equals(Set.of("action","mode","backend")) && "TTS".equals(out.path("mode").asText())
+                    && Set.of("WONDERECHO_PRESET","ESPEAK_NG_ALSA").contains(out.path("backend").asText()) && out.path("backend").isTextual();
+            default -> false;
+        };
+        return valid ? action : null;
+    }
+    public static final Set<String> SENSORS = Set.of("SMOKE","TEMPERATURE","HUMIDITY","AIR_QUALITY");
+    public static final Set<String> VISION_MODES = Set.of("PERSON_DETECTION","FACE_DETECTION","FACE_RECOGNITION","MOTION");
+    private static boolean sensors(JsonNode v) {
+        if (!v.isArray() || v.isEmpty() || v.size() > 4) return false;
+        var seen = new java.util.HashSet<String>();
+        for (var s : v) if (!s.isTextual() || !SENSORS.contains(s.asText()) || !seen.add(s.asText())) return false;
+        return true;
+    }
+    private static boolean integer(JsonNode v, long min, long max, boolean nullable) {
+        if (v.isNull()) return nullable;
+        return v.isIntegralNumber() && v.canConvertToLong() && v.asLong() >= min && v.asLong() <= max;
+    }
+    private static boolean number(JsonNode v, double min, double max, boolean nullable) {
+        if (v.isNull()) return nullable;
+        return v.isNumber() && Double.isFinite(v.asDouble()) && v.asDouble() >= min && v.asDouble() <= max;
+    }
+
     public static boolean isNavigation(GatewayCommand c) {
         return "NAVIGATE".equals(c.getMissionStep().getStepType()) && "MOVE_TO_POINT".equals(c.getAction());
+    }
+    public static boolean isWait(GatewayCommand c) {
+        return "CONDITION".equals(c.getMissionStep().getStepType()) && "WAIT".equals(c.getAction());
     }
     /** Navigation input is the payload until the first publication freezes the complete COMMAND body there. */
     public JsonNode navigationInput(GatewayCommand c) {
@@ -67,9 +108,13 @@ public class MqttContract {
         if (isNavigation(c)) {
             n.put("stepType", "NAVIGATE"); n.put("action", "MOVE_TO_POINT");
             n.set("input", navigationInput(c));
-        } else {
+        } else if (isWait(c)) {
             n.put("stepType", "CONDITION"); n.put("action", "WAIT");
             n.putObject("input").put("duration_seconds", 1);
+        } else {
+            // Sensing/audio input was resolved by its handler at dispatch and is republished unchanged.
+            n.put("stepType", c.getMissionStep().getStepType()); n.put("action", c.getAction());
+            n.set("input", json.readTree(c.getPayload()));
         }
         n.put("expiresAt", c.getExpiresAt().atZone(java.time.ZoneOffset.UTC).toInstant().toString());
         return n.toString();

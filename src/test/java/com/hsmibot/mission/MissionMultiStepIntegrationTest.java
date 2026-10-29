@@ -275,12 +275,74 @@ class MissionMultiStepIntegrationTest {
   var executable=new TreeMap<String,Boolean>();var owners=new HashMap<String,String>();
   for(var type:body)for(var action:type.path("actions")){executable.put(action.path("action").asText(),action.path("executable").asBoolean());owners.put(action.path("action").asText(),action.path("owner").asText());}
   assertThat(executable).hasSize(12);
-  assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT");
+  assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
+   "READ_ENVIRONMENT","ANALYZE_VISION","PLAY_AUDIO");
   assertThat(owners).containsEntry("CHECK_IF","BACKEND").containsEntry("WAIT","ROBOT").containsEntry("PUSH_ALERT","BACKEND").containsEntry("MOVE_TO_POINT","ROBOT");
  }
 
  boolean invoked(String method,Object... args){
   return mockingDetails(lease).getInvocations().stream().anyMatch(i->i.getMethod().getName().equals(method)&&Arrays.asList(i.getArguments()).subList(0,args.length).equals(Arrays.asList(args)));
+ }
+ static Spec environment(String name){return step(name,"SENSE_AND_DETECT","READ_ENVIRONMENT",Map.of("schemaVersion",1,"sensors",List.of("SMOKE","TEMPERATURE"),"durationSeconds",5,"sampleIntervalMs",500));}
+ /** Delivers the robot command through the WAIT outbox and answers it with the given success output. */
+ tools.jackson.databind.JsonNode sense(Long id,GatewayCommand c,tools.jackson.databind.node.ObjectNode output){
+  var publication=mqtt.prepare(c.getCommandId());assertThat(publication).isNotNull();
+  var sent=json.readTree(publication.payload());
+  var stepId=new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());
+  var n=json.createObjectNode().put("schemaVersion",2).put("type","STEP_RESULT").put("robotId","hsmibot").put("commandId",c.getCommandId())
+   .put("missionId",id).put("missionStepId",stepId).put("status","SUCCEEDED");n.set("output",output);n.putNull("error");
+  assertThat(mqtt.receive(contract.parse(n.toString().getBytes(),"STEP_RESULT"))).contains("ACCEPTED");
+  return sent;
+ }
+ tools.jackson.databind.node.ObjectNode readings(int smoke){
+  var out=json.createObjectNode().put("action","READ_ENVIRONMENT");out.putArray("sensors").add("SMOKE").add("TEMPERATURE");
+  return out.put("sample_count",11).put("smoke",smoke).put("temperature",31.5).putNull("humidity").put("air_quality_raw",230);
+ }
+ @Test void smokeReadingAboveThresholdBranchesToAnAlert(){
+  var id=started(environment("Đọc khói"),check("Có khói?","smoke","GT",300,"Báo cháy","END"),log("Bình thường"),alert("Báo cháy"));
+  var sent=sense(id,last(id),readings(412));
+  assertThat(sent.path("stepType").asText()).isEqualTo("SENSE_AND_DETECT");assertThat(sent.path("action").asText()).isEqualTo("READ_ENVIRONMENT");
+  assertThat(sent.path("input").toString()).isEqualTo("{\"sensors\":[\"SMOKE\",\"TEMPERATURE\"],\"duration_seconds\":5,\"sample_interval_ms\":500}");
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");
+  assertThat(stepStatus(id)).containsExactly(entry("Đọc khói","COMPLETED"),entry("Có khói?","COMPLETED"),entry("Bình thường","SKIPPED"),entry("Báo cháy","COMPLETED"));
+  var low=started(environment("Đọc khói"),check("Có khói?","smoke","GT",300,"Báo cháy","END"),alert("Báo cháy"));
+  sense(low,last(low),readings(120));
+  assertThat(stepStatus(low)).containsEntry("Báo cháy","SKIPPED");assertThat(missionStatus(low)).isEqualTo("COMPLETED");
+ }
+ @Test void visionCommandClampsItsWaitAndRejectsAnotherActionsOutput(){
+  var id=started(step("Có người?","SENSE_AND_DETECT","ANALYZE_VISION",Map.of("schemaVersion",1,"mode","PERSON_DETECTION","minConfidence",0.5)));
+  var c=last(id);var publication=mqtt.prepare(c.getCommandId());
+  var input=json.readTree(publication.payload()).path("input");
+  assertThat(input.path("timeout_seconds").asInt()).as("Step timeout 120 s is clamped").isEqualTo(30);
+  assertThat(input.path("min_confidence").asDouble()).isEqualTo(0.5);assertThat(input.has("max_age_seconds")).isFalse();
+  var stepId=new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());
+  var wrong=json.createObjectNode().put("schemaVersion",2).put("type","STEP_RESULT").put("robotId","hsmibot").put("commandId",c.getCommandId())
+   .put("missionId",id).put("missionStepId",stepId).put("status","SUCCEEDED");wrong.set("output",readings(1));wrong.putNull("error");
+  assertThatThrownBy(()->mqtt.receive(contract.parse(wrong.toString().getBytes(),"STEP_RESULT"))).isInstanceOf(com.hsmibot.common.api.ApiException.class);
+  var seen=json.createObjectNode().put("action","ANALYZE_VISION").put("mode","PERSON_DETECTION").put("detected",true).put("count",2).put("max_confidence",0.91)
+   .putNull("recognition_status").putNull("person_id").putNull("unknown_person");
+  wrong.set("output",seen);
+  mqtt.receive(contract.parse(wrong.toString().getBytes(),"STEP_RESULT"));
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");
+ }
+ @Test void playAudioOnlySpeaksVerifiedTtsAndRejectsSirenBeforeAnythingRuns(){
+  var siren=mission(step("Còi","EXECUTE_ACTION","PLAY_AUDIO",Map.of("schemaVersion",1,"mode","SIREN")));
+  assertThatThrownBy(()->execution.start(owner,siren)).isInstanceOfSatisfying(com.hsmibot.common.api.ApiException.class,e->{
+   assertThat(e.code()).isEqualTo("WORKFLOW_STATIC_CONFIG_INVALID");assertThat(e.getMessage()).contains("TTS");});
+  execution.cancel(owner,siren,null);
+  var id=started(step("Nói","EXECUTE_ACTION","PLAY_AUDIO",Map.of("schemaVersion",1,"mode","TTS","content","  Moving forward  ")));
+  var sent=sense(id,last(id),json.createObjectNode().put("action","PLAY_AUDIO").put("mode","TTS").put("backend","WONDERECHO_PRESET"));
+  assertThat(sent.path("input").toString()).isEqualTo("{\"mode\":\"TTS\",\"content\":\"Moving forward\"}");
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");
+ }
+ @Test void sensingConfigsAreValidatedLikeTheSchema(){
+  for(var bad:List.<Map<String,Object>>of(Map.of("sensors",List.of()),Map.of("sensors",List.of("SMOKE","SMOKE")),Map.of("sensors",List.of("CO2")),
+    Map.of("sensors",List.of("SMOKE"),"durationSeconds",61),Map.of("sensors",List.of("SMOKE"),"sampleIntervalMs",50),Map.of("sensors",List.of("SMOKE"),"extra",1))){
+   var id=mission(step("Đọc","SENSE_AND_DETECT","READ_ENVIRONMENT",bad));
+   assertThatThrownBy(()->execution.start(owner,id)).as(bad.toString()).hasMessageContaining("Đọc");execution.cancel(owner,id,null);
+  }
+  var motion=mission(step("Chuyển động","SENSE_AND_DETECT","ANALYZE_VISION",Map.of("mode","MOTION","minConfidence",0.5)));
+  assertThatThrownBy(()->execution.start(owner,motion)).hasMessageContaining("minConfidence");
  }
  static void await(java.util.function.BooleanSupplier condition){
   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);

@@ -32,6 +32,14 @@ final class StepChecks {
         if(!(v instanceof String s)||s.isBlank()||s.length()>max){problems.add(key+" phải là chuỗi 1.."+max+" ký tự.");return null;}
         return s;
     }
+    /** JSON integer within bounds; booleans and fractions are rejected. */
+    static Integer integer(Map<String,Object> c,String key,int min,int max,boolean required,List<String> problems){
+        Object v=c.get(key);
+        if(v==null){if(required)problems.add(key+" là bắt buộc.");return null;}
+        if(!(v instanceof Integer||v instanceof Long||v instanceof Short||v instanceof java.math.BigInteger)
+                ||((Number)v).longValue()<min||((Number)v).longValue()>max){problems.add(key+" phải là số nguyên "+min+".."+max+".");return null;}
+        return ((Number)v).intValue();
+    }
     static void code(Map<String,Object> c,String key,List<String> problems){
         var v=text(c,key,80,true,problems);
         if(v!=null&&!CODE.matcher(v).matches())problems.add(key+" chỉ gồm chữ hoa, số và dấu gạch dưới.");
