@@ -104,6 +104,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/missions/**").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/step-types", "/api/step-types/**").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/workflow-capabilities").authenticated()
+                .requestMatchers(HttpMethod.GET, "/api/robots/*/status").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter))
                 .authenticationEntryPoint((request, response, e) -> {

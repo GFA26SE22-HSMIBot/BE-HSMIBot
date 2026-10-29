@@ -1,6 +1,7 @@
 package com.hsmibot.workflow.mqtt;
 
 import com.hsmibot.common.api.ApiException;
+import com.hsmibot.house.service.HouseAccess;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.workflow.entity.*;
 import com.hsmibot.workflow.repository.*;
@@ -23,12 +24,14 @@ public class MqttCommandService {
  private final MissionExecutionService execution;
  private final MqttSettings settings;
  private final MqttContract contract;
+ private final HouseAccess access;
  private final Clock clock;
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
  @Transactional(readOnly=true) public List<Long> pending(){return commands.mqttPending(PageRequest.of(0,50));}
  @Transactional public Publication prepare(Long id){return prepare(id,true);}
  @Transactional public Publication prepare(Long id,boolean connected){
   var c=locked(id);var s=c.getMissionStep();var m=s.getMissionTask().getMission();
+  if(MqttContract.isNavigation(c))return null; // only the owned 50 ms lease may publish navigation
   if(!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId())||!Set.of("QUEUED","DELIVERED").contains(c.getStatus()))return null;
   if(!now().isBefore(c.getExpiresAt())){execution.expire(c);return null;}
   if(!connected||!"RUNNING".equals(m.getStatus()))return null;
@@ -39,11 +42,39 @@ public class MqttCommandService {
   c.setStatus("DELIVERED");c.setDeliveredAt(now());c.setAttempts(c.getAttempts()+1);
   return new Publication(contract.command(c),Math.max(1,Duration.between(now(),c.getExpiresAt()).toSeconds()));
  }
+ /** Each renewal republishes the identical frozen COMMAND with MQTT 5 expiry 1 s; none is a new goal. */
+ @Transactional public Publication prepareNavigation(Long id){
+  var c=locked(id);var s=c.getMissionStep();var m=s.getMissionTask().getMission();
+  if(!MqttContract.isNavigation(c)||!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId()))throw MqttContract.invalid();
+  if(!Set.of("QUEUED","DELIVERED").contains(c.getStatus())||!"RUNNING".equals(m.getStatus())||!Set.of("QUEUED","DISPATCHED").contains(s.getStatus()))return null;
+  if(!settings.navigationAuthorized())throw MqttContract.invalid();
+  if(m.getRequestedBy()!=null)access.member(m.getRequestedBy().getAccountId(),m.getRobot().getHouse().getHouseId());
+  int timeout=contract.navigationInput(c).path("timeout_seconds").asInt();
+  if(!now().isBefore(c.getExpiresAt())||(s.getStartedAt()!=null&&!now().isBefore(s.getStartedAt().plusSeconds(timeout)))){fence(c);return null;}
+  if(c.getAttempts()==0){
+   if(!now().plusSeconds(timeout+2L).isBefore(c.getExpiresAt()))throw MqttContract.invalid();
+   c.setPayload(contract.command(c)); // freeze the complete committed body, including identity/expiry
+   s.setStatus("DISPATCHED");s.setStartedAt(now());
+   var t=s.getMissionTask();t.setStatus("RUNNING");if(t.getStartedAt()==null)t.setStartedAt(now());
+  }
+  c.setStatus("DELIVERED");c.setDeliveredAt(now());c.setAttempts(c.getAttempts()+1);
+  return new Publication(c.getPayload(),1);
+ }
+ @Transactional public void fenceNavigation(Long id){var c=locked(id);if(MqttContract.isNavigation(c))fence(c);}
+ private void fence(GatewayCommand c){
+  var s=c.getMissionStep();var m=s.getMissionTask().getMission();
+  if(!Set.of("QUEUED","DELIVERED").contains(c.getStatus())||!"RUNNING".equals(m.getStatus()))return;
+  if(c.getAttempts()==0){execution.expire(c);return;}
+  s.setStatus("RECONCILING");s.setErrorMessage("Navigation lease đã dừng; chờ kết quả Robot, không tự chạy lại.");
+  m.setStatus("RECONCILING");m.setErrorMessage(s.getErrorMessage());
+ }
  @Transactional public String receive(JsonNode n){
   var c=locked(n.path("commandId").asLong());var s=c.getMissionStep();var m=s.getMissionTask().getMission();
   if(!"MQTT".equals(c.getTransport())||!Objects.equals(settings.getRobotDatabaseId(),c.getRobot().getRobotId())
     ||!c.getRobot().getRobotId().equals(m.getRobot().getRobotId())||n.path("missionId").asLong()!=m.getMissionId()||n.path("missionStepId").asLong()!=s.getMissionStepId())throw err(403,"MQTT_COMMAND_MISMATCH");
-  boolean result="STEP_RESULT".equals(n.path("type").asText());String key="mqtt:"+(result?"result:":"received:")+c.getCommandId();String hash=hash(n);
+  boolean result="STEP_RESULT".equals(n.path("type").asText());
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&!n.path("output").has(MqttContract.isNavigation(c)?"action":"duration_seconds"))throw MqttContract.invalid();
+  String key="mqtt:"+(result?"result:":"received:")+c.getCommandId();String hash=hash(n);
   var old=messages.findByMessageId(key);
   if(old.isPresent()){if(!hash.equals(old.get().getPayloadHash()))throw err(409,"MQTT_RESULT_CONFLICT");return result?contract.resultAck(c):null;}
   if("ACKED".equals(c.getStatus())&&!result)return null;
