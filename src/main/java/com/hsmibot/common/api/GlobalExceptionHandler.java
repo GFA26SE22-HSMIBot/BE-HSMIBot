@@ -41,7 +41,8 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiError> tooLarge(Exception e, jakarta.servlet.http.HttpServletRequest request) {
         String message=request.getRequestURI().endsWith("/map/import")
             ? "PGM tối đa 25 MiB, YAML tối đa 64 KiB; tổng request tối đa 27 MiB."
-            : "Ảnh tối đa 5.242.880 byte.";
+            : request.getRequestURI().matches("/api/gateway/robots/[^/]+/media/[^/]+/upload")
+            ? "Media tối đa 26.214.400 byte." : "Ảnh tối đa 5.242.880 byte.";
         return ResponseEntity.status(413).body(new ApiError("FILE_TOO_LARGE", message));
     }
     @ExceptionHandler({org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,

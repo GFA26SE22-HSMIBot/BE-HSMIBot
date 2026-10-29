@@ -27,6 +27,14 @@ class MqttContractTest {
         assertThat(MqttContract.successAction(json.readTree("{\"action\":\"READ_ENVIRONMENT\",\"sensors\":[\"SMOKE\"],\"sample_count\":3,\"smoke\":410,\"temperature\":null,\"humidity\":55.5,\"air_quality_raw\":230}"))).isEqualTo("READ_ENVIRONMENT");
         assertThat(MqttContract.successAction(json.readTree("{\"action\":\"ANALYZE_VISION\",\"mode\":\"MOTION\",\"detected\":null,\"count\":null,\"max_confidence\":null,\"recognition_status\":null,\"person_id\":null,\"unknown_person\":null}"))).isEqualTo("ANALYZE_VISION");
         assertThat(MqttContract.successAction(json.readTree("{\"action\":\"PLAY_AUDIO\",\"mode\":\"TTS\",\"backend\":\"ESPEAK_NG_ALSA\"}"))).isEqualTo("PLAY_AUDIO");
+        var snapshot="{\"action\":\"CAPTURE_MEDIA\",\"mode\":\"SNAPSHOT\",\"media_id\":7,\"mime_type\":\"image/jpeg\",\"size_bytes\":48211,\"duration_seconds\":null,\"upload_status\":\"AVAILABLE\"}";
+        var video="{\"action\":\"CAPTURE_MEDIA\",\"mode\":\"VIDEO\",\"media_id\":7,\"mime_type\":\"video/mp4\",\"size_bytes\":1048576,\"duration_seconds\":5.02,\"upload_status\":\"AVAILABLE\"}";
+        assertThat(MqttContract.successAction(json.readTree(snapshot))).isEqualTo("CAPTURE_MEDIA");
+        assertThat(MqttContract.successAction(json.readTree(video))).isEqualTo("CAPTURE_MEDIA");
+        for(String bad:new String[]{snapshot.replace("image/jpeg","video/mp4"),snapshot.replace("null","1.0"),video.replace("5.02","null"),
+            video.replace("video/mp4","image/jpeg"),snapshot.replace("AVAILABLE","PENDING"),snapshot.replace("48211","26214401"),
+            snapshot.replace("\"media_id\":7","\"media_id\":0"),snapshot.replace("SNAPSHOT","STREAM"),snapshot.replace("}",",\"file_path\":\"/x\"}")})
+            assertThat(MqttContract.successAction(json.readTree(bad))).as(bad).isNull();
         for(String bad:new String[]{
             "{\"duration_seconds\":2}","{\"action\":\"MOVE_TO_POINT\",\"x\":1}",
             "{\"action\":\"READ_ENVIRONMENT\",\"sensors\":[\"SMOKE\",\"SMOKE\"],\"sample_count\":3,\"smoke\":1,\"temperature\":null,\"humidity\":null,\"air_quality_raw\":null}",

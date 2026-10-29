@@ -8,6 +8,9 @@ import org.springframework.web.client.RestClient;
 
 import java.util.Objects;
 import java.util.Map;
+import java.time.Duration;
+import java.net.http.HttpClient;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 
 @Component
 public class SupabaseMediaStorage {
@@ -66,7 +69,12 @@ public class SupabaseMediaStorage {
             throw new IllegalStateException("Supabase Storage is not configured.");
         }
     }
-    private RestClient client() { return RestClient.create(); }
+    private RestClient client() {
+        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(3)).build());
+        factory.setReadTimeout(Duration.ofSeconds(8));
+        return RestClient.builder().requestFactory(factory).build();
+    }
 
     private static String trimBaseUrl(String value) {
         if (value == null) return "";

@@ -45,6 +45,21 @@ class OpenApiIntegrationTest {
 
     }
 
+    @Test void captureUploadHasAnEnvelopeAndExplicitGatewayContract() throws Exception {
+        var api=json.readTree(mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        var operation=api.path("paths").path("/api/gateway/robots/{robotId}/media/{mediaId}/upload").path("post");
+        assertThat(operation.path("operationId").asText()).isEqualTo("uploadRobotMedia");
+        assertThat(operation.has("description")).isFalse();assertThat(operation.path("security").isEmpty()).isTrue();
+        for(var code:java.util.List.of("200","400","401","403","404","413","415","502"))assertThat(operation.path("responses").has(code)).as(code).isTrue();
+        var ref=operation.path("responses").path("200").path("content").path("application/json").path("schema").path("$ref").asText();
+        assertThat(api.path("components").path("schemas").path(ref.substring(ref.lastIndexOf('/')+1)).path("properties").has("data")).isTrue();
+        for(var parameter:operation.path("parameters")){
+            assertThat(parameter.path("description").asText()).isNotBlank();
+            assertThat(parameter.path("required").asBoolean()).isTrue();
+        }
+        mvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
+    }
+
     @Test void eachOperationHasConciseSummaryTypedSchemasExamplesAndExplicitSecurity() throws Exception {
         var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
         var api = json.readTree(result.getResponse().getContentAsString());
@@ -87,7 +102,8 @@ class OpenApiIntegrationTest {
                         if (response.getKey().startsWith("2")) {
                             boolean rawMissionPage = java.util.Set.of("listMissions", "listMissionHistory", "listMissionEvents", "listMissionExecutionHistory")
                                 .contains(operation.path("operationId").asText());
-                            assertThat(value.has(rawMissionPage ? "content" : "data")).isTrue();
+                            boolean rawDownloadUrl = "createPrivateMediaDownloadUrl".equals(operation.path("operationId").asText());
+                            assertThat(value.has(rawMissionPage ? "content" : rawDownloadUrl ? "url" : "data")).isTrue();
                         }
                         else {
                             assertThat(value.has("code")).isTrue();

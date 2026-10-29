@@ -5,6 +5,7 @@ import com.hsmibot.common.api.ApiError;
 import com.hsmibot.media.service.MediaUploadService;
 import com.hsmibot.workflow.service.GatewayCredentials;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -17,18 +18,37 @@ import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping(value = "/api/gateway", produces = "application/json")
-@Tag(name = "Alert, Media & History", description = "Robot Gateway upload media vào Supabase Storage.")
+@Tag(name = "Alert, Media & History")
 @SecurityRequirements
 public class MediaGatewayController {
-    private final MediaUploadService uploads; private final GatewayCredentials gateway;
-    public MediaGatewayController(MediaUploadService uploads, GatewayCredentials gateway) { this.uploads = uploads; this.gateway = gateway; }
+    private final MediaUploadService uploads;
+    private final GatewayCredentials gateway;
 
-    @Operation(operationId = "uploadRobotMedia", summary = "Upload media từ Robot Gateway", description = "Dùng X-Robot-Gateway-Key. Media phải liên kết với Alert hoặc MissionEvent thuộc robot/House tương ứng. Backend chuyển trạng thái PENDING/FAILED sang UPLOADING rồi upload bytes vào Supabase Storage; retry cùng mediaId là idempotent khi đã AVAILABLE.")
-    @ApiResponses({@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Upload thành công hoặc retry idempotent",content=@Content(mediaType="application/json",schema=@Schema(implementation=MediaResponse.class),examples=@ExampleObject(value="{\"data\":{\"id\":1,\"mediaType\":\"IMAGE\",\"uploadStatus\":\"AVAILABLE\",\"objectKey\":\"houses/10/robots/7/media/1/file.jpg\"}}"))),@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="File hoặc MIME type không hợp lệ",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"INVALID_REQUEST\",\"message\":\"File hoặc MIME type không hợp lệ\",\"fieldErrors\":{}}"))),@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Robot không có liên kết với media",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"FORBIDDEN\",\"message\":\"Robot không có quyền với media\",\"fieldErrors\":{}}"))),@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="502",description="Supabase Storage upload thất bại",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"STORAGE_UNAVAILABLE\",\"message\":\"Không thể upload media\",\"fieldErrors\":{}}")))})
+    public MediaGatewayController(MediaUploadService uploads, GatewayCredentials gateway) {
+        this.uploads = uploads;
+        this.gateway = gateway;
+    }
+
+    @Schema(description = "Kết quả upload; data.uploadStatus=AVAILABLE khi bytes đã được lưu.")
+    public record UploadResponse(@Schema(requiredMode = Schema.RequiredMode.REQUIRED) MediaResponse data) {}
+
+    @Operation(operationId = "uploadRobotMedia", summary = "Upload media từ Robot Gateway")
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200", description="Đã lưu hoặc retry media AVAILABLE; không ghi đè file đã hoàn tất", content=@Content(schema=@Schema(implementation=UploadResponse.class), examples=@ExampleObject(value="{\"data\":{\"id\":7,\"mediaType\":\"IMAGE\",\"fileName\":\"capture.jpg\",\"mimeType\":\"image/jpeg\",\"fileSize\":48211,\"missionEventId\":11,\"uploadStatus\":\"AVAILABLE\",\"objectKey\":\"media/house-3/robot-2/event-11/media-7/capture.jpg\",\"uploadAttempt\":1}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400", description="Thiếu file, sai ID; MEDIA_FILE_INVALID (file rỗng hoặc vượt cấu hình), MEDIA_TYPE_MISMATCH", content=@Content(schema=@Schema(implementation=ApiError.class), examples=@ExampleObject(value="{\"code\":\"MEDIA_TYPE_MISMATCH\",\"message\":\"MIME type không phù hợp với mediaType.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="401", description="Thiếu/sai shared key hoặc Backend chưa cấu hình gateway key", content=@Content(schema=@Schema(implementation=ApiError.class), examples=@ExampleObject(value="{\"code\":\"GATEWAY_UNAUTHORIZED\",\"message\":\"Robot Gateway credential không hợp lệ.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403", description="MEDIA_ROBOT_MISMATCH hoặc MEDIA_ASSOCIATION_INVALID: không xác định đúng robot/House của media", content=@Content(schema=@Schema(implementation=ApiError.class), examples=@ExampleObject(value="{\"code\":\"MEDIA_ROBOT_MISMATCH\",\"message\":\"Media không thuộc robot này.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="404", description="Media chưa được đặt trước hoặc không tồn tại", content=@Content(schema=@Schema(implementation=ApiError.class), examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Media not found\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="413", description="Vượt giới hạn multipart của server: mặc định 25 MiB/file, 27 MB/request", content=@Content(schema=@Schema(implementation=ApiError.class), examples=@ExampleObject(value="{\"code\":\"FILE_TOO_LARGE\",\"message\":\"Media tối đa 26.214.400 byte.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="415", description="Request không phải multipart/form-data", content=@Content(schema=@Schema(implementation=ApiError.class), examples=@ExampleObject(value="{\"code\":\"UNSUPPORTED_MEDIA_TYPE\",\"message\":\"Content-Type không được hỗ trợ.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="502", description="MEDIA_STORAGE_UPLOAD_FAILED; lưu FAILED để retry cùng mediaId", content=@Content(schema=@Schema(implementation=ApiError.class), examples=@ExampleObject(value="{\"code\":\"MEDIA_STORAGE_UPLOAD_FAILED\",\"message\":\"Không thể lưu media vào Supabase Storage.\",\"fieldErrors\":{}}")))
+    })
     @PostMapping(value = "/robots/{robotId}/media/{mediaId}/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<MediaResponse> upload(@PathVariable Long robotId, @PathVariable Long mediaId,
-                                             @RequestHeader("X-Robot-Gateway-Key") String key,
-                                             @RequestPart("file") MultipartFile file) {
+    public ApiResponse<MediaResponse> upload(
+            @Parameter(description="ID database của robot gắn với MissionEvent/Alert; không phải wire ID hsmibot", required=true, example="2") @PathVariable Long robotId,
+            @Parameter(description="Media ID Backend đã đặt trước cho bước; retry dùng cùng ID và file", required=true, example="7") @PathVariable Long mediaId,
+            @Parameter(description="Shared secret Robot Gateway; không dùng JWT tài khoản. Chỉ truyền qua HTTPS hoặc mạng riêng đã mã hóa", required=true) @RequestHeader(value="X-Robot-Gateway-Key", required=false) String key,
+            @Parameter(description="File bắt buộc, không rỗng, tối đa 26.214.400 byte mặc định. IMAGE: JPEG/PNG/WebP; VIDEO: MP4/WebM/QuickTime. Mission gửi JPEG hoặc MP4/WebM. MIME phải khớp mediaType", required=true) @RequestPart("file") MultipartFile file) {
         gateway.validateKey(key);
         return ApiResponse.of(uploads.uploadFromGateway(robotId, mediaId, file));
     }

@@ -4,13 +4,27 @@ import com.hsmibot.media.entity.Media;
 import java.time.LocalDateTime;
 import io.swagger.v3.oas.annotations.media.Schema;
 
-@Schema(description = "Metadata media và reference lưu trữ; record không chứng minh file tồn tại.")
-public record MediaResponse(Long id, String mediaType, String fileName, String mimeType, Long fileSize,
-                            String filePath, String thumbnailPath, Integer duration, Long alertId,
-                            Long missionEventId, LocalDateTime capturedAt, LocalDateTime createdAt,
-                            String uploadStatus, String uploadError, LocalDateTime uploadedAt,
-                            String objectKey, String storageUrl, Integer uploadAttempt,
-                            LocalDateTime lastUploadAttemptAt) {
+@Schema(description = "Metadata media; AVAILABLE từ gateway nghĩa là Backend đã lưu bytes. Các field chưa biết có thể null.")
+public record MediaResponse(
+    @Schema(description="ID media", example="7", requiredMode=Schema.RequiredMode.REQUIRED) Long id,
+    @Schema(description="Loại media", allowableValues={"IMAGE","VIDEO"}, example="IMAGE") String mediaType,
+    @Schema(description="Tên file do Backend chuẩn hóa đuôi theo MIME thực tế", example="capture.jpg") String fileName,
+    @Schema(description="MIME của file đã upload", example="image/jpeg") String mimeType,
+    @Schema(description="Kích thước bytes; upload mặc định tối đa 26.214.400 byte", example="48211", format="int64") Long fileSize,
+    @Schema(description="Reference lưu trữ nội bộ; không phải URL public", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String filePath,
+    @Schema(description="Reference thumbnail nếu có; capture hiện chưa tạo thumbnail") String thumbnailPath,
+    @Schema(description="Thời lượng video đã thực thi, làm tròn tới giây gần nhất; null cho ảnh", example="5") Integer duration,
+    @Schema(description="ID Alert liên quan nếu có", example="4") Long alertId,
+    @Schema(description="ID MissionEvent gắn với bước capture", example="11") Long missionEventId,
+    @Schema(description="Thời điểm Backend nhận upload (UTC)", type="string", format="date-time") LocalDateTime capturedAt,
+    @Schema(description="Thời điểm tạo metadata (UTC)", type="string", format="date-time") LocalDateTime createdAt,
+    @Schema(description="Trạng thái upload; PENDING chưa có file, AVAILABLE có file lưu bởi gateway", allowableValues={"PENDING","UPLOADING","AVAILABLE","FAILED","DELETED"}, example="AVAILABLE") String uploadStatus,
+    @Schema(description="Thông báo lỗi upload tổng quát; null khi thành công") String uploadError,
+    @Schema(description="Thời điểm upload thành công (UTC)", type="string", format="date-time") LocalDateTime uploadedAt,
+    @Schema(description="Object key trong bucket private; dùng API download-url/content để đọc", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String objectKey,
+    @Schema(description="Reference object của Storage; không phải signed URL và không cấp quyền truy cập") String storageUrl,
+    @Schema(description="Số lần Backend thử ghi Storage; retry sau AVAILABLE không tăng", example="1") Integer uploadAttempt,
+    @Schema(description="Lần thử upload gần nhất (UTC)", type="string", format="date-time") LocalDateTime lastUploadAttemptAt) {
     public static MediaResponse from(Media m) { return new MediaResponse(m.getMediaId(), m.getMediaType(), m.getFileName(),
             m.getMimeType(), m.getFileSize(), m.getFilePath(), m.getThumbnailPath(), m.getDuration(),
             m.getAlert() == null ? null : m.getAlert().getAlertId(),
