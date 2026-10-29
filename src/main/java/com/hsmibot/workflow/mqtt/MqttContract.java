@@ -16,6 +16,10 @@ public class MqttContract {
     public static final String CANCELED_BY_BACKEND = "CANCELED_BY_BACKEND";
     private static final Set<String> TELEMETRY = Set.of("schemaVersion","type","robotId","bootId","sequence","sentAt",
             "pose","batteryMillivolts","navigation");
+    // The robot omits "plan" (never null) when Nav2 has no fresh global plan.
+    private static final Set<String> TELEMETRY_WITH_PLAN = Set.of("schemaVersion","type","robotId","bootId","sequence","sentAt",
+            "pose","batteryMillivolts","navigation","plan");
+    public static final int PLAN_MAX_POINTS = 32;
     private final JsonMapper json;
     public MqttContract(JsonMapper json) { this.json = json; }
 
@@ -71,12 +75,26 @@ public class MqttContract {
                     && (out.path("unknown_person").isNull() || out.path("unknown_person").isBoolean());
             case "PLAY_AUDIO" -> out.propertyNames().equals(Set.of("action","mode","backend")) && "TTS".equals(out.path("mode").asText())
                     && Set.of("WONDERECHO_PRESET","ESPEAK_NG_ALSA").contains(out.path("backend").asText()) && out.path("backend").isTextual();
+            case "CAPTURE_MEDIA" -> {
+                boolean video = "VIDEO".equals(out.path("mode").asText());
+                yield out.propertyNames().equals(Set.of("action","mode","media_id","mime_type","size_bytes","duration_seconds","upload_status"))
+                    && out.path("mode").isTextual() && (video || "SNAPSHOT".equals(out.path("mode").asText()))
+                    && integer(out.path("media_id"), 1, Long.MAX_VALUE, false)
+                    && out.path("mime_type").isTextual() && (video ? VIDEO_MIME : IMAGE_MIME).contains(out.path("mime_type").asText())
+                    && integer(out.path("size_bytes"), 1, MEDIA_MAX_BYTES, false)
+                    && (video ? number(out.path("duration_seconds"), 0, 60, false) : out.path("duration_seconds").isNull())
+                    && "AVAILABLE".equals(out.path("upload_status").asText()) && out.path("upload_status").isTextual();
+            }
             default -> false;
         };
         return valid ? action : null;
     }
     public static final Set<String> SENSORS = Set.of("SMOKE","TEMPERATURE","HUMIDITY","AIR_QUALITY");
     public static final Set<String> VISION_MODES = Set.of("PERSON_DETECTION","FACE_DETECTION","FACE_RECOGNITION","MOTION");
+    public static final Set<String> IMAGE_MIME = Set.of("image/jpeg");
+    public static final Set<String> VIDEO_MIME = Set.of("video/mp4","video/webm");
+    /** Same bound as app.media.max-size: the Robot uploads the bytes over HTTPS before reporting success. */
+    public static final long MEDIA_MAX_BYTES = 26214400L;
     private static boolean sensors(JsonNode v) {
         if (!v.isArray() || v.isEmpty() || v.size() > 4) return false;
         var seen = new java.util.HashSet<String>();
@@ -97,6 +115,14 @@ public class MqttContract {
     }
     public static boolean isWait(GatewayCommand c) {
         return "CONDITION".equals(c.getMissionStep().getStepType()) && "WAIT".equals(c.getAction());
+    }
+    /** The media_id the Backend reserved for this CAPTURE_MEDIA command. */
+    public long captureMediaId(GatewayCommand c) {
+        return captureInput(c).path("media_id").asLong();
+    }
+    public JsonNode captureInput(GatewayCommand c) {
+        var stored = json.readTree(c.getPayload());
+        return stored.has("type") ? stored.path("input") : stored;
     }
     /** Navigation input is the payload until the first publication freezes the complete COMMAND body there. */
     public JsonNode navigationInput(GatewayCommand c) {
@@ -134,7 +160,7 @@ public class MqttContract {
 
     public JsonNode telemetry(byte[] payload) {
         var n = strict(payload);
-        if (!n.isObject() || !n.propertyNames().equals(TELEMETRY)
+        if (!n.isObject() || !(n.propertyNames().equals(TELEMETRY) || n.propertyNames().equals(TELEMETRY_WITH_PLAN))
                 || !n.path("schemaVersion").isIntegralNumber() || n.path("schemaVersion").asInt() != 2
                 || !"TELEMETRY".equals(n.path("type").asText()) || !ROBOT.equals(n.path("robotId").asText())
                 || !n.path("bootId").isTextual() || !n.path("bootId").asText().matches("[0-9a-f]{32}")
@@ -155,6 +181,15 @@ public class MqttContract {
         if (!navigation.isNull() && (!navigation.isObject() || !navigation.propertyNames().equals(Set.of("armed","faulted","graphReady"))
                 || !navigation.path("armed").isBoolean() || !navigation.path("faulted").isBoolean()
                 || !navigation.path("graphReady").isBoolean())) throw invalid();
+        if (n.has("plan")) {
+            var plan = n.path("plan"); var points = plan.path("points");
+            if (!plan.isObject() || !plan.propertyNames().equals(Set.of("frameId","ageMs","points"))
+                    || !"map".equals(plan.path("frameId").asText())
+                    || !plan.path("ageMs").isIntegralNumber() || plan.path("ageMs").asLong() < 0 || plan.path("ageMs").asLong() > 60000
+                    || !points.isArray() || points.size() < 2 || points.size() > PLAN_MAX_POINTS) throw invalid();
+            for (var point : points)
+                if (!point.isArray() || point.size() != 2 || !bounded(point.path(0), 1000) || !bounded(point.path(1), 1000)) throw invalid();
+        }
         return n;
     }
     private static boolean bounded(JsonNode value, double limit) {

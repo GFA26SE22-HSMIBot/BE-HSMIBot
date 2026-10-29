@@ -20,9 +20,9 @@ import static org.mockito.Mockito.*;
 class MediaUploadServiceTest {
     @Test void uploadsAndPersistsAvailableMetadata() {
         var repository = mock(MediaRepository.class); var storage = mock(SupabaseMediaStorage.class);
-        var media = media(); when(repository.findById(9L)).thenReturn(Optional.of(media)); when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        var media = media(); when(repository.lockById(9L)).thenReturn(Optional.of(media)); when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
         when(storage.upload(anyString(), eq("image/png"), any())).thenReturn("https://project.supabase.co/storage/v1/object/media/media/robot-7/9/photo.png");
-        var service = new MediaUploadService(repository, storage, mock(AlertRepository.class), mock(MissionEventRepository.class), 1024);
+        var service = new MediaUploadService(repository, storage, mock(AlertRepository.class), mock(MissionEventRepository.class), mock(com.hsmibot.house.service.HousePolicyService.class), 1024);
         var result = service.uploadFromGateway(7L, 9L, new MockMultipartFile("file", "photo.png", "image/png", new byte[]{1,2}));
         assertEquals("AVAILABLE", result.uploadStatus()); assertNotNull(result.objectKey()); assertEquals(1, media.getUploadAttempt());
         verify(storage).upload(startsWith("media/house-3/robot-7/event-"), eq("image/png"), any());
@@ -30,9 +30,9 @@ class MediaUploadServiceTest {
 
     @Test void failedStorageUploadIsPersistedForRetry() {
         var repository = mock(MediaRepository.class); var storage = mock(SupabaseMediaStorage.class);
-        var media = media(); when(repository.findById(9L)).thenReturn(Optional.of(media)); when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        var media = media(); when(repository.lockById(9L)).thenReturn(Optional.of(media)); when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
         when(storage.upload(anyString(), anyString(), any())).thenThrow(new IllegalStateException("storage unavailable"));
-        var service = new MediaUploadService(repository, storage, mock(AlertRepository.class), mock(MissionEventRepository.class), 1024);
+        var service = new MediaUploadService(repository, storage, mock(AlertRepository.class), mock(MissionEventRepository.class), mock(com.hsmibot.house.service.HousePolicyService.class), 1024);
         assertThrows(ApiException.class, () -> service.uploadFromGateway(7L, 9L, new MockMultipartFile("file", "photo.png", "image/png", new byte[]{1})));
         assertEquals("FAILED", media.getUploadStatus()); assertEquals(1, media.getUploadAttempt());
     }

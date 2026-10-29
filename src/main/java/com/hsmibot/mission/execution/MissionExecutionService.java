@@ -117,7 +117,7 @@ public class MissionExecutionService {
   RobotStepHandler.Command cmd;
   try{
    if(r.navigation()&&!mqtt.navigationAuthorized())throw error(409,"NAVIGATION_DISABLED","Điều hướng MQTT chưa được cấp quyền có thời hạn.");
-   cmd=r.command(m,v);
+   cmd=r.prepare(m,s,v);
   }catch(com.hsmibot.common.api.ApiException e){
    if(!settle(m,s,"FAILED",null,e.getMessage()))finish(m,"FAILED",e.getMessage());
    return false;
