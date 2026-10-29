@@ -53,6 +53,8 @@ class MissionNavigationIntegrationTest {
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
  @MockitoBean NavigationLease lease; // owns no PostgreSQL advisory session in this offline suite
  @MockitoBean MqttWire wire;
+ @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
+ @MockitoBean com.hsmibot.mapping.service.MapStorage configurationStorage;
  Long owner,house,robot,workflow,endpoint;
  final String boot="0123456789abcdef0123456789abcdef";
 
@@ -62,7 +64,7 @@ class MissionNavigationIntegrationTest {
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
    var member=new HouseMember();member.setHouse(h);member.setAccount(a);member.setRole(MemberRole.OWNER);member.setStatus(MemberStatus.ACTIVE);member.setDisplayName("Owner");members.save(member);
    var m=new RobotMap();m.setHouse(h);m.setMapName("Classroom");m.setStatus("READY");m.setRobotMapKey("map_classroom");m.setFrameId("map");
-   m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
+   m.setResolution(BigDecimal.ONE);m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);m.setWidth(10);m.setHeight(10);m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
    var e=new Endpoint();e.setMap(m);e.setEndpointKey("EP_DOOR");e.setEndpointName("Cửa");e.setEndpointType("WAYPOINT");e.setFrameId("map");e.setStatus("ACTIVE");
    e.setPositionX(new BigDecimal("1.4"));e.setPositionY(new BigDecimal("2.0"));e.setOrientation(new BigDecimal("0.5"));endpoint=endpoints.saveAndFlush(e).getEndpointId();
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
@@ -74,6 +76,10 @@ class MissionNavigationIntegrationTest {
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
   settings.setTelemetryPersistSeconds(1);settings.setTelemetryHistorySeconds(10);settings.setTelemetryOnlineSeconds(5);
   when(wire.ready()).thenReturn(true);
+  when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  var requested=configurations.request(owner,house,robot);
+  var claim=configurations.claim(robot,requested.requestId());
+  configurations.acknowledge(robot,claim.requestId(),new com.hsmibot.configsync.api.ConfigurationSyncDtos.Ack(robot,claim.requestId(),claim.configVersion(),claim.configVersion(),"APPLIED",claim.snapshotSha256(),null));
  }
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
 
@@ -163,7 +169,9 @@ class MissionNavigationIntegrationTest {
   var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","PATROL",0,"MANUAL",null,null,workflow)).id();
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
   settings.setNavigationEnabled(true);
-  new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findById(endpoint).orElseThrow().setStatus("INACTIVE"));
+  new TransactionTemplate(manager).executeWithoutResult(tx->{var e=endpoints.findById(endpoint).orElseThrow();e.setStatus("INACTIVE");e.getMap().setConfigurationVersion(2);});
+  var requested=configurations.request(owner,house,robot);var claim=configurations.claim(robot,requested.requestId());
+  configurations.acknowledge(robot,claim.requestId(),new com.hsmibot.configsync.api.ConfigurationSyncDtos.Ack(robot,claim.requestId(),claim.configVersion(),claim.configVersion(),"APPLIED",claim.snapshotSha256(),null));
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Endpoint");
   verify(lease,never()).start(anyLong(),anyLong(),anyInt());
   settings.setNavigationAuthorityUntil(Instant.now().minusSeconds(1));

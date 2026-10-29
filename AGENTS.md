@@ -1,3 +1,5 @@
+> Manual config sync (2026-10-30): 38 active entity tables after additive V48. SAVE only advances desired config data version; explicit OWNER Sync Now freezes a durable request. Robot applies WorldModelStore/ZoneManager at an idle boundary and ACKs via authenticated HTTPS. No live migration/broker/Pi acceptance implied. See [manual config sync](docs/manual-configuration-sync.md) and [offline test report](docs/manual-config-sync-report.md). Historical snapshots below retain their dates.
+
 > Current architecture (2026-10-28): Mission-only execution, MQTT v2, 37 active entity tables; AwayMode and system settings retained. See [mission-only runtime](docs/mission-only-runtime.md). Earlier snapshots below are historical and do not authorize v1 runtime activation.
 
 > Capture media update (2026-10-29): BE and Robot FULL Gateway now implement Backend-reserved

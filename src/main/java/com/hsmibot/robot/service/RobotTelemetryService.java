@@ -208,6 +208,8 @@ public class RobotTelemetryService {
         return t;
     }
 
+    public boolean recentlyOnline(Long robotId) { var s=latest.get(robotId);return s!=null&&online(s); }
+
     private Status view(Long robotId, Snapshot s, boolean online) {
         Integer mv = s.batteryMillivolts();
         return new Status(robotId, online, "MQTT", s.receivedAt(), s.sentAt(), s.pose(), mv,

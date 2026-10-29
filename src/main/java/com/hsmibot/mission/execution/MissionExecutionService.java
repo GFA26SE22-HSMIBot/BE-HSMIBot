@@ -34,6 +34,7 @@ public class MissionExecutionService {
  private final JsonMapper json;
  private final Clock clock;
  private final StepHandlerRegistry handlers;
+ private final com.hsmibot.configsync.service.ConfigurationSyncService configurations;
  private final com.hsmibot.workflow.mqtt.MqttContract contract;
  private final com.hsmibot.workflow.mqtt.MqttCancelPublisher cancels;
  // Lazy: the lease depends on MqttCommandService, which depends on this service.
@@ -88,6 +89,8 @@ public class MissionExecutionService {
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
   if(robotSteps.stream().anyMatch(v->robot(v).navigation())&&!mqtt.navigationAuthorized())
    throw error(409,"NAVIGATION_DISABLED","Điều hướng MQTT chưa được cấp quyền có thời hạn.");
+  if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
+  if(robotSteps.stream().anyMatch(v->robot(v).navigation()))configurations.freezeForNavigation(m);
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
   m.setStatus("RUNNING");m.setStartedAt(now());

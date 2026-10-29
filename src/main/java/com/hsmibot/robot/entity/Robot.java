@@ -85,4 +85,13 @@ public class Robot extends AuditableEntity {
 
     @Column(name = "last_seen_at")
     private LocalDateTime lastSeenAt;
+
+    @Column(name="applied_configuration_version")
+    private Long appliedConfigurationVersion;
+    @Column(name="applied_configuration_hash", length=64)
+    private String appliedConfigurationHash;
+    @Column(name="applied_configuration_request_id", length=36)
+    private String appliedConfigurationRequestId;
+    @Column(name="configuration_synced_at")
+    private java.time.Instant configurationSyncedAt;
 }

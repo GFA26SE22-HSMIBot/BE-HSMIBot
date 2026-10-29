@@ -26,11 +26,12 @@ public class MappingService {
  private final EndpointRepository endpoints;private final GroupRepository groups;private final GroupMemberRepository members;
  private final MapImportParser parser;private final MapGeometry geometry;private final MapStorage storage;
  private final JsonMapper json;private final Clock clock;private final TransactionTemplate tx;private final JdbcTemplate jdbc;
+ private final com.hsmibot.configsync.service.ConfigurationDocuments configurations;
  public MappingService(HouseAccess access,MapRepository maps,ZoneRepository zones,EndpointRepository endpoints,
    GroupRepository groups,GroupMemberRepository members,MapImportParser parser,MapGeometry geometry,MapStorage storage,
-   JsonMapper json,Clock clock,PlatformTransactionManager manager,JdbcTemplate jdbc) {
+   JsonMapper json,Clock clock,PlatformTransactionManager manager,JdbcTemplate jdbc,com.hsmibot.configsync.service.ConfigurationDocuments configurations) {
    this.access=access;this.maps=maps;this.zones=zones;this.endpoints=endpoints;this.groups=groups;this.members=members;
-   this.parser=parser;this.geometry=geometry;this.storage=storage;this.json=json;this.clock=clock;this.jdbc=jdbc;
+   this.parser=parser;this.geometry=geometry;this.storage=storage;this.json=json;this.clock=clock;this.jdbc=jdbc;this.configurations=configurations;
    tx=new TransactionTemplate(manager);tx.setTimeout(60);
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
@@ -76,9 +77,10 @@ public class MappingService {
  }
  @Transactional public MapView deactivate(Long id,Long mapId,MapStatusWrite body){
    var m=map(id,mapId,true);
+   String before=configurations.fingerprint(m);
    if(body==null||body.status()!=MapLifecycleStatus.INACTIVE)throw error(400,"INVALID_MAP_STATUS","Map chỉ hỗ trợ chuyển sang INACTIVE bằng thao tác này.");
    var d=dependencySnapshot(m);
-   if(d.activeMissionCount()>0)throw mapInUse("MAP_ACTIVE_USAGE","Map đang được Robot/Mission hoạt động sử dụng.",d);
+   if(d.activeMissionCount()>0||scalar("select count(*) from robot_configuration_sync where map_id=? and status='SYNCING'",mapId)>0)throw mapInUse("MAP_ACTIVE_USAGE","Map đang được Mission hoặc phiên áp dụng cấu hình sử dụng.",d);
    boolean detach=Boolean.TRUE.equals(body.detachInactiveRobots());
    if(d.robotCount()>0&&!detach)throw mapInUse("MAP_ROBOT_ASSIGNED","Robot vẫn đang được gán vào Map; hãy chuyển Map hoặc xác nhận bỏ gán.",d);
    boolean deactivateZones=body.deactivateZones()==null||body.deactivateZones();
@@ -90,7 +92,7 @@ public class MappingService {
    if(detach)jdbc.update("update robot set current_map_id=null,current_zone_id=null where current_map_id=? and not exists (select 1 from mission mi where mi.robot_id=robot.robot_id and mi.status in ('QUEUED','RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING'))",m.getMapId());
    if(deactivateZones)jdbc.update("update zone set status='INACTIVE',updated_at=? where map_id=? and status='ACTIVE'",now(),m.getMapId());
    if(scalar("select count(*) from robot where current_map_id=?",m.getMapId())>0)throw mapInUse("MAP_ROBOT_ASSIGNED","Robot vẫn đang được gán vào Map; không thể vô hiệu hóa nhất quán.",dependencySnapshot(m));
-   m.setStatus("INACTIVE");m.setUpdatedAt(now());return view(maps.saveAndFlush(m));
+   m.setStatus("INACTIVE");m.setUpdatedAt(now());configurations.changed(m,before);return view(maps.saveAndFlush(m));
  }
  @Transactional public Deleted deleteMap(Long id,Long mapId){
    var m=map(id,mapId,true);var d=dependencySnapshot(m);
@@ -109,7 +111,7 @@ public class MappingService {
    return new Deleted(mapId);
  }
  @Transactional public MapView get(Long id,Long mapId){return view(map(id,mapId,false));}
- @Transactional public MapView rename(Long id,Long mapId,MapWrite b){var m=map(id,mapId,true);m.setMapName(b.mapName());m.setUpdatedAt(now());return view(maps.save(m));}
+ @Transactional public MapView rename(Long id,Long mapId,MapWrite b){var m=map(id,mapId,true);String before=configurations.fingerprint(m);m.setMapName(b.mapName());m.setUpdatedAt(now());configurations.changed(m,before);return view(maps.save(m));}
  @Transactional public byte[] image(Long id,Long mapId){return storage.read(map(id,mapId,false).getBundleKey(),"map.png");}
  private Zone zone(RobotMap m,Long zid){
    positive(zid);return zones.findByMapMapIdAndZoneId(m.getMapId(),zid).orElseThrow(()->error(404,"ZONE_NOT_FOUND","Zone không thuộc Map."));
@@ -178,24 +180,24 @@ public class MappingService {
  private void write(Endpoint e,EndpointWrite b){e.setEndpointName(b.name());if(b.endpointType()!=null)e.setEndpointType(b.endpointType().name());e.setFrameId(b.frameId());e.setPositionX(b.x());e.setPositionY(b.y());e.setOrientation(b.yaw());e.setUpdatedAt(now());}
  @Transactional public List<ZoneView> zones(Long id,Long mapId){var m=map(id,mapId,false);return zones.findByMapMapIdOrderByZoneId(m.getMapId()).stream().map(this::view).toList();}
  @Transactional public ZoneView zone(Long id,Long mapId,Long zid){return view(zone(map(id,mapId,false),zid));}
- @Transactional public ZoneView addZone(Long id,Long mapId,ZoneCreate b){return view(insertZone(map(id,mapId,true),b));}
+ @Transactional public ZoneView addZone(Long id,Long mapId,ZoneCreate b){var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=insertZone(m,b);configurations.changed(m,before);return view(z);}
  @Transactional public ZoneView updateZone(Long id,Long mapId,Long zid,ZoneWrite b){
-   var m=map(id,mapId,true);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);return view(zones.saveAndFlush(z));}
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);zones.saveAndFlush(z);configurations.changed(m,before);return view(z);}
  @Transactional public Deleted deleteZone(Long id,Long mapId,Long zid){
-   var z=zone(map(id,mapId,true),zid);
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);
    if(jdbc.queryForObject("select count(*) from robot where current_zone_id=?",Long.class,zid)>0||
      jdbc.queryForObject("select count(*) from mission_event where detected_zone_id=?",Long.class,zid)>0)
      throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");
-   zones.delete(z);zones.flush();return new Deleted(zid);
+   zones.delete(z);zones.flush();configurations.changed(m,before);return new Deleted(zid);
  }
  @Transactional public List<EndpointView> endpoints(Long id,Long mapId){var m=map(id,mapId,false);return endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()).stream().map(this::view).toList();}
  @Transactional public EndpointView endpoint(Long id,Long mapId,Long eid){return view(endpoint(map(id,mapId,false),eid));}
- @Transactional public EndpointView addEndpoint(Long id,Long mapId,EndpointCreate b){return view(insertEndpoint(map(id,mapId,true),b));}
+ @Transactional public EndpointView addEndpoint(Long id,Long mapId,EndpointCreate b){var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=insertEndpoint(m,b);configurations.changed(m,before);return view(e);}
  @Transactional public EndpointView updateEndpoint(Long id,Long mapId,Long eid,EndpointWrite b){
-   var m=map(id,mapId,true);var e=endpoint(m,eid);validateEndpoint(m,b);write(e,b);return view(endpoints.saveAndFlush(e));}
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);validateEndpoint(m,b);write(e,b);endpoints.saveAndFlush(e);configurations.changed(m,before);return view(e);}
  @Transactional public Deleted deleteEndpoint(Long id,Long mapId,Long eid){
-   var e=endpoint(map(id,mapId,true),eid);if(members.existsByEndpointEndpointId(eid))throw error(409,"RESOURCE_IN_USE","Endpoint đang nằm trong Group.");
-   endpoints.delete(e);endpoints.flush();return new Deleted(eid);
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);if(members.existsByEndpointEndpointId(eid))throw error(409,"RESOURCE_IN_USE","Endpoint đang nằm trong Group.");
+   endpoints.delete(e);endpoints.flush();configurations.changed(m,before);return new Deleted(eid);
  }
  @Transactional public List<GroupView> groups(Long id,Long mapId){var m=map(id,mapId,false);return groups.findByMapMapIdOrderByEndpointGroupId(m.getMapId()).stream().map(this::view).toList();}
  @Transactional public GroupView group(Long id,Long mapId,Long gid){return view(group(map(id,mapId,false),gid));}
