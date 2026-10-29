@@ -28,6 +28,9 @@ Installed handlers (`mission/execution/*Handler`) are the single source of execu
 | --- | --- | --- |
 | CONDITION / WAIT | ROBOT | `duration_seconds` or `durationSeconds`, integer 1 |
 | NAVIGATE / MOVE_TO_POINT | ROBOT | `endpointKey`, optional `maxSpeed` (capped at 0.2), timeoutSeconds 1..120 |
+| SENSE_AND_DETECT / READ_ENVIRONMENT | ROBOT | `sensors` (unique subset of SMOKE, TEMPERATURE, HUMIDITY, AIR_QUALITY), optional `durationSeconds` 1..60, `sampleIntervalMs` 100..10000 (default 500); raw ADC/DHT22 values |
+| SENSE_AND_DETECT / ANALYZE_VISION | ROBOT | `mode` (PERSON_DETECTION, FACE_DETECTION, FACE_RECOGNITION, MOTION), optional `minConfidence` 0..1 (detection modes only), `maxAgeSeconds` 1..10; Step timeout clamped to 1..30 s |
+| EXECUTE_ACTION / PLAY_AUDIO | ROBOT | `mode` TTS only (no verified SIREN sound yet), `content` 1..200 characters |
 | NOTIFY / LOG_EVENT | BACKEND | `eventType` (A-Z0-9_), `severity` (INFO, LOW, MEDIUM, HIGH, WARNING, CRITICAL), `description`, optional `title` |
 | NOTIFY / PUSH_ALERT | BACKEND | `alertType`, `severity`, `message`, optional `title`, optional `recipientScope=HOUSE_MEMBERS` |
 | CONDITION / CHECK_IF | BACKEND | `leftOperand`, `operator` (EQ, NE, GT, GTE, LT, LTE, IN, NOT_IN), `rightOperand`, `onTrue`, `onFalse` |
@@ -38,7 +41,8 @@ Installed handlers (`mission/execution/*Handler`) are the single source of execu
 - A failed step fails the Mission and skips the remaining steps, unless its Task has `required=false`: that Task becomes FAILED, its remaining steps SKIPPED, and execution continues with the next Task. Mission context accumulates every step output.
 - Cancel while a Robot step is in flight: no further step is dispatched; the Mission ends CANCELLED once the Robot reports, unless that was the final step and it succeeded. A late result after RECONCILING settles the step but never resumes later steps.
 - A navigation step that follows a Robot result is armed after that result commits, on the lease's single-threaded scheduler, after releasing the previous lease. If arming fails (authority expired, lease busy) the step fails as NAVIGATION_NOT_ARMED without ever being published; a never-armed command expires unpublished.
-- Not yet executable: PATROL_ZONE, DOCK, ANALYZE_VISION, READ_ENVIRONMENT, CAPTURE_MEDIA, PLAY_AUDIO, RECEIVE_COMMAND (no MQTT v2 contract). Input/output mappings are rejected; `retryCount` is never acted on (WAIT still requires 0).
+- Sensing and audio use the WAIT outbox (no lease). Success outputs are compact and fixed: READ_ENVIRONMENT `{sensors, sample_count, smoke, temperature, humidity, air_quality_raw}` (null when absent), ANALYZE_VISION `{mode, detected, count, max_confidence, recognition_status, person_id, unknown_person}`, PLAY_AUDIO `{mode, backend}`; CHECK_IF can branch on them (e.g. `smoke` GT 300).
+- Not yet executable: PATROL_ZONE, DOCK, CAPTURE_MEDIA (needs an upload path), RECEIVE_COMMAND. Input/output mappings are rejected; `retryCount` is never acted on (WAIT still requires 0).
 
 ## MQTT v2
 
