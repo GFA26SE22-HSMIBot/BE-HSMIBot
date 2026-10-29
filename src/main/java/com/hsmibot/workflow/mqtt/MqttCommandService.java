@@ -21,6 +21,7 @@ public class MqttCommandService {
  public record Publication(String payload,long expirySeconds){}
  private final GatewayCommandRepository commands;
  private final GatewayMessageRepository messages;
+ private final com.hsmibot.media.repository.MediaRepository media;
  private final MissionExecutionService execution;
  private final MqttSettings settings;
  private final MqttContract contract;
@@ -78,20 +79,36 @@ public class MqttCommandService {
     ||!c.getRobot().getRobotId().equals(m.getRobot().getRobotId())||n.path("missionId").asLong()!=m.getMissionId()||n.path("missionStepId").asLong()!=s.getMissionStepId())throw err(403,"MQTT_COMMAND_MISMATCH");
   boolean result="STEP_RESULT".equals(n.path("type").asText());
   if(result&&"SUCCEEDED".equals(n.path("status").asText())&&!(MqttContract.isWait(c)?"WAIT":c.getAction()).equals(MqttContract.successAction(n.path("output"))))throw MqttContract.invalid();
-  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"CAPTURE_MEDIA".equals(c.getAction())
-    &&n.path("output").path("media_id").asLong()!=contract.captureMediaId(c))throw MqttContract.invalid();
   String key="mqtt:"+(result?"result:":"received:")+c.getCommandId();String hash=hash(n);
   var old=messages.findByMessageId(key);
   if(old.isPresent()){if(!hash.equals(old.get().getPayloadHash()))throw err(409,"MQTT_RESULT_CONFLICT");return result?contract.resultAck(c):null;}
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"CAPTURE_MEDIA".equals(c.getAction()))validateCapture(c,n.path("output"));
   if("ACKED".equals(c.getStatus())&&!result)return null;
   if(!Set.of("DELIVERED","EXPIRED").contains(c.getStatus())||!Set.of("DISPATCHED","RUNNING","RECONCILING").contains(s.getStatus())||!Set.of("RUNNING","CANCEL_REQUESTED","RECONCILING").contains(m.getStatus()))throw err(409,"MQTT_STATE_INVALID");
   // Matching genuine terminal evidence can resolve uncertainty after deadline; never redispatch it.
   if(!result&&!now().isBefore(c.getExpiresAt())){execution.expire(c);return null;}
-  if(result){execution.complete(s,n.path("status").asText(),n.path("output").isNull()?null:n.path("output").toString(),n.path("error").isNull()?null:n.path("error").asText());c.setStatus("ACKED");c.setAckedAt(now());}
+  if(result){
+   if("CAPTURE_MEDIA".equals(c.getAction())){
+    var captured=media.lockById(contract.captureMediaId(c)).orElseThrow(MqttContract::invalid);
+    if("SUCCEEDED".equals(n.path("status").asText())&&"VIDEO".equals(captured.getMediaType()))captured.setDuration((int)Math.round(n.path("output").path("duration_seconds").asDouble()));
+    else if(!"SUCCEEDED".equals(n.path("status").asText())&&!"AVAILABLE".equals(captured.getUploadStatus())){captured.setUploadStatus("FAILED");captured.setUploadError("Capture did not complete");}
+   }
+   execution.complete(s,n.path("status").asText(),n.path("output").isNull()?null:n.path("output").toString(),n.path("error").isNull()?null:n.path("error").asText());c.setStatus("ACKED");c.setAckedAt(now());
+  }
   var receipt=new GatewayMessage();receipt.setMessageId(key);receipt.setRobot(c.getRobot());receipt.setMissionStep(s);receipt.setPayloadHash(hash);receipt.setAckStatus(result?s.getStatus():"DISPATCHED");receipt.setReceivedAt(now());messages.save(receipt);
   return result?contract.resultAck(c):null;
  }
  private GatewayCommand locked(Long id){execution.lock(commands.missionId(id).orElseThrow(MqttContract::invalid));return commands.lockById(id).orElseThrow(MqttContract::invalid);}
+ private void validateCapture(GatewayCommand command,JsonNode output){
+  var input=contract.captureInput(command);
+  if(output.path("media_id").asLong()!=input.path("media_id").asLong()||!output.path("mode").equals(input.path("mode")))throw MqttContract.invalid();
+  var captured=media.lockById(contract.captureMediaId(command)).orElseThrow(MqttContract::invalid);
+  if(!"AVAILABLE".equals(captured.getUploadStatus())||captured.getObjectKey()==null
+    ||!Objects.equals(captured.getMimeType(),output.path("mime_type").asText())
+    ||!Objects.equals(captured.getFileSize(),output.path("size_bytes").asLong())
+    ||captured.getMissionEvent()==null||captured.getMissionEvent().getMissionStep()==null
+    ||!Objects.equals(captured.getMissionEvent().getMissionStep().getMissionStepId(),command.getMissionStep().getMissionStepId()))throw MqttContract.invalid();
+ }
  private ApiException err(int status,String code){return new ApiException(HttpStatus.valueOf(status),code,"MQTT command/result không khớp trạng thái hoặc định danh Mission.");}
  private String hash(JsonNode n){var sorted=new TreeMap<String,JsonNode>();n.properties().forEach(e->sorted.put(e.getKey(),e.getValue()));try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(sorted.toString().getBytes(StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}
 }

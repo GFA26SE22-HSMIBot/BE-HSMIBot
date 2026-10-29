@@ -8,6 +8,9 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface MediaRepository extends JpaRepository<Media, Long> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from Media m where m.mediaId = :id")
+    Optional<Media> lockById(@Param("id") Long id);
     List<Media> findByAlertAlertId(Long alertId);
     List<Media> findByMissionEventMissionEventId(Long missionEventId);
     @Query("select m from Media m join m.missionEvent e join e.mission mi join mi.robot r join r.house h join HouseMember hm on hm.house = h " +

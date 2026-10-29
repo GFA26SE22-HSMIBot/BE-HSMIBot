@@ -1,5 +1,13 @@
 > Current architecture (2026-10-28): Mission-only execution, MQTT v2, 37 active entity tables; AwayMode and system settings retained. See [mission-only runtime](docs/mission-only-runtime.md). Earlier snapshots below are historical and do not authorize v1 runtime activation.
 
+> Capture media update (2026-10-29): BE and Robot FULL Gateway now implement Backend-reserved
+> SNAPSHOT/VIDEO capture, bounded upload retries and compact MQTT v2 completion. BE validates
+> stored AVAILABLE media ID/mode/MIME/size/step before accepting success; upload retries serialize
+> per Media row and Storage failure persists FAILED. Private content/download URLs enforce House
+> MEDIA policy. Budgets: snapshot 45 s, video duration + 75 s, plus 15 s transit. Robot setup is
+> `HSMIBot/ops/mqtt/CAPTURE-MEDIA.md`. No migration, live Storage, broker or hardware acceptance
+> is implied; consult the task report for actual automated test results.
+
 # HSMIBot API documentation conventions
 
 For every new or changed endpoint, define its OpenAPI contract alongside implementation.

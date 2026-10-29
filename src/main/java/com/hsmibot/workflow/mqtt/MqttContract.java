@@ -118,8 +118,11 @@ public class MqttContract {
     }
     /** The media_id the Backend reserved for this CAPTURE_MEDIA command. */
     public long captureMediaId(GatewayCommand c) {
+        return captureInput(c).path("media_id").asLong();
+    }
+    public JsonNode captureInput(GatewayCommand c) {
         var stored = json.readTree(c.getPayload());
-        return (stored.has("type") ? stored.path("input") : stored).path("media_id").asLong();
+        return stored.has("type") ? stored.path("input") : stored;
     }
     /** Navigation input is the payload until the first publication freezes the complete COMMAND body there. */
     public JsonNode navigationInput(GatewayCommand c) {

@@ -56,8 +56,8 @@ public class CaptureMediaHandler implements RobotStepHandler {
         if(mediaId>0)input.put("media_id",mediaId);
         int seconds=video&&StepChecks.config(step).get("durationSeconds") instanceof Number n?n.intValue():DEFAULT_VIDEO_SECONDS;
         if(video)input.put("duration_seconds",seconds);
-        // Capture plus a bounded HTTPS upload with retries; expiry adds transit margin on top.
-        int timeout=video?seconds+40:30;
+        // Capture plus a bounded upload with 3 attempts (same budget as the Robot); expiry adds transit margin.
+        int timeout=video?seconds+75:45;
         return new Command(input.toString(),timeout,timeout+15L,false);
     }
 }
