@@ -45,7 +45,7 @@ CREATE UNIQUE INDEX uq_mission_active_robot ON mission(robot_id)
  WHERE status IN ('QUEUED','RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING');
 
 DROP TRIGGER schedule_house_consistency ON schedule;
-DO $$ BEGIN EXECUTE format('UPDATE schedule s SET workflow_id=b.workflow_id FROM %I.house_workflow_binding b WHERE s.workflow_id IS NULL AND s.binding_id=b.binding_id',current_schema() || '_legacy_v39'); END $$;
+DO $$ BEGIN EXECUTE format('UPDATE schedule s SET workflow_id=b.workflow_id FROM %I.house_workflow_binding b WHERE s.workflow_id IS NULL AND s.binding_id=b.binding_id',current_schema() || '_legacy_v45'); END $$;
 ALTER TABLE schedule DROP CONSTRAINT ck_schedule_binding_or_workflow;
 ALTER TABLE schedule RENAME COLUMN binding_id TO legacy_binding_id;
 ALTER TABLE schedule ALTER COLUMN workflow_id SET NOT NULL;
@@ -65,7 +65,7 @@ CREATE TABLE gateway_command (
 );
 -- Never reuse a command id that might still exist in the robot's durable journal.
 DO $$ DECLARE highest bigint; BEGIN
- EXECUTE format('SELECT COALESCE(max(command_id),0) FROM %I.gateway_command',current_schema() || '_legacy_v39') INTO highest;
+ EXECUTE format('SELECT COALESCE(max(command_id),0) FROM %I.gateway_command',current_schema() || '_legacy_v45') INTO highest;
  PERFORM setval(pg_get_serial_sequence('gateway_command','command_id'),GREATEST(highest+1,1),false);
 END $$;
 CREATE INDEX ix_gateway_mqtt_pending ON gateway_command(transport,status,command_id);
