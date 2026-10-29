@@ -1,13 +1,20 @@
 # Usernames are public labels, not credentials. No anonymous or wildcard grants.
 # Exactly ONE Backend principal may have command write access in this broker namespace.
+# Telemetry uses its own write-only robot principal; it can never publish receipts or results.
 user hsmibot-backend-active
-topic write hsmibot/v1/robots/hsmibot/commands
-topic read hsmibot/v1/robots/hsmibot/command-acks
-topic read hsmibot/v1/robots/hsmibot/step-results
-topic write hsmibot/v1/robots/hsmibot/result-acks
+topic write hsmibot/v2/robots/hsmibot/commands
+topic read hsmibot/v2/robots/hsmibot/command-acks
+topic read hsmibot/v2/robots/hsmibot/step-results
+topic write hsmibot/v2/robots/hsmibot/result-acks
+topic write hsmibot/v2/robots/hsmibot/cancels
+topic read hsmibot/v2/robots/hsmibot/telemetry
 
 user hsmibot-robot
-topic read hsmibot/v1/robots/hsmibot/commands
-topic write hsmibot/v1/robots/hsmibot/command-acks
-topic write hsmibot/v1/robots/hsmibot/step-results
-topic read hsmibot/v1/robots/hsmibot/result-acks
+topic read hsmibot/v2/robots/hsmibot/commands
+topic write hsmibot/v2/robots/hsmibot/command-acks
+topic write hsmibot/v2/robots/hsmibot/step-results
+topic read hsmibot/v2/robots/hsmibot/result-acks
+topic read hsmibot/v2/robots/hsmibot/cancels
+
+user hsmibot-robot-telemetry
+topic write hsmibot/v2/robots/hsmibot/telemetry

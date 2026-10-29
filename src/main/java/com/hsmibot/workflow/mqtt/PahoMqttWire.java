@@ -75,16 +75,22 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
     @Override public void connectComplete(boolean reconnect,String uri) {
         connecting=false;
         try {
-            var subscriptions=new MqttSubscription[]{new MqttSubscription(settings.commandAcks(),1),new MqttSubscription(settings.results(),1)};
+            var subscriptions=new MqttSubscription[]{new MqttSubscription(settings.commandAcks(),1),
+                    new MqttSubscription(settings.results(),1),new MqttSubscription(settings.telemetry(),0)};
             for(var subscription:subscriptions) {subscription.setRetainAsPublished(true);subscription.setRetainHandling(2);}
             client.subscribe(subscriptions,null,new MqttActionListener() {
                 @Override public void onSuccess(IMqttToken token) {
-                    subscribed=java.util.Arrays.stream(token.getGrantedQos()).allMatch(q->q==1);
+                    subscribed=commandSubscriptionsGranted(token.getGrantedQos());
                     if (!subscribed) log.error("MQTT subscription denied or QoS 1 unavailable");
+                    else if (token.getGrantedQos()[2]>=0x80) log.warn("MQTT telemetry subscription denied; robot status unavailable");
                 }
                 @Override public void onFailure(IMqttToken token,Throwable error) { subscribed=false; log.error("MQTT subscription failed"); }
             },null);
         } catch (MqttException e) { subscribed=false; log.error("MQTT subscription deferred"); }
+    }
+    /** Command receipts/results require QoS 1; a denied telemetry subscription only loses display state. */
+    public static boolean commandSubscriptionsGranted(int[] granted) {
+        return granted.length==3 && granted[0]==1 && granted[1]==1;
     }
     @Override public void messageArrived(String topic,MqttMessage message) throws Exception {
         try { inbound.accept(topic,message.getPayload(),message.isRetained(),message.getQos(),this); }
