@@ -47,7 +47,16 @@ public class AlertDistributionService {
         boolean accessible = members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)
                 .stream().anyMatch(m -> m.getAccount() != null && m.getAccount().getAccountId().equals(accountId));
         if (!accessible) throw error(403, "HOUSE_ACCESS_DENIED", "Bạn không có quyền trong House của Robot.");
+        return distributeMissionEvent(event);
+    }
 
+    /** Mission NOTIFY/PUSH_ALERT path: the Mission start already authorized its requester and holds the House lock. */
+    @Transactional
+    public AlertDispatchResponse distributeMissionEvent(MissionEvent event) {
+        if (event.getMission() == null || event.getMission().getRobot() == null || event.getMission().getRobot().getHouse() == null)
+            throw error(409, "ALERT_HOUSE_UNRESOLVED", "Mission Event chưa xác định được House của Robot.");
+        var house = event.getMission().getRobot().getHouse();
+        Long missionEventId = event.getMissionEventId();
         var existing = alerts.findByMissionEventMissionEventId(missionEventId);
         if (existing.isPresent())
             return result(existing.get(), house.getHouseId(), true, false);

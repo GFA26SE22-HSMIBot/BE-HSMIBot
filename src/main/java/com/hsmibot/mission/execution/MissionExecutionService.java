@@ -33,13 +33,14 @@ public class MissionExecutionService {
  private final MqttSettings mqtt;
  private final JsonMapper json;
  private final Clock clock;
- private final com.hsmibot.mapping.repository.MapRepository maps;
- private final com.hsmibot.mapping.repository.EndpointRepository endpoints;
+ private final StepHandlerRegistry handlers;
  private final com.hsmibot.workflow.mqtt.MqttContract contract;
  private final com.hsmibot.workflow.mqtt.MqttCancelPublisher cancels;
  // Lazy: the lease depends on MqttCommandService, which depends on this service.
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.NavigationLease> lease;
+ private final org.springframework.beans.factory.ObjectProvider<MissionNavigationArming> arming;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
+ private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
  public static final List<String> ACTIVE=List.of("QUEUED","RUNNING","PAUSED","CANCEL_REQUESTED","RECONCILING");
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
  public void requireFree(Long robotId){
@@ -69,56 +70,119 @@ public class MissionExecutionService {
   if(member.getRole()!=MemberRole.OWNER&&(m.getRequestedBy()==null||!accountId.equals(m.getRequestedBy().getAccountId())))
    throw error(403,"MISSION_CONTROL_DENIED","MEMBER chỉ điều khiển Mission do mình tạo.");
  }
+ /** Validates every enabled step before anything runs, then executes them in order (Task, then Step sequence). */
  public void start(Long accountId,Long id){
   var m=lock(id);control(accountId,m);
   if(!"QUEUED".equals(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Chỉ bắt đầu Mission QUEUED.");
   var enabled=steps.ordered(id).stream().filter(s->"PENDING".equals(s.getStatus())).toList();
   if(enabled.isEmpty())throw error(409,"WORKFLOW_NOT_EXECUTABLE","Mission không có Step thực thi.");
-  boolean navigation=enabled.size()==1&&isNavigation(enabled.getFirst());
-  if(enabled.size()!=1||!(navigation||isWait(enabled.getFirst())))
-   throw error(409,"MQTT_SLICE_UNSUPPORTED","MQTT hiện hỗ trợ một Step: CONDITION/WAIT duration_seconds=1 hoặc NAVIGATE/MOVE_TO_POINT.");
-  if(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId()))
+  var views=enabled.stream().map(this::view).toList();
+  var robotSteps=new ArrayList<StepView>();
+  for(var v:views){
+   var h=handlers.find(v.stepType(),v.action()).orElseThrow(()->error(409,"WORKFLOW_ACTION_NOT_EXECUTABLE","Chưa có handler thực thi: "+v.stepType()+"/"+v.action()+" (Step '"+v.name()+"')."));
+   var problems=h.validate(v,views);
+   if(!problems.isEmpty())throw error(409,"WORKFLOW_STATIC_CONFIG_INVALID","Step '"+v.name()+"': "+problems.getFirst());
+   if(h instanceof RobotStepHandler)robotSteps.add(v);
+  }
+  if(!robotSteps.isEmpty()&&(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId())))
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
-  if(navigation&&!mqtt.navigationAuthorized())
+  if(robotSteps.stream().anyMatch(v->robot(v).navigation())&&!mqtt.navigationAuthorized())
    throw error(409,"NAVIGATION_DISABLED","Điều hướng MQTT chưa được cấp quyền có thời hạn.");
-  var s=enabled.getFirst();var d=json.readValue(s.getInputData(),StepView.class);
+  // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
+  for(var v:robotSteps)robot(v).command(m,v);
+  m.setStatus("RUNNING");m.setStartedAt(now());
+  advance(m,false);
+ }
+ private StepView view(MissionStep s){return json.readValue(s.getInputData(),StepView.class);}
+ private RobotStepHandler robot(StepView v){return (RobotStepHandler)handlers.require(v.stepType(),v.action());}
+ /** Runs backend steps inline until a robot step is dispatched or the Mission ends. */
+ private void advance(Mission m,boolean afterRobotResult){
+  while("RUNNING".equals(m.getStatus())){
+   var next=steps.ordered(m.getMissionId()).stream().filter(s->"PENDING".equals(s.getStatus())).findFirst();
+   if(next.isEmpty()){finish(m,"COMPLETED",null);return;}
+   var s=next.get();var v=view(s);var h=handlers.require(v.stepType(),v.action());
+   if(h instanceof RobotStepHandler r){if(dispatch(m,s,v,r,afterRobotResult))return;continue;}
+   var t=s.getMissionTask();if("PENDING".equals(t.getStatus())){t.setStatus("RUNNING");t.setStartedAt(now());}
+   s.setStatus("RUNNING");s.setStartedAt(now());
+   BackendStepHandler.Outcome outcome;
+   try{outcome=((BackendStepHandler)h).execute(s,v,MissionContext.restore(steps.ordered(m.getMissionId()),json));}
+   catch(com.hsmibot.common.api.ApiException|IllegalArgumentException e){outcome=BackendStepHandler.Outcome.failure(e.getMessage());}
+   String status=outcome.succeeded()?"COMPLETED":"FAILED";
+   if(!settle(m,s,status,outcome.output(),outcome.error())){finish(m,status,outcome.error());return;}
+   if(outcome.next()!=null)branch(m,s,outcome.next());
+  }
+ }
+ /** Creates the step's GatewayCommand; false when the step could not be dispatched and was settled as FAILED. */
+ private boolean dispatch(Mission m,MissionStep s,StepView v,RobotStepHandler r,boolean afterRobotResult){
+  RobotStepHandler.Command cmd;
+  try{
+   if(r.navigation()&&!mqtt.navigationAuthorized())throw error(409,"NAVIGATION_DISABLED","Điều hướng MQTT chưa được cấp quyền có thời hạn.");
+   cmd=r.command(m,v);
+  }catch(com.hsmibot.common.api.ApiException e){
+   if(!settle(m,s,"FAILED",null,e.getMessage()))finish(m,"FAILED",e.getMessage());
+   return false;
+  }
   var c=new GatewayCommand();c.setRobot(m.getRobot());c.setMissionStep(s);c.setCommandKey("mission-step:"+s.getMissionStepId());
-  c.setAction(s.getAction());c.setStatus("QUEUED");c.setCreatedAt(now());
-  int timeout=d.timeoutSeconds()==null?120:d.timeoutSeconds();
-  if(navigation){
-   var input=navigationInput(m,d,timeout);c.setPayload(input.toString());
-   // Expiry adds transit margin; the Robot fences its own goal at timeout_seconds.
-   c.setExpiresAt(now().plusSeconds(timeout+10L));
-  }else{c.setPayload(s.getInputData());c.setExpiresAt(now().plusSeconds(timeout));}
-  commands.saveAndFlush(c);
-  s.setStatus("QUEUED");m.setStatus("RUNNING");m.setStartedAt(now());
-  if(navigation)lease.getObject().start(m.getMissionId(),c.getCommandId(),timeout);
+  c.setAction(s.getAction());c.setStatus("QUEUED");c.setCreatedAt(now());c.setPayload(cmd.payload());c.setExpiresAt(now().plusSeconds(cmd.expirySeconds()));
+  commands.saveAndFlush(c);s.setStatus("QUEUED");
+  if(!cmd.navigation())return true;
+  // A Robot-result transaction must not arm inline: the previous step's lease may still be renewing.
+  if(afterRobotResult)arming.getObject().afterCommit(m.getMissionId(),c.getCommandId(),cmd.timeoutSeconds());
+  else lease.getObject().start(m.getMissionId(),c.getCommandId(),cmd.timeoutSeconds());
+  return true;
  }
- private boolean isNavigation(MissionStep s){return "NAVIGATE".equals(s.getStepType())&&"MOVE_TO_POINT".equals(s.getAction());}
- /** Resolve the snapshot's endpointKey on the House's READY Map into the Robot's absolute map pose. */
- private tools.jackson.databind.JsonNode navigationInput(Mission m,StepView d,int timeout){
-  if(timeout<1||timeout>120)throw error(409,"NAVIGATION_TIMEOUT_UNSUPPORTED","MOVE_TO_POINT cần timeoutSeconds 1..120.");
-  if(!(d.staticConfig().get("endpointKey") instanceof String key)||key.isBlank())throw error(409,"WORKFLOW_ENDPOINT_NOT_FOUND","endpointKey là bắt buộc.");
-  var map=maps.findByHouseHouseId(m.getRobot().getHouse().getHouseId()).filter(x->"READY".equals(x.getStatus()))
-   .orElseThrow(()->error(409,"ROBOT_MAP_UNAVAILABLE","House chưa có Map READY."));
-  var endpoint=endpoints.findByMapMapIdAndEndpointKey(map.getMapId(),key).filter(e->"ACTIVE".equals(e.getStatus()))
-   .orElseThrow(()->error(409,"WORKFLOW_ENDPOINT_NOT_FOUND","Endpoint không tồn tại hoặc không ACTIVE trên Map của House."));
-  if(endpoint.getFrameId()!=null&&!"map".equals(endpoint.getFrameId()))throw error(409,"NAVIGATION_FRAME_UNSUPPORTED","Endpoint phải thuộc frame map.");
-  double yaw=endpoint.getOrientation()==null?0:endpoint.getOrientation().doubleValue();
-  double speed=d.staticConfig().get("maxSpeed") instanceof Number n?n.doubleValue():0.1;
-  var input=json.createObjectNode().put("x",endpoint.getPositionX().doubleValue()).put("y",endpoint.getPositionY().doubleValue())
-   .put("yaw",Math.atan2(Math.sin(yaw),Math.cos(yaw))).put("timeout_seconds",timeout).put("frame_id","map")
-   .put("max_speed",Math.min(speed,0.2)); // the Robot enforces 0.2 m/s; never request more
-  try{return com.hsmibot.workflow.mqtt.NavigationPayload.validate(input);}
-  catch(com.hsmibot.common.api.ApiException e){throw error(409,"NAVIGATION_TARGET_INVALID","Tọa độ hoặc tốc độ Endpoint vượt giới hạn điều hướng.");}
+ /** Records a step outcome; returns whether the Mission may continue (success, or failure inside a non-required Task). */
+ private boolean settle(Mission m,MissionStep s,String status,String output,String errorMessage){
+  s.setStatus(status);s.setOutputData(output);s.setErrorMessage(errorMessage);s.setCompletedAt(now());
+  var t=s.getMissionTask();if(output!=null)t.setOutputData(output);
+  var ctx=json.readValue(m.getContextJson()==null||m.getContextJson().isBlank()?"{}":m.getContextJson(),new tools.jackson.core.type.TypeReference<LinkedHashMap<String,Object>>(){});
+  @SuppressWarnings("unchecked") var outputs=ctx.get("steps") instanceof Map<?,?> old?new LinkedHashMap<>((Map<String,Object>)old):new LinkedHashMap<String,Object>();
+  outputs.put(s.getMissionStepId().toString(),output==null?"null":output);ctx.put("steps",outputs);m.setContextJson(json.writeValueAsString(ctx));
+  if("COMPLETED".equals(status)){settleTasks(m);return true;}
+  t.setStatus(status);t.setErrorMessage(errorMessage);t.setCompletedAt(now());
+  if(!"FAILED".equals(status)||required(t))return false;
+  for(var x:steps.ordered(m.getMissionId()))if(x.getMissionTask().getMissionTaskId().equals(t.getMissionTaskId())&&"PENDING".equals(x.getStatus())){x.setStatus("SKIPPED");x.setCompletedAt(now());}
+  return true;
  }
- private boolean isWait(MissionStep s){
-  var d=json.readValue(s.getInputData(),StepView.class);var config=d.staticConfig();
-  Object duration=config.get("duration_seconds");
-  return "CONDITION".equals(s.getStepType())&&"WAIT".equals(s.getAction())
-   &&duration instanceof Number n&&n.doubleValue()==1&&!(n instanceof Float)&&!(n instanceof Double)
-   &&config.keySet().stream().allMatch(k->Set.of("schemaVersion","duration_seconds").contains(k))
-   &&d.inputContract().isEmpty()&&d.outputMapping().isEmpty()&&(d.retryCount()==null||d.retryCount()==0);
+ private boolean required(MissionTask t){
+  if(t.getInputData()==null)return true;
+  var required=json.readValue(t.getInputData(),TaskView.class).required();
+  return required==null||required;
+ }
+ /** A Task ends once all its steps have: FAILED if any failed, SKIPPED if none ran, otherwise COMPLETED. */
+ private void settleTasks(Mission m){
+  var all=steps.ordered(m.getMissionId());
+  for(var t:tasks.findByMissionMissionIdOrderBySequenceNo(m.getMissionId())){
+   if(STEP_DONE.contains(t.getStatus()))continue;
+   var own=all.stream().filter(x->x.getMissionTask().getMissionTaskId().equals(t.getMissionTaskId())).toList();
+   if(own.stream().anyMatch(x->!STEP_DONE.contains(x.getStatus())))continue;
+   t.setStatus(own.stream().anyMatch(x->"FAILED".equals(x.getStatus()))?"FAILED":own.stream().allMatch(x->"SKIPPED".equals(x.getStatus()))?"SKIPPED":"COMPLETED");
+   t.setCompletedAt(now());
+  }
+ }
+ /** Applies a CHECK_IF target: skip forward to the named step, complete (END) or fail the Mission. */
+ private void branch(Mission m,MissionStep current,String target){
+  if(BranchTarget.CONTINUE.equals(target))return;
+  if(BranchTarget.FAIL.equals(target)){finish(m,"FAILED","CHECK_IF '"+view(current).name()+"' yêu cầu dừng Mission.");return;}
+  var pending=steps.ordered(m.getMissionId()).stream().filter(x->"PENDING".equals(x.getStatus())).toList();
+  int index=BranchTarget.END.equals(target)?pending.size():BranchTarget.find(target,pending.stream().map(this::view).toList());
+  if(index<0){finish(m,"FAILED","Không tìm thấy Step đích '"+target+"' phía sau CHECK_IF.");return;}
+  for(int i=0;i<index;i++){var x=pending.get(i);x.setStatus("SKIPPED");x.setCompletedAt(now());}
+  settleTasks(m);
+ }
+ /** Arms a navigation step queued by a Robot-result transaction; called by {@link MissionNavigationArming}. */
+ public void armQueuedNavigation(Long missionId,Long commandId,int timeoutSeconds){
+  var m=lock(missionId);var c=commands.lockById(commandId).orElseThrow();
+  if(!"RUNNING".equals(m.getStatus())||!"QUEUED".equals(c.getStatus())||c.getAttempts()!=0)return;
+  if(!mqtt.navigationAuthorized())throw error(409,"NAVIGATION_DISABLED","Điều hướng MQTT chưa được cấp quyền có thời hạn.");
+  lease.getObject().start(missionId,commandId,timeoutSeconds);
+ }
+ /** The queued navigation was never published; fail its step without any Robot effect. */
+ public void navigationNotArmed(Long missionId,Long commandId,String reason){
+  var m=lock(missionId);var c=commands.lockById(commandId).orElseThrow();
+  if(!"RUNNING".equals(m.getStatus())||!"QUEUED".equals(c.getStatus())||c.getAttempts()!=0)return;
+  c.setStatus("CANCELED");
+  if(settle(m,c.getMissionStep(),"FAILED",null,reason))advance(m,true);else finish(m,"FAILED",reason);
  }
  public void cancel(Long accountId,Long id,String reason){
   // Authorize, then stop renewal before taking DB locks: the renewal holds its monitor while locking this Mission.
@@ -140,16 +204,19 @@ public class MissionExecutionService {
   }
  }
  public void unsupportedControl(Long accountId,Long id){control(accountId,lock(id));throw error(409,"MISSION_PAUSE_UNSUPPORTED","Chưa hỗ trợ pause/resume Robot.");}
+ /** Genuine Robot terminal evidence for the step's command; a RUNNING Mission continues with its next step. */
  public void complete(MissionStep s,String wireStatus,String output,String errorMessage){
   var m=s.getMissionTask().getMission();
   // Only a requested cancel turns the Robot's CANCELED_BY_BACKEND failure into CANCELLED.
   boolean canceled="FAILED".equals(wireStatus)&&com.hsmibot.workflow.mqtt.MqttContract.CANCELED_BY_BACKEND.equals(errorMessage)
    &&"CANCEL_REQUESTED".equals(m.getStatus());
   var status=canceled?"CANCELLED":"SUCCEEDED".equals(wireStatus)?"COMPLETED":"FAILED";
-  s.setStatus(status);s.setOutputData(output);s.setErrorMessage(errorMessage);s.setCompletedAt(now());
-  var t=s.getMissionTask();t.setStatus(status);t.setCompletedAt(now());t.setOutputData(output);t.setErrorMessage(errorMessage);
-  m.setContextJson(json.writeValueAsString(Map.of("steps",Map.of(s.getMissionStepId().toString(),output==null?"null":output))));
-  finish(m,status,errorMessage);
+  if(!settle(m,s,status,output,errorMessage)){finish(m,status,errorMessage);return;}
+  if("RUNNING".equals(m.getStatus())){advance(m,true);return;}
+  // A final-step success still wins a cancel race; otherwise nothing further is dispatched.
+  if(steps.ordered(m.getMissionId()).stream().noneMatch(x->"PENDING".equals(x.getStatus())))finish(m,"COMPLETED",null);
+  else if("CANCEL_REQUESTED".equals(m.getStatus()))finish(m,"CANCELLED",m.getErrorMessage());
+  else finish(m,"FAILED","Step kết thúc sau đối soát; không tự chạy tiếp các Step còn lại.");
  }
  public void expire(GatewayCommand c){
   c.setStatus("EXPIRED");var s=c.getMissionStep();var m=s.getMissionTask().getMission();
@@ -158,8 +225,9 @@ public class MissionExecutionService {
  }
  private void finish(Mission m,String status,String message){
   m.setStatus(status);m.setErrorMessage(message);m.setCompletedAt(now());if("CANCELLED".equals(status))m.setCancelledAt(now());
-  for(var s:steps.ordered(m.getMissionId()))if(!Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED").contains(s.getStatus())){s.setStatus("CANCELLED".equals(status)?"CANCELLED":"SKIPPED");s.setCompletedAt(now());}
-  for(var t:tasks.findByMissionMissionIdOrderBySequenceNo(m.getMissionId()))if(!Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED").contains(t.getStatus())){t.setStatus(status);t.setCompletedAt(now());}
+  for(var s:steps.ordered(m.getMissionId()))if(!STEP_DONE.contains(s.getStatus())){s.setStatus("CANCELLED".equals(status)?"CANCELLED":"SKIPPED");s.setCompletedAt(now());}
+  if("COMPLETED".equals(status)){settleTasks(m);return;}
+  for(var t:tasks.findByMissionMissionIdOrderBySequenceNo(m.getMissionId()))if(!STEP_DONE.contains(t.getStatus())){t.setStatus(status);t.setCompletedAt(now());}
  }
  @Transactional(readOnly=true) public com.hsmibot.mission.api.MissionDtos.View currentView(Long accountId,Long id){
   var m=missions.findById(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));control(accountId,m);

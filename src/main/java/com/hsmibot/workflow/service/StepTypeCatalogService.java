@@ -9,6 +9,7 @@ import java.util.*;
 
 @Service
 public class StepTypeCatalogService {
+    private static final List<String> SEVERITIES = List.of("INFO", "LOW", "MEDIUM", "HIGH", "WARNING", "CRITICAL");
     private final StepCapabilityRegistry execution;
 
     public StepTypeCatalogService(StepCapabilityRegistry execution) {
@@ -24,9 +25,9 @@ public class StepTypeCatalogService {
                 action("READ_ENVIRONMENT", "Đọc cảm biến môi trường.", field("sensors", "array", true, List.of("SMOKE", "TEMPERATURE", "HUMIDITY", "AIR_QUALITY")), field("duration_seconds", "number", false, null, 1.0, 3600.0, null), field("sample_interval_ms", "number", false, null, 50.0, 60000.0, null))),
             type("EXECUTE_ACTION", "Thực hiện hành động", action("CAPTURE_MEDIA", "Chụp/quay media.", field("mode", "string", true, List.of("SNAPSHOT", "VIDEO", "STREAM")), field("duration_seconds", "number", false, null, 1.0, 60.0, null), field("storage_required", "boolean", false)),
                 action("PLAY_AUDIO", "Phát âm thanh hoặc TTS.", field("mode", "string", true, List.of("WONDERECHO_PRESET", "TTS", "SIREN")), field("content", "string", false, null, null, null, 500))),
-            type("NOTIFY", "Thông báo", action("PUSH_ALERT", "Tạo và phân phối cảnh báo.", field("alert_type", "string", true), field("severity", "string", true), field("message", "string", true)),
-                action("LOG_EVENT", "Ghi Mission Event.", field("event_type", "string", true), field("severity", "string", true), field("description", "string", true))),
-            type("CONDITION", "Điều kiện và chờ", action("CHECK_IF", "Kiểm tra điều kiện workflow.", field("left_operand", "string", true), field("operator", "string", true, List.of("EQ", "NE", "GT", "GTE", "LT", "LTE", "IN", "NOT_IN")), field("right_operand", "object", true), field("on_true", "string", true), field("on_false", "string", true)),
+            type("NOTIFY", "Thông báo", action("PUSH_ALERT", "Tạo Mission Event và phân phối cảnh báo in-app tới thành viên House.", field("alertType", "string", true, null, null, null, 80), field("severity", "string", true, SEVERITIES), field("message", "string", true, null, null, null, 1000), field("title", "string", false, null, null, null, 255)),
+                action("LOG_EVENT", "Ghi Mission Event.", field("eventType", "string", true, null, null, null, 80), field("severity", "string", true, SEVERITIES), field("description", "string", true, null, null, null, 2000), field("title", "string", false, null, null, null, 255))),
+            type("CONDITION", "Điều kiện và chờ", action("CHECK_IF", "So sánh output Step trước với giá trị cố định rồi rẽ nhánh về phía sau (CONTINUE, END, FAIL, tên Step hoặc step:<stepId>).", field("leftOperand", "string", true, null, null, null, 200), field("operator", "string", true, List.of("EQ", "NE", "GT", "GTE", "LT", "LTE", "IN", "NOT_IN")), field("rightOperand", "object", true), field("onTrue", "string", true, null, null, null, 255), field("onFalse", "string", true, null, null, null, 255)),
                 action("WAIT", "Chờ trong một khoảng thời gian.", field("duration_seconds", "integer", true, null, 1.0, 1.0, null))),
             type("COMMUNICATE", "Giao tiếp", action("RECEIVE_COMMAND", "Nhận lệnh từ nguồn giao tiếp.", field("input_type", "string", true, List.of("TEXT", "VOICE"))))
         );

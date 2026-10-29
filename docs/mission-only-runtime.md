@@ -13,12 +13,32 @@ One House owns one Map and multiple house-specific Workflows. A manual or schedu
 ## HTTP
 
 - POST `/api/houses/{houseId}/missions`: required `robotId`, `workflowId`, `name`, `type`; optional priority and MANUAL trigger. The Workflow determines effective mission type. Coordinate overrides are rejected. Existing Idempotency-Key is scoped to robot and account.
-- POST `/api/missions/{id}/start`: starts the existing Mission. MQTT executes exactly one enabled step: CONDITION/WAIT with integer duration_seconds=1, or NAVIGATE/MOVE_TO_POINT. Other actions return MQTT_SLICE_UNSUPPORTED before dispatch. MQTT disabled/unconfigured returns ROBOT_EXECUTION_UNAVAILABLE.
+- POST `/api/missions/{id}/start`: validates every enabled step with its execution handler before anything runs, then executes the steps sequentially (Task order, then Step order). A step without a handler returns 409 WORKFLOW_ACTION_NOT_EXECUTABLE and an invalid config 409 WORKFLOW_STATIC_CONFIG_INVALID; the Mission stays QUEUED. Robot steps need MQTT for this robot (else 503 ROBOT_EXECUTION_UNAVAILABLE); backend-only Missions run without MQTT. See "Multi-step execution" below.
 - MOVE_TO_POINT additionally requires `MQTT_NAVIGATION_ENABLED=true` and a reviewed `MQTT_NAVIGATION_AUTHORITY_UNTIL` at most 24 h ahead (else 409 NAVIGATION_DISABLED). Backend resolves the snapshot's `endpointKey` on the House's READY Map into an absolute map pose `{x,y,yaw}`, requests `max_speed ≤ 0.2` (default 0.1) and `timeout_seconds` 1..120. A dedicated 50 ms lease, holding one PostgreSQL advisory-lock session, republishes the identical frozen COMMAND with MQTT 5 expiry 1 s; the Robot stops when renewals stop. Lease loss fences the Mission RECONCILING until genuine Robot evidence.
 - POST `/api/houses/{houseId}/robots` (OWNER) registers a robot (OFFLINE, attached to the House's READY Map); GET `/api/houses/{houseId}/robots` lists them. GET `/api/robots/{id}/status` and `/api/houses/{houseId}/robots/status` return display-only online/pose/battery/navigation state from MQTT telemetry.
 - GET `/api/missions/{id}` and `/execution`: current Mission, task/step snapshots, outputs, errors and context. House HISTORY policy applies to reads.
 - POST `/api/missions/{id}/cancel`: unsent work cancels locally. Sent work becomes CANCEL_REQUESTED and retains robot occupancy until genuine terminal evidence. For navigation, cancel stops the lease before taking DB locks and, after commit, publishes CANCEL (every 500 ms for at most 10 s). The Robot answers FAILED/`CANCELED_BY_BACKEND`, which becomes CANCELLED; any other failure stays FAILED. Successful final-step completion can win the cancellation race.
 - Pause/resume remain explicitly unsupported. Removed: workflow-runs, workflow-library/binding, ownership and Web Push routes, Mission `/history` and `/execution/history`. Completed Missions/steps and MissionEvents remain readable; historical audit tables are in the archive.
+
+## Multi-step execution
+
+Installed handlers (`mission/execution/*Handler`) are the single source of executability: `/api/step-types` and `/api/workflow-capabilities` report `executable` from them, owners come from `CapabilityRegistry`, and Workflow activation uses the same handler validation for every non-NAVIGATE step.
+
+| StepType / Action | Owner | Static config (camelCase, as written by FE and seeds) |
+| --- | --- | --- |
+| CONDITION / WAIT | ROBOT | `duration_seconds` or `durationSeconds`, integer 1 |
+| NAVIGATE / MOVE_TO_POINT | ROBOT | `endpointKey`, optional `maxSpeed` (capped at 0.2), timeoutSeconds 1..120 |
+| NOTIFY / LOG_EVENT | BACKEND | `eventType` (A-Z0-9_), `severity` (INFO, LOW, MEDIUM, HIGH, WARNING, CRITICAL), `description`, optional `title` |
+| NOTIFY / PUSH_ALERT | BACKEND | `alertType`, `severity`, `message`, optional `title`, optional `recipientScope=HOUSE_MEMBERS` |
+| CONDITION / CHECK_IF | BACKEND | `leftOperand`, `operator` (EQ, NE, GT, GTE, LT, LTE, IN, NOT_IN), `rightOperand`, `onTrue`, `onFalse` |
+
+- Robot steps run one at a time: each gets its own GatewayCommand when the previous step ends. Backend steps run inside the same transaction that started the Mission or recorded the previous Robot result.
+- LOG_EVENT writes a MissionEvent (source MISSION). PUSH_ALERT also creates an Alert with IN_APP recipients using the existing House distribution rules. Both are idempotent per MissionStep.
+- CHECK_IF compares a prior output with a literal, never evaluating expressions. `leftOperand` is a dotted field searched from the latest completed output backwards, or `steps.<definitionStepId>.output.<field>`. A missing operand or mismatched types fails the step. Targets are CONTINUE, END (complete, skip the rest), FAIL, the exact name of a later step or `step:<definitionStepId>`; jumps only move forward and skipped steps become SKIPPED.
+- A failed step fails the Mission and skips the remaining steps, unless its Task has `required=false`: that Task becomes FAILED, its remaining steps SKIPPED, and execution continues with the next Task. Mission context accumulates every step output.
+- Cancel while a Robot step is in flight: no further step is dispatched; the Mission ends CANCELLED once the Robot reports, unless that was the final step and it succeeded. A late result after RECONCILING settles the step but never resumes later steps.
+- A navigation step that follows a Robot result is armed after that result commits, on the lease's single-threaded scheduler, after releasing the previous lease. If arming fails (authority expired, lease busy) the step fails as NAVIGATION_NOT_ARMED without ever being published; a never-armed command expires unpublished.
+- Not yet executable: PATROL_ZONE, DOCK, ANALYZE_VISION, READ_ENVIRONMENT, CAPTURE_MEDIA, PLAY_AUDIO, RECEIVE_COMMAND (no MQTT v2 contract). Input/output mappings are rejected; `retryCount` is never acted on (WAIT still requires 0).
 
 ## MQTT v2
 
