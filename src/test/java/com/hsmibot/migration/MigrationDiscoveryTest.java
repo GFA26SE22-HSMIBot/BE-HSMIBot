@@ -17,7 +17,7 @@ class MigrationDiscoveryTest {
     @Test void packagedMigrationsHaveUniqueOrderedVersionsAndKeepAppliedAdminV34() {
         var info=Flyway.configure().dataSource("jdbc:h2:mem:migration_discovery","sa","")
                 .locations("classpath:db/migration").load().info().all();
-        assertThat(Arrays.stream(info).map(m->m.getVersion().getVersion()).toList()).containsExactlyElementsOf(APPLIED);
+        assertThat(Arrays.stream(info).map(m->m.getVersion().getVersion()).toList()).containsExactlyElementsOf(Stream.concat(APPLIED.stream(),Stream.of("48")).toList());
         assertThat(info[APPLIED.indexOf("34")].getScript()).isEqualTo("V34__single_system_admin.sql");
         assertThat(info[APPLIED.indexOf("34")].getChecksum()).isEqualTo(2022882591);
         assertThat(info[APPLIED.indexOf("44")].getScript()).isEqualTo("V44__seed_core_workflow_flow1_after_repair.sql");
