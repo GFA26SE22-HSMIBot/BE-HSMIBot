@@ -48,6 +48,8 @@ public class MediaUploadService {
         if ("AVAILABLE".equals(current.getUploadStatus()) && current.getObjectKey() != null) {
             return MediaResponse.from(current);
         }
+        // Removed by retention: a late Robot retry must not bring the evidence back.
+        if ("DELETED".equals(current.getUploadStatus())) throw new ApiException(HttpStatus.CONFLICT, "MEDIA_DELETED", "Media đã bị xóa.");
         Media upload = begin(current, robotId, association, file.getContentType().toLowerCase(Locale.ROOT), file.getSize());
         String objectKey = upload.getObjectKey();
         try {
@@ -110,6 +112,7 @@ public class MediaUploadService {
         m.setUploadStatus("AVAILABLE");
         m.setUploadError(null);
         m.setUploadedAt(LocalDateTime.now(ZoneOffset.UTC));
+        MediaRetentionPolicy.refresh(m); // retention counts from the successful upload
         return media.save(m);
     }
 

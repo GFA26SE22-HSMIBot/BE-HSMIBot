@@ -50,6 +50,30 @@ public class SupabaseMediaStorage {
         return new Download(Objects.requireNonNullElse(response.getBody(), new byte[0]),
                 contentType == null ? MediaType.APPLICATION_OCTET_STREAM_VALUE : contentType);
     }
+    public enum Deletion { DELETED, ALREADY_ABSENT }
+
+    /**
+     * Deletes one object through the Storage API. Returns only when Storage confirmed the deletion (2xx) or reported
+     * the object as missing; every other answer throws, so the caller keeps its metadata and retries later.
+     */
+    public Deletion delete(String objectKey) {
+        requireConfigured();
+        String path = "/storage/v1/object/" + bucket + "/" + objectKey;
+        try {
+            client().delete().uri(baseUrl + path)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceRoleKey)
+                    .header("apikey", serviceRoleKey)
+                    .retrieve().toBodilessEntity();
+            return Deletion.DELETED;
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound missing) {
+            return Deletion.ALREADY_ABSENT;
+        } catch (org.springframework.web.client.HttpClientErrorException.BadRequest e) {
+            // Some Storage versions answer a missing object with 400 and {"statusCode":"404",...}.
+            if (e.getResponseBodyAsString().replace(" ", "").contains("\"statusCode\":\"404\"")) return Deletion.ALREADY_ABSENT;
+            throw e;
+        }
+    }
+
     public String signedUrl(String objectKey, int expiresInSeconds) {
         requireConfigured();
         String path = "/storage/v1/object/sign/" + bucket + "/" + objectKey;
