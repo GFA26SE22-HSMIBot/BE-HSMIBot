@@ -85,7 +85,7 @@ class OpenApiIntegrationTest {
                             if (binary.getKey().equals("text/event-stream")) {
                                 assertThat(binary.getValue().path("schema").path("type").asText()).isEqualTo("string");
                             } else {
-                                assertThat(java.util.Set.of("image/jpeg","image/png","application/zip","application/octet-stream")).contains(binary.getKey());
+                                assertThat(java.util.Set.of("image/jpeg","image/png","application/zip","application/octet-stream","multipart/x-mixed-replace")).contains(binary.getKey());
                                 assertThat(binary.getValue().path("schema").path("format").asText()).isEqualTo("binary");
                             }
                         }
