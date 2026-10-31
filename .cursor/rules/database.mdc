@@ -1,0 +1,15 @@
+---
+globs: "**/db/migration/*.sql,**/db/migration/**/*.sql"
+alwaysApply: false
+---
+
+# PostgreSQL and Flyway Database Migrations — Backend Repository
+
+- Follow existing Flyway naming, ordering and PostgreSQL conventions; inspect previously applied migrations before proposing a new one.
+- Never edit, rename or delete an applied migration; create a new versioned migration for schema changes.
+- Make the smallest required schema change; consider constraints, indexes, defaults, nullability and existing application code.
+- Preserve workflow, command, idempotency, lease/ownership, ACK/outbox and event data integrity.
+- Do not delete, truncate, reset or replace a database or volume without explicit permission.
+- Do not run migrations against production or shared databases unless the user explicitly approves the target and procedure.
+- Validate migration SQL on an isolated test database when available and report when database verification was not run.
+- Do not store database passwords, dumps or private connection strings in Git.

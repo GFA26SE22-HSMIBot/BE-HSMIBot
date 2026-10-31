@@ -1,0 +1,16 @@
+---
+globs: "**/*.java"
+alwaysApply: false
+---
+
+# Java and Spring Boot — Backend Repository
+
+- Examine the current Java version, Spring Boot configuration, package layout and existing patterns before changing code.
+- Follow the established Controller -> Service -> Repository and DTO boundaries where they already exist; keep business logic out of controllers.
+- Prefer constructor injection, explicit validation and the project's established exception and response handling.
+- Preserve API/OpenAPI and MQTT wire compatibility unless a coordinated contract change is requested.
+- Preserve transaction semantics and avoid holding database locks while waiting for external MQTT or network operations.
+- Handle JSON/Jackson value types deliberately, including numeric compatibility and missing/optional fields; never silently discard malformed data.
+- Reuse existing models, services, error types and dependencies instead of creating competing abstractions.
+- Add or update focused tests for behavior changes and report the exact tests executed and any limitations.
+- Never run an integration test that sends commands to a live robot without explicit authorization.
