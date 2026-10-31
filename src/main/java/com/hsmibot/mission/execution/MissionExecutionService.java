@@ -40,6 +40,7 @@ public class MissionExecutionService {
  // Lazy: the lease depends on MqttCommandService, which depends on this service.
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.NavigationLease> lease;
  private final org.springframework.beans.factory.ObjectProvider<MissionNavigationArming> arming;
+ private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
  public static final List<String> ACTIVE=List.of("QUEUED","RUNNING","PAUSED","CANCEL_REQUESTED","RECONCILING");
@@ -94,6 +95,7 @@ public class MissionExecutionService {
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
   m.setStatus("RUNNING");m.setStartedAt(now());
+  realtime.missionStatus(m);
   advance(m,false);
  }
  private StepView view(MissionStep s){return json.readValue(s.getInputData(),StepView.class);}
@@ -106,7 +108,7 @@ public class MissionExecutionService {
    var s=next.get();var v=view(s);var h=handlers.require(v.stepType(),v.action());
    if(h instanceof RobotStepHandler r){if(dispatch(m,s,v,r,afterRobotResult))return;continue;}
    var t=s.getMissionTask();if("PENDING".equals(t.getStatus())){t.setStatus("RUNNING");t.setStartedAt(now());}
-   s.setStatus("RUNNING");s.setStartedAt(now());
+   s.setStatus("RUNNING");s.setStartedAt(now());realtime.step(m,s,"mission.step.started");
    BackendStepHandler.Outcome outcome;
    try{outcome=((BackendStepHandler)h).execute(s,v,MissionContext.restore(steps.ordered(m.getMissionId()),json));}
    catch(com.hsmibot.common.api.ApiException|IllegalArgumentException e){outcome=BackendStepHandler.Outcome.failure(e.getMessage());}
@@ -127,7 +129,7 @@ public class MissionExecutionService {
   }
   var c=new GatewayCommand();c.setRobot(m.getRobot());c.setMissionStep(s);c.setCommandKey("mission-step:"+s.getMissionStepId());
   c.setAction(s.getAction());c.setStatus("QUEUED");c.setCreatedAt(now());c.setPayload(cmd.payload());c.setExpiresAt(now().plusSeconds(cmd.expirySeconds()));
-  commands.saveAndFlush(c);s.setStatus("QUEUED");
+  commands.saveAndFlush(c);s.setStatus("QUEUED");realtime.step(m,s,"mission.step.started");
   if(!cmd.navigation())return true;
   // A Robot-result transaction must not arm inline: the previous step's lease may still be renewing.
   if(afterRobotResult)arming.getObject().afterCommit(m.getMissionId(),c.getCommandId(),cmd.timeoutSeconds());
@@ -137,6 +139,8 @@ public class MissionExecutionService {
  /** Records a step outcome; returns whether the Mission may continue (success, or failure inside a non-required Task). */
  private boolean settle(Mission m,MissionStep s,String status,String output,String errorMessage){
   s.setStatus(status);s.setOutputData(output);s.setErrorMessage(errorMessage);s.setCompletedAt(now());
+  if("COMPLETED".equals(status))realtime.step(m,s,"mission.step.completed");
+  else if("FAILED".equals(status))realtime.step(m,s,"mission.step.failed");
   var t=s.getMissionTask();if(output!=null)t.setOutputData(output);
   var ctx=json.readValue(m.getContextJson()==null||m.getContextJson().isBlank()?"{}":m.getContextJson(),new tools.jackson.core.type.TypeReference<LinkedHashMap<String,Object>>(){});
   @SuppressWarnings("unchecked") var outputs=ctx.get("steps") instanceof Map<?,?> old?new LinkedHashMap<>((Map<String,Object>)old):new LinkedHashMap<String,Object>();
@@ -198,7 +202,7 @@ public class MissionExecutionService {
   var cs=commands.forMission(id);
   if(cs.stream().anyMatch(c->c.getAttempts()>0&&!"ACKED".equals(c.getStatus()))){
    // Retain occupancy until genuine terminal evidence; CANCEL only asks the Robot to stop sooner.
-   m.setStatus("CANCEL_REQUESTED");
+   m.setStatus("CANCEL_REQUESTED");realtime.missionStatus(m);
    cs.stream().filter(c->c.getAttempts()>0&&"DELIVERED".equals(c.getStatus())&&com.hsmibot.workflow.mqtt.MqttContract.isNavigation(c))
     .forEach(c->cancels.afterCommit(c.getCommandId(),contract.cancel(c)));
   }else{
@@ -224,10 +228,11 @@ public class MissionExecutionService {
  public void expire(GatewayCommand c){
   c.setStatus("EXPIRED");var s=c.getMissionStep();var m=s.getMissionTask().getMission();
   if(c.getAttempts()==0)finish(m,"CANCELLED","Command hết hạn trước khi gửi.");
-  else{s.setStatus("RECONCILING");s.setErrorMessage("Command hết hạn; chưa có bằng chứng Robot kết thúc.");m.setStatus("RECONCILING");m.setErrorMessage(s.getErrorMessage());}
+  else{s.setStatus("RECONCILING");s.setErrorMessage("Command hết hạn; chưa có bằng chứng Robot kết thúc.");m.setStatus("RECONCILING");m.setErrorMessage(s.getErrorMessage());realtime.missionStatus(m);}
  }
  private void finish(Mission m,String status,String message){
   m.setStatus(status);m.setErrorMessage(message);m.setCompletedAt(now());if("CANCELLED".equals(status))m.setCancelledAt(now());
+  realtime.missionStatus(m);
   for(var s:steps.ordered(m.getMissionId()))if(!STEP_DONE.contains(s.getStatus())){s.setStatus("CANCELLED".equals(status)?"CANCELLED":"SKIPPED");s.setCompletedAt(now());}
   if("COMPLETED".equals(status)){settleTasks(m);return;}
   for(var t:tasks.findByMissionMissionIdOrderBySequenceNo(m.getMissionId()))if(!STEP_DONE.contains(t.getStatus())){t.setStatus(status);t.setCompletedAt(now());}

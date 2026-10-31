@@ -22,6 +22,7 @@ class AlertDistributionServiceTest {
         var service=new AlertDistributionService(alerts,recipients,members,events,
                 mock(com.hsmibot.house.service.HouseAccess.class),
                 mock(com.hsmibot.house.service.HousePolicyService.class),
+                mock(com.hsmibot.realtime.HouseRealtimePublisher.class),
                 java.time.Duration.ofMinutes(5));
         var house=new House(); house.setHouseId(10L);
         var robot=new Robot(); robot.setRobotId(7L); robot.setHouse(house);

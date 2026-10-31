@@ -75,6 +75,7 @@ public class RobotTelemetryService {
     private final TelemetryRepository history;
     private final HouseAccess access;
     private final TransactionTemplate tx;
+    private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
     private final Map<Long, Snapshot> latest = new ConcurrentHashMap<>();
     private final Map<Long, Long> houses = new ConcurrentHashMap<>();
     private final Map<Long, Instant> persisted = new ConcurrentHashMap<>();
@@ -88,8 +89,10 @@ public class RobotTelemetryService {
             new ThreadPoolExecutor.DiscardOldestPolicy());
 
     public RobotTelemetryService(MqttSettings settings, MqttContract contract, RobotRepository robots,
-            TelemetryRepository history, HouseAccess access, PlatformTransactionManager tm) {
+            TelemetryRepository history, HouseAccess access, PlatformTransactionManager tm,
+            com.hsmibot.realtime.HouseRealtimePublisher realtime) {
         this.settings=settings; this.contract=contract; this.robots=robots; this.history=history; this.access=access; this.tx=new TransactionTemplate(tm);
+        this.realtime=realtime;
     }
 
     public void accept(byte[] payload, boolean retained) {
@@ -109,7 +112,17 @@ public class RobotTelemetryService {
         // A restarted robot has a new bootId; within one boot only newer sequences count.
         if (prior != null && prior.bootId().equals(snapshot.bootId()) && snapshot.sequence() <= prior.sequence()) return;
         latest.put(robotId, snapshot);
-        worker.execute(() -> record(robotId, snapshot));
+        worker.execute(() -> {
+            record(robotId, snapshot);
+            Long houseId = houses.get(robotId);
+            if (houseId == null) return;
+            Status view = view(robotId, snapshot, true);
+            realtime.robot(houseId, view, "robot.telemetry.updated");
+            if (snapshot.pose() != null) realtime.robot(houseId, view, "robot.position.updated");
+            boolean statusChanged = prior == null
+                    || navChanged(prior.navigation(), snapshot.navigation());
+            if (statusChanged) realtime.robot(houseId, view, "robot.status.changed");
+        });
     }
 
     @Transactional(readOnly=true)
@@ -177,6 +190,8 @@ public class RobotTelemetryService {
                 if (robot.getHouse() != null) houses.put(robotId, robot.getHouse().getHouseId());
                 var seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
                 if ("ONLINE".equals(robot.getStatus()) && (seen == null || seen.isBefore(cutoff) || s != null)) robot.setStatus("OFFLINE");
+                Long houseId = robot.getHouse() == null ? null : robot.getHouse().getHouseId();
+                if (houseId != null && s != null) realtime.robot(houseId, view(robotId, s, false), "robot.status.changed");
             }));
         } catch (RuntimeException e) {
             log.warn("Robot offline transition deferred ({})", e.getClass().getSimpleName());
@@ -230,6 +245,12 @@ public class RobotTelemetryService {
         var points = new java.util.ArrayList<PlanPoint>(p.path("points").size());
         for (var point : p.path("points")) points.add(new PlanPoint(point.path(0).asDouble(), point.path(1).asDouble()));
         return new Plan("map", p.path("ageMs").asInt(), List.copyOf(points));
+    }
+
+    private static boolean navChanged(Navigation previous, Navigation next) {
+        if (previous == next) return false;
+        if (previous == null || next == null) return true;
+        return previous.armed() != next.armed() || previous.faulted() != next.faulted() || previous.graphReady() != next.graphReady();
     }
 
     private boolean online(Snapshot s) {
