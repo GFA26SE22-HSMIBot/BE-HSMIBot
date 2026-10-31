@@ -199,7 +199,8 @@ public class MissionExecutionService {
   if(cs.stream().anyMatch(c->c.getAttempts()>0&&!"ACKED".equals(c.getStatus()))){
    // Retain occupancy until genuine terminal evidence; CANCEL only asks the Robot to stop sooner.
    m.setStatus("CANCEL_REQUESTED");
-   cs.stream().filter(c->c.getAttempts()>0&&"DELIVERED".equals(c.getStatus())&&com.hsmibot.workflow.mqtt.MqttContract.isNavigation(c))
+   // Navigation must stop; an evidence capture should stop sampling and uploading early.
+   cs.stream().filter(c->c.getAttempts()>0&&"DELIVERED".equals(c.getStatus())&&(com.hsmibot.workflow.mqtt.MqttContract.isNavigation(c)||contract.evidenceRequested(c)))
     .forEach(c->cancels.afterCommit(c.getCommandId(),contract.cancel(c)));
   }else{
    cs.stream().filter(c->"QUEUED".equals(c.getStatus())).forEach(c->c.setStatus("CANCELED"));
@@ -220,6 +221,22 @@ public class MissionExecutionService {
   if(steps.ordered(m.getMissionId()).stream().noneMatch(x->"PENDING".equals(x.getStatus())))finish(m,"COMPLETED",null);
   else if("CANCEL_REQUESTED".equals(m.getStatus()))finish(m,"CANCELLED",m.getErrorMessage());
   else finish(m,"FAILED","Step kết thúc sau đối soát; không tự chạy tiếp các Step còn lại.");
+ }
+ /**
+  * Robot evidence is committed and ACKed; the step stays RUNNING until Backend face analysis completes it.
+  * A Mission that is no longer RUNNING (cancel requested, reconciling) settles now without analysis.
+  */
+ public void awaitAnalysis(MissionStep s,String output){
+  if(!"RUNNING".equals(s.getMissionTask().getMission().getStatus())){complete(s,"SUCCEEDED",output,null);return;}
+  s.setStatus("RUNNING");s.setOutputData(output);s.setErrorMessage(null);
+ }
+ /** Completes an analyzed step and continues the Mission; false when it was cancelled or settled meanwhile. */
+ public boolean completeAnalysis(Long missionStepId,String output){
+  var m=lock(steps.findById(missionStepId).orElseThrow().getMissionTask().getMission().getMissionId());
+  var s=steps.findById(missionStepId).orElseThrow();
+  if(!"RUNNING".equals(m.getStatus())||!"RUNNING".equals(s.getStatus())||s.getOutputData()==null)return false;
+  complete(s,"SUCCEEDED",output,null);
+  return true;
  }
  public void expire(GatewayCommand c){
   c.setStatus("EXPIRED");var s=c.getMissionStep();var m=s.getMissionTask().getMission();

@@ -24,11 +24,17 @@ public record MediaResponse(
     @Schema(description="Object key trong bucket private; dùng API download-url/content để đọc", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String objectKey,
     @Schema(description="Reference object của Storage; không phải signed URL và không cấp quyền truy cập") String storageUrl,
     @Schema(description="Số lần Backend thử ghi Storage; retry sau AVAILABLE không tăng", example="1") Integer uploadAttempt,
-    @Schema(description="Lần thử upload gần nhất (UTC)", type="string", format="date-time") LocalDateTime lastUploadAttemptAt) {
+    @Schema(description="Lần thử upload gần nhất (UTC)", type="string", format="date-time") LocalDateTime lastUploadAttemptAt,
+    @Schema(description="Nguồn tạo media; chỉ ROBOT_EVENT được tự động xóa, null là không rõ nguồn (không bao giờ tự xóa)", allowableValues={"ROBOT_EVENT","USER_REQUEST","FACE_REGISTRATION"}, example="ROBOT_EVENT") String mediaSource,
+    @Schema(description="Phân loại sự kiện quyết định thời hạn lưu", allowableValues={"KNOWN","UNKNOWN","UNVERIFIED","FIRE","MOTION"}, example="UNKNOWN") String retentionClass,
+    @Schema(description="Media được giữ lại; không bao giờ tự động xóa", example="false") boolean pinned,
+    @Schema(description="Thời điểm evidence ROBOT_EVENT có thể bị tự động xóa (UTC); null nếu không tự xóa", type="string", format="date-time") LocalDateTime expiresAt,
+    @Schema(description="Thời điểm file đã được xóa khỏi Storage (UTC)", type="string", format="date-time") LocalDateTime deletedAt) {
     public static MediaResponse from(Media m) { return new MediaResponse(m.getMediaId(), m.getMediaType(), m.getFileName(),
             m.getMimeType(), m.getFileSize(), m.getFilePath(), m.getThumbnailPath(), m.getDuration(),
             m.getAlert() == null ? null : m.getAlert().getAlertId(),
             m.getMissionEvent() == null ? null : m.getMissionEvent().getMissionEventId(), m.getCapturedAt(), m.getCreatedAt(),
             m.getUploadStatus(), m.getUploadError(), m.getUploadedAt(), m.getObjectKey(),
-            m.getStorageUrl(), m.getUploadAttempt(), m.getLastUploadAttemptAt()); }
+            m.getStorageUrl(), m.getUploadAttempt(), m.getLastUploadAttemptAt(), m.getMediaSource(), m.getRetentionClass(),
+            m.isPinned(), m.getExpiresAt(), m.getDeletedAt()); }
 }

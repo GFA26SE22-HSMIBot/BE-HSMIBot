@@ -365,6 +365,7 @@ class MissionMultiStepIntegrationTest {
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var m=media.findById(mediaId).orElseThrow();
    assertThat(m.getUploadStatus()).isEqualTo("PENDING");assertThat(m.getMediaType()).isEqualTo("IMAGE");
+   assertThat(m.getMediaSource()).as("explicit capture step: never auto-deleted").isEqualTo("USER_REQUEST");
    assertThat(m.getMissionEvent().getEventType()).isEqualTo("MEDIA_CAPTURED");
    assertThat(m.getMissionEvent().getMission().getMissionId()).isEqualTo(id);
    assertThat(m.getMissionEvent().getMissionStep().getMissionStepId()).isEqualTo(commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());

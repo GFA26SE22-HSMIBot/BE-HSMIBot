@@ -83,6 +83,7 @@ public class MqttCommandService {
   var old=messages.findByMessageId(key);
   if(old.isPresent()){if(!hash.equals(old.get().getPayloadHash()))throw err(409,"MQTT_RESULT_CONFLICT");return result?contract.resultAck(c):null;}
   if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"CAPTURE_MEDIA".equals(c.getAction()))validateCapture(c,n.path("output"));
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"ANALYZE_VISION".equals(c.getAction()))validateEvidence(c,n.path("output"));
   if("ACKED".equals(c.getStatus())&&!result)return null;
   if(!Set.of("DELIVERED","EXPIRED").contains(c.getStatus())||!Set.of("DISPATCHED","RUNNING","RECONCILING").contains(s.getStatus())||!Set.of("RUNNING","CANCEL_REQUESTED","RECONCILING").contains(m.getStatus()))throw err(409,"MQTT_STATE_INVALID");
   // Matching genuine terminal evidence can resolve uncertainty after deadline; never redispatch it.
@@ -93,7 +94,13 @@ public class MqttCommandService {
     if("SUCCEEDED".equals(n.path("status").asText())&&"VIDEO".equals(captured.getMediaType()))captured.setDuration((int)Math.round(n.path("output").path("duration_seconds").asDouble()));
     else if(!"SUCCEEDED".equals(n.path("status").asText())&&!"AVAILABLE".equals(captured.getUploadStatus())){captured.setUploadStatus("FAILED");captured.setUploadError("Capture did not complete");}
    }
-   execution.complete(s,n.path("status").asText(),n.path("output").isNull()?null:n.path("output").toString(),n.path("error").isNull()?null:n.path("error").asText());c.setStatus("ACKED");c.setAckedAt(now());
+   boolean evidence=contract.evidenceRequested(c);
+   if(evidence)releaseUnusedEvidence(c,n);
+   String output=n.path("output").isNull()?null:n.path("output").toString();
+   // Uploaded evidence still needs Backend face analysis before the step (and any CHECK_IF on it) may complete.
+   if(evidence&&"SUCCEEDED".equals(n.path("status").asText())&&!n.path("output").path("evidence").isNull())execution.awaitAnalysis(s,output);
+   else execution.complete(s,n.path("status").asText(),output,n.path("error").isNull()?null:n.path("error").asText());
+   c.setStatus("ACKED");c.setAckedAt(now());
   }
   var receipt=new GatewayMessage();receipt.setMessageId(key);receipt.setRobot(c.getRobot());receipt.setMissionStep(s);receipt.setPayloadHash(hash);receipt.setAckStatus(result?s.getStatus():"DISPATCHED");receipt.setReceivedAt(now());messages.save(receipt);
   return result?contract.resultAck(c):null;
@@ -103,9 +110,35 @@ public class MqttCommandService {
   var input=contract.captureInput(command);
   if(output.path("media_id").asLong()!=input.path("media_id").asLong()||!output.path("mode").equals(input.path("mode")))throw MqttContract.invalid();
   var captured=media.lockById(contract.captureMediaId(command)).orElseThrow(MqttContract::invalid);
+  requireStored(command,captured,output.path("mime_type").asText(),output.path("size_bytes").asLong());
+ }
+ /** Evidence only for a command that asked for it, and only media reserved for this step that the Backend already stored. */
+ private void validateEvidence(GatewayCommand command,JsonNode output){
+  boolean requested=contract.evidenceRequested(command);
+  if(output.has("evidence")!=requested)throw MqttContract.invalid();
+  if(!requested||output.path("evidence").isNull())return;
+  var detect=contract.captureInput(command).path("on_detect");var reserved=new HashSet<Long>();
+  detect.path("media_ids").forEach(id->reserved.add(id.asLong()));
+  if(output.path("evidence").path("media").size()>detect.path("max_images").asInt())throw MqttContract.invalid();
+  for(var item:output.path("evidence").path("media")){
+   if(!reserved.contains(item.path("media_id").asLong()))throw MqttContract.invalid();
+   var stored=media.lockById(item.path("media_id").asLong()).orElseThrow(MqttContract::invalid);
+   requireStored(command,stored,"image/jpeg",item.path("size_bytes").asLong());
+  }
+ }
+ /** Reserved evidence the Robot did not report (fewer good frames, failure) can never become AVAILABLE later. */
+ private void releaseUnusedEvidence(GatewayCommand command,JsonNode n){
+  var used=new HashSet<Long>();
+  if("SUCCEEDED".equals(n.path("status").asText()))n.path("output").path("evidence").path("media").forEach(m->used.add(m.path("media_id").asLong()));
+  for(var id:contract.captureInput(command).path("on_detect").path("media_ids")){
+   if(used.contains(id.asLong()))continue;
+   media.lockById(id.asLong()).filter(m->!"AVAILABLE".equals(m.getUploadStatus())).ifPresent(m->{m.setUploadStatus("FAILED");m.setUploadError("Evidence not captured");});
+  }
+ }
+ private void requireStored(GatewayCommand command,com.hsmibot.media.entity.Media captured,String mimeType,long size){
   if(!"AVAILABLE".equals(captured.getUploadStatus())||captured.getObjectKey()==null
-    ||!Objects.equals(captured.getMimeType(),output.path("mime_type").asText())
-    ||!Objects.equals(captured.getFileSize(),output.path("size_bytes").asLong())
+    ||!Objects.equals(captured.getMimeType(),mimeType)
+    ||!Objects.equals(captured.getFileSize(),size)
     ||captured.getMissionEvent()==null||captured.getMissionEvent().getMissionStep()==null
     ||!Objects.equals(captured.getMissionEvent().getMissionStep().getMissionStepId(),command.getMissionStep().getMissionStepId()))throw MqttContract.invalid();
  }

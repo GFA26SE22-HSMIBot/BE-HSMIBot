@@ -32,8 +32,8 @@ Thu hồi `memberExecutionEnabled` chặn quyền điều khiển của MEMBER; 
 
 House policy có ba cờ chung `memberLiveViewEnabled`, `memberHistoryEnabled`,
 `memberMediaEnabled`, mặc định false. Không có phân quyền riêng từng MEMBER.
-Camera live chưa có gateway/endpoint triển khai; cờ LIVE_VIEW và policy guard dành cho tích hợp đó,
-không chứng minh đã có live stream hay cơ chế thu hồi URL của nhà cung cấp.
+Camera live: `GET /api/robots/{robotId}/camera/stream` dùng guard LIVE_VIEW (OWNER luôn được, MEMBER theo cờ);
+phiên stream tối đa 10 phút rồi client mở lại để kiểm tra lại quyền. Xem [camera-live-stream.md](camera-live-stream.md).
 Media API hiện trả metadata/reference, không upload/download file hay phát hành signed URL.
 Không triển khai quyền ADMIN hỗ trợ truy cập dữ liệu riêng tư trong đợt này.
 
