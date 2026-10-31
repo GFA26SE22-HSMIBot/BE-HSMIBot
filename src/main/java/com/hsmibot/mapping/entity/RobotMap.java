@@ -80,4 +80,7 @@ public class RobotMap extends AuditableEntity {
     private BigDecimal originYaw;
     @Column(name="bundle_key",nullable=false,unique=true)
     private String bundleKey;
+
+    @Column(name="configuration_version", nullable=false)
+    private long configurationVersion = 1;
 }

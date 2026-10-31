@@ -73,7 +73,9 @@ class OpenApiIntegrationTest {
                 boolean publicEndpoint = java.util.Set.of("/api/auth/register", "/api/auth/login",
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").contains(entry.getKey());
                 boolean gatewayEndpoint = entry.getKey().startsWith("/api/gateway/");
-                if (gatewayEndpoint) assertThat(operation.path("security").isEmpty()).isTrue();
+                if (gatewayEndpoint && entry.getKey().contains("/configuration-sync/"))
+                    assertThat(operation.path("security").get(0).has("robotGatewayKey")).isTrue();
+                else if (gatewayEndpoint) assertThat(operation.path("security").isEmpty()).isTrue();
                 if (publicEndpoint) assertThat(operation.path("security").isEmpty()).isTrue();
                 else if (!gatewayEndpoint) assertThat(operation.path("security").get(0).has("bearerAuth")).isTrue();
                 for (var response : operation.path("responses").properties()) {
@@ -103,7 +105,8 @@ class OpenApiIntegrationTest {
                             boolean rawMissionPage = java.util.Set.of("listMissions", "listMissionHistory", "listMissionEvents", "listMissionExecutionHistory")
                                 .contains(operation.path("operationId").asText());
                             boolean rawDownloadUrl = "createPrivateMediaDownloadUrl".equals(operation.path("operationId").asText());
-                            assertThat(value.has(rawMissionPage ? "content" : rawDownloadUrl ? "url" : "data")).isTrue();
+                            boolean rawConfig = "downloadRobotConfigurationSnapshot".equals(operation.path("operationId").asText());
+                            assertThat(value.has(rawConfig ? "configuration" : rawMissionPage ? "content" : rawDownloadUrl ? "url" : "data")).isTrue();
                         }
                         else {
                             assertThat(value.has("code")).isTrue();

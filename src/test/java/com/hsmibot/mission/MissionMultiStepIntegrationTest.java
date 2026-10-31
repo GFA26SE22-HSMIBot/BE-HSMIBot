@@ -56,6 +56,8 @@ class MissionMultiStepIntegrationTest {
  @MockitoBean MqttWire wire;
  @MockitoBean com.hsmibot.media.service.SupabaseMediaStorage storage;
  @Autowired com.hsmibot.media.service.MediaUploadService uploads;
+ @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
+ @MockitoBean com.hsmibot.mapping.service.MapStorage configurationStorage;
  Long owner,house,robot;
 
  record Spec(int task,boolean required,String name,String type,String action,Map<String,Object> config,Integer timeout){}
@@ -75,13 +77,17 @@ class MissionMultiStepIntegrationTest {
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
    var member=new HouseMember();member.setHouse(h);member.setAccount(a);member.setRole(MemberRole.OWNER);member.setStatus(MemberStatus.ACTIVE);member.setDisplayName("Owner");members.save(member);
    var m=new RobotMap();m.setHouse(h);m.setMapName("Classroom");m.setStatus("READY");m.setRobotMapKey("map_"+UUID.randomUUID());m.setFrameId("map");
-   m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
+   m.setResolution(BigDecimal.ONE);m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);m.setWidth(10);m.setHeight(10);m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
    var e=new Endpoint();e.setMap(m);e.setEndpointKey("EP_DOOR");e.setEndpointName("Cửa");e.setEndpointType("WAYPOINT");e.setFrameId("map");e.setStatus("ACTIVE");
    e.setPositionX(new BigDecimal("1.4"));e.setPositionY(new BigDecimal("2.0"));e.setOrientation(new BigDecimal("0.5"));endpoints.saveAndFlush(e);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
   when(wire.ready()).thenReturn(true);
+  when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  var requested=configurations.request(owner,house,robot);
+  var claim=configurations.claim(robot,requested.requestId());
+  configurations.acknowledge(robot,claim.requestId(),new com.hsmibot.configsync.api.ConfigurationSyncDtos.Ack(robot,claim.requestId(),claim.configVersion(),claim.configVersion(),"APPLIED",claim.snapshotSha256(),null));
  }
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
 
