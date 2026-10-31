@@ -1,0 +1,54 @@
+---
+description: Engineering rules for BE-HSMIBot Spring Boot repository
+alwaysApply: true
+---
+
+# Backend Project Rules
+
+## Scope
+- These instructions concern the BE-HSMIBot repository.
+- Other repositories are read-only unless explicitly authorized.
+- Inspect existing architecture and code before implementation.
+- Prefer simple solutions suitable for an academic MVP.
+
+## Java Spring Boot
+- Follow existing package structure and coding conventions.
+- Use existing Controller, Service, Repository and DTO patterns.
+- Prefer constructor dependency injection.
+- Keep business logic out of controllers.
+- Handle errors explicitly.
+- Preserve API compatibility unless changes are requested.
+- Avoid unnecessary dependencies or abstractions.
+
+## Architecture
+- Backend uses Java Spring Boot and PostgreSQL.
+- Backend communicates with Robot through MQTT.
+- Preserve the existing MQTT command and result contracts.
+- Respect workflow execution and command lifecycle semantics.
+- Backend is the authority for workflow execution.
+- Do not introduce direct robot motor control.
+
+## Database
+- Use the existing migration approach.
+- Never modify historical applied migrations.
+- Preserve existing data and schema compatibility.
+- Never delete or reset databases without authorization.
+
+## Testing
+- Add or update relevant tests for behavioral changes.
+- Run available focused tests before broader tests.
+- Never invent test results.
+- Do not trigger live robot commands during routine tests.
+- Do not connect to live robot systems without approval.
+
+## Git
+- Check branch and working tree before modification.
+- Preserve unrelated changes.
+- Never force push, reset or merge without authorization.
+- Commit only when requested.
+
+## Response
+- Communicate in Vietnamese.
+- Summarize changed files and implemented behavior.
+- Report test results and unresolved limitations.
+- Recommend the smallest practical next step.
