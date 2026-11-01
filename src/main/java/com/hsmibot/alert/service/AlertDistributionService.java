@@ -28,13 +28,16 @@ public class AlertDistributionService {
 
 
     private final Duration cooldown;
+    private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
     @Autowired
     public AlertDistributionService(AlertRepository alerts, AlertRecipientRepository recipients,
                                     HouseMemberRepository members, MissionEventRepository events,
                                     com.hsmibot.house.service.HouseAccess access,
                                     com.hsmibot.house.service.HousePolicyService policies,
+                                    com.hsmibot.realtime.HouseRealtimePublisher realtime,
                                     @Value("${app.alert.cooldown:PT5M}") Duration cooldown) {
         this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events; this.access = access; this.policies = policies;
+        this.realtime = realtime;
         this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ZERO : cooldown;
     }
     @Transactional
@@ -105,7 +108,10 @@ public class AlertDistributionService {
 
     private String cooldownKey(String type,String severity,Long houseId){return houseId+"|"+String.valueOf(type).toUpperCase()+"|"+String.valueOf(severity).toUpperCase();}
     private AlertDispatchResponse result(Alert a,Long houseId,boolean dedup,boolean suppressed){return result(a,houseId,dedup,suppressed,recipients.countByAlertAlertId(a.getAlertId()));}
-    private AlertDispatchResponse result(Alert a,Long houseId,boolean dedup,boolean suppressed,int count){return new AlertDispatchResponse(a.getAlertId(),houseId,count,dedup,suppressed,a.getCooldownUntil());}
+    private AlertDispatchResponse result(Alert a,Long houseId,boolean dedup,boolean suppressed,int count){
+        if(!dedup && !suppressed) realtime.alertCreated(a, houseId);
+        return new AlertDispatchResponse(a.getAlertId(),houseId,count,dedup,suppressed,a.getCooldownUntil());
+    }
 
     private ApiException error(int status, String code, String message) { return new ApiException(HttpStatus.valueOf(status), code, message); }
 }

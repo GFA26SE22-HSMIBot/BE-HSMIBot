@@ -1,0 +1,90 @@
+package com.hsmibot.realtime;
+
+import com.hsmibot.alert.entity.Alert;
+import com.hsmibot.mission.entity.Mission;
+import com.hsmibot.mission.entity.MissionStep;
+import com.hsmibot.robot.service.RobotTelemetryService.Status;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+public class HouseRealtimePublisher {
+    private final SimpMessagingTemplate messaging;
+
+    public HouseRealtimePublisher(SimpMessagingTemplate messaging) {
+        this.messaging = messaging;
+    }
+
+    public void missionStatus(Mission mission) {
+        Long houseId = houseId(mission);
+        if (houseId == null) return;
+        afterCommit(() -> send(houseId, StompDestinations.MISSIONS, "mission.status.changed",
+                mission.getMissionId(), mission.getRobot() == null ? null : mission.getRobot().getRobotId(),
+                Map.of("status", String.valueOf(mission.getStatus()),
+                        "errorMessage", mission.getErrorMessage() == null ? "" : mission.getErrorMessage())));
+    }
+
+    public void step(Mission mission, MissionStep step, String eventType) {
+        Long houseId = houseId(mission);
+        if (houseId == null || step == null) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("stepId", step.getMissionStepId());
+        data.put("action", step.getAction());
+        data.put("status", step.getStatus());
+        if (step.getErrorMessage() != null) data.put("errorMessage", step.getErrorMessage());
+        afterCommit(() -> send(houseId, StompDestinations.MISSIONS, eventType,
+                mission.getMissionId(), mission.getRobot() == null ? null : mission.getRobot().getRobotId(), data));
+    }
+
+    public void robot(Long houseId, Status status, String eventType) {
+        if (houseId == null || status == null) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("online", status.online());
+        data.put("source", status.source());
+        data.put("pose", status.pose());
+        data.put("batteryMillivolts", status.batteryMillivolts());
+        data.put("batteryLevel", status.batteryLevel());
+        data.put("navigation", status.navigation());
+        data.put("plan", status.plan());
+        send(houseId, StompDestinations.ROBOT, eventType, null, status.robotId(), data);
+    }
+
+    public void alertCreated(Alert alert, Long houseId) {
+        if (alert == null || houseId == null) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        if (alert.getAlertId() != null) data.put("alertId", alert.getAlertId());
+        data.put("type", String.valueOf(alert.getAlertType()));
+        data.put("severity", String.valueOf(alert.getSeverity()));
+        data.put("title", alert.getTitle() == null ? "" : alert.getTitle());
+        data.put("status", String.valueOf(alert.getStatus()));
+        Long missionId = alert.getMissionEvent() == null || alert.getMissionEvent().getMission() == null
+                ? null : alert.getMissionEvent().getMission().getMissionId();
+        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, null, data));
+    }
+
+    private void send(Long houseId, String channel, String eventType, Long missionId, Long robotId, Map<String, Object> data) {
+        messaging.convertAndSend(StompDestinations.topic(houseId, channel),
+                new RealtimeEvent(UUID.randomUUID().toString(), eventType, Instant.now(), houseId, missionId, robotId, data));
+    }
+
+    private static Long houseId(Mission mission) {
+        if (mission == null || mission.getRobot() == null || mission.getRobot().getHouse() == null) return null;
+        return mission.getRobot().getHouse().getHouseId();
+    }
+
+    private static void afterCommit(Runnable task) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            task.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { task.run(); }
+        });
+    }
+}

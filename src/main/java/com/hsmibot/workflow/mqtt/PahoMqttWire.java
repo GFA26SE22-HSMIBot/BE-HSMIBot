@@ -59,10 +59,27 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
             attempted=true; connecting=true;
             client.connect(options,null,new MqttActionListener() {
             @Override public void onSuccess(IMqttToken token) { connecting=false; }
-            @Override public void onFailure(IMqttToken token,Throwable error) { connecting=false; log.warn("MQTT connect failed ({})",error.getClass().getSimpleName()); }
+            @Override public void onFailure(IMqttToken token,Throwable error) { connecting=false; log.warn("MQTT connect failed ({})",connectFailure(error)); }
         }); }
-        catch (MqttException e) { connecting=false; log.debug("MQTT connection pending ({})",e.getReasonCode()); }
+        catch (MqttException e) { connecting=false; log.warn("MQTT connect failed ({})",connectFailure(e)); }
         return false;
+    }
+    /** Class, broker reason code, message and root cause. No URI, username or password. */
+    static String connectFailure(Throwable error) {
+        if (error==null) return "unknown";
+        var detail=new StringBuilder(error.getClass().getSimpleName());
+        if (error instanceof MqttException mqtt && mqtt.getReasonCode()!=0)
+            detail.append(" reason=").append(mqtt.getReasonCode());
+        if (error.getMessage()!=null && !error.getMessage().isBlank())
+            detail.append(": ").append(error.getMessage());
+        Throwable root=error;
+        while (root.getCause()!=null && root.getCause()!=root) root=root.getCause();
+        if (root!=error) {
+            detail.append("; cause ").append(root.getClass().getSimpleName());
+            if (root.getMessage()!=null && !root.getMessage().isBlank())
+                detail.append(": ").append(root.getMessage());
+        }
+        return detail.toString();
     }
     @Override public void publish(String topic,String payload,long expirySeconds) {
         if (!client.isConnected()) throw new IllegalStateException("MQTT disconnected");
