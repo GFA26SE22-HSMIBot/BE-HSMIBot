@@ -5,8 +5,8 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.data.domain.Pageable;
 import java.util.*;
 public interface GatewayCommandRepository extends JpaRepository<GatewayCommand,Long> {
- @Query("select c.commandId from GatewayCommand c where c.transport='MQTT' and c.status in ('QUEUED','DELIVERED') order by c.commandId")
- List<Long> mqttPending(Pageable page);
+ @Query("select distinct c.missionStep.missionTask.mission.missionId from GatewayCommand c where c.transport='MQTT' and c.status in ('QUEUED','DELIVERED','RECEIVED') order by c.missionStep.missionTask.mission.missionId")
+ List<Long> mqttPendingMissions(Pageable page);
  @Query("select c.missionStep.missionTask.mission.missionId from GatewayCommand c where c.commandId=:id")
  Optional<Long> missionId(@Param("id") Long id);
  @Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)

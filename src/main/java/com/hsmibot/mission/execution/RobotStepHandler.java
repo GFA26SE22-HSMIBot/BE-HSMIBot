@@ -9,7 +9,7 @@ import com.hsmibot.workflow.dto.WorkflowDtos.StepView;
 public interface RobotStepHandler extends StepExecutionHandler {
     record Command(String payload, int timeoutSeconds, long expirySeconds, boolean navigation) {}
     default ActionOwner owner() { return ActionOwner.ROBOT; }
-    /** Navigation needs reviewed authority and the 50 ms lease instead of the WAIT outbox. */
+    /** Navigation needs the reviewed MQTT_NAVIGATION_* authority window at Mission start. */
     default boolean navigation() { return false; }
     /** Resolves the command; also run for every robot step at Mission start, so it must not persist anything. */
     Command command(Mission mission, StepView step);

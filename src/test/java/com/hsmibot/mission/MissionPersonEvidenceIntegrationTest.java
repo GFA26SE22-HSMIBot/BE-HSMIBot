@@ -61,7 +61,6 @@ class MissionPersonEvidenceIntegrationTest {
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired MqttCancelPublisher cancels; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager; @Autowired FaceEvidenceAnalysisWorker worker;
- @MockitoBean NavigationLease lease;
  @MockitoBean MqttWire wire;
  @MockitoBean SupabaseMediaStorage storage;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
@@ -128,7 +127,9 @@ class MissionPersonEvidenceIntegrationTest {
  }
  Long started(Spec... specs){var id=mission(specs);execution.start(owner,id);return id;}
  GatewayCommand command(Long id){return commands.forMission(id).getLast();}
- JsonNode input(GatewayCommand c){var p=mqtt.prepare(c.getCommandId());assertThat(p).isNotNull();return json.readTree(p.payload()).path("input");}
+ JsonNode input(GatewayCommand c){var p=mqtt.prepare(commands.missionId(c.getCommandId()).orElseThrow());assertThat(p).isNotNull();
+  for(var cmd:json.readTree(p.payload()).path("commands"))if(cmd.path("commandId").asLong()==c.getCommandId())return cmd.path("input");
+  throw new AssertionError("Command thiếu trong WORKFLOW");}
  Long stepId(GatewayCommand c){return new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());}
  void upload(long mediaId,byte kind,int size) throws Exception {
   var bytes=new byte[size];bytes[0]=kind;
