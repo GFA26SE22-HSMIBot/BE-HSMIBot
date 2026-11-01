@@ -66,13 +66,16 @@ public class MqttContract {
                     && sensors(out.path("sensors")) && integer(out.path("sample_count"), 1, 601, false)
                     && integer(out.path("smoke"), 0, 65535, true) && number(out.path("temperature"), -50, 150, true)
                     && number(out.path("humidity"), 0, 100, true) && integer(out.path("air_quality_raw"), 0, 65535, true);
-            case "ANALYZE_VISION" -> out.propertyNames().equals(Set.of("action","mode","detected","count","max_confidence","recognition_status","person_id","unknown_person"))
+            case "ANALYZE_VISION" -> (out.propertyNames().equals(VISION) || out.propertyNames().equals(VISION_EVIDENCE))
                     && VISION_MODES.contains(out.path("mode").asText()) && out.path("mode").isTextual()
                     && (out.path("detected").isNull() || out.path("detected").isBoolean())
                     && integer(out.path("count"), 0, 1000, true) && number(out.path("max_confidence"), 0, 1, true)
                     && (out.path("recognition_status").isNull() || Set.of("KNOWN","UNKNOWN","UNVERIFIED").contains(out.path("recognition_status").asText()) && out.path("recognition_status").isTextual())
                     && (out.path("person_id").isNull() || out.path("person_id").isTextual() && !out.path("person_id").asText().isEmpty() && out.path("person_id").asText().length() <= 64)
-                    && (out.path("unknown_person").isNull() || out.path("unknown_person").isBoolean());
+                    && (out.path("unknown_person").isNull() || out.path("unknown_person").isBoolean())
+                    // Evidence exists exactly when a person was detected; the command decides whether it is allowed.
+                    && (!out.has("evidence") || "PERSON_DETECTION".equals(out.path("mode").asText()) && evidence(out.path("evidence"))
+                        && out.path("evidence").isNull() != (out.path("detected").isBoolean() && out.path("detected").asBoolean()));
             case "PLAY_AUDIO" -> out.propertyNames().equals(Set.of("action","mode","backend")) && "TTS".equals(out.path("mode").asText())
                     && Set.of("WONDERECHO_PRESET","ESPEAK_NG_ALSA").contains(out.path("backend").asText()) && out.path("backend").isTextual();
             case "CAPTURE_MEDIA" -> {
@@ -88,6 +91,27 @@ public class MqttContract {
             default -> false;
         };
         return valid ? action : null;
+    }
+    private static final Set<String> VISION = Set.of("action","mode","detected","count","max_confidence","recognition_status","person_id","unknown_person");
+    private static final Set<String> VISION_EVIDENCE = Set.of("action","mode","detected","count","max_confidence","recognition_status","person_id","unknown_person","evidence");
+    public static final Set<String> FACE_STATUS = Set.of("USABLE_FACE","NO_USABLE_FACE","NOT_ASSESSED");
+    public static final int EVIDENCE_MAX_IMAGES = 3;
+    /** Robot BEST_SHOT summary: references to uploaded JPEGs only, never image bytes or biometric data. */
+    private static boolean evidence(JsonNode v) {
+        if (v.isNull()) return true;
+        var media = v.path("media");
+        if (!v.isObject() || !v.propertyNames().equals(Set.of("capture_mode","face_status","frames","media"))
+                || !"BEST_SHOT".equals(v.path("capture_mode").asText()) || !v.path("capture_mode").isTextual()
+                || !v.path("face_status").isTextual() || !FACE_STATUS.contains(v.path("face_status").asText())
+                || !integer(v.path("frames"), 1, 1000, false)
+                || !media.isArray() || media.isEmpty() || media.size() > EVIDENCE_MAX_IMAGES) return false;
+        var ids = new java.util.HashSet<Long>();
+        for (var m : media)
+            if (!m.isObject() || !m.propertyNames().equals(Set.of("media_id","size_bytes","face_count","face_score"))
+                    || !integer(m.path("media_id"), 1, Long.MAX_VALUE, false) || !ids.add(m.path("media_id").asLong())
+                    || !integer(m.path("size_bytes"), 1, MEDIA_MAX_BYTES, false) || !integer(m.path("face_count"), 0, 100, false)
+                    || !number(m.path("face_score"), 0, 1, true)) return false;
+        return true;
     }
     public static final Set<String> SENSORS = Set.of("SMOKE","TEMPERATURE","HUMIDITY","AIR_QUALITY");
     public static final Set<String> VISION_MODES = Set.of("PERSON_DETECTION","FACE_DETECTION","FACE_RECOGNITION","MOTION");
@@ -119,6 +143,11 @@ public class MqttContract {
     /** The media_id the Backend reserved for this CAPTURE_MEDIA command. */
     public long captureMediaId(GatewayCommand c) {
         return captureInput(c).path("media_id").asLong();
+    }
+    /** PERSON_DETECTION commands that asked the Robot to capture and upload evidence (input {@code on_detect}). */
+    public boolean evidenceRequested(GatewayCommand c) {
+        return "SENSE_AND_DETECT".equals(c.getMissionStep().getStepType()) && "ANALYZE_VISION".equals(c.getAction())
+                && captureInput(c).path("on_detect").isObject();
     }
     public JsonNode captureInput(GatewayCommand c) {
         var stored = json.readTree(c.getPayload());

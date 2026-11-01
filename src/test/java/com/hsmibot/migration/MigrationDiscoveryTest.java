@@ -13,11 +13,14 @@ class MigrationDiscoveryTest {
     /** Exactly the history applied to the canonical Supabase database (V1–V17, V17.1, V18–V47). */
     static final List<String> APPLIED = Stream.concat(Stream.concat(IntStream.rangeClosed(1,17).mapToObj(String::valueOf),
             Stream.of("17.1")), IntStream.rangeClosed(18,47).mapToObj(String::valueOf)).toList();
+    /** Packaged after APPLIED and not yet applied anywhere; additive only. origin/main adds V48 (manual config sync). */
+    static final List<String> PENDING = List.of("48","49","50");
 
     @Test void packagedMigrationsHaveUniqueOrderedVersionsAndKeepAppliedAdminV34() {
         var info=Flyway.configure().dataSource("jdbc:h2:mem:migration_discovery","sa","")
                 .locations("classpath:db/migration").load().info().all();
-        assertThat(Arrays.stream(info).map(m->m.getVersion().getVersion()).toList()).containsExactlyElementsOf(Stream.concat(APPLIED.stream(),Stream.of("48")).toList());
+        assertThat(Arrays.stream(info).map(m->m.getVersion().getVersion()).toList())
+                .containsExactlyElementsOf(Stream.concat(APPLIED.stream(),PENDING.stream()).toList());
         assertThat(info[APPLIED.indexOf("34")].getScript()).isEqualTo("V34__single_system_admin.sql");
         assertThat(info[APPLIED.indexOf("34")].getChecksum()).isEqualTo(2022882591);
         assertThat(info[APPLIED.indexOf("44")].getScript()).isEqualTo("V44__seed_core_workflow_flow1_after_repair.sql");

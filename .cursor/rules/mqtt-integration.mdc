@@ -1,0 +1,16 @@
+---
+description: Apply when implementing, reviewing or debugging Spring Boot MQTT v1 integration, command publication, broker connection, Gateway compatibility, ACK, StepResult, workflow status, command ownership, renewals or cancellation.
+alwaysApply: false
+---
+
+# MQTT and Robot Command Lifecycle — Backend Repository
+
+- Backend is the workflow authority; commands travel Backend -> Mosquitto -> MQTT Gateway -> ROS 2 Robot Agent, and results return through that path.
+- Inspect actual MQTT v1 DTOs, payload schema, topic mappings, persistence and Robot contract before changes. Robot repository is read-only unless explicitly included in scope.
+- Preserve workflowRun/stepRun/command IDs, durable persistence, ACK/result correlation, idempotency, duplicate handling and reconciled workflow status.
+- Enforce one active Backend controller and existing lease/ownership fencing. Do not introduce a competing active publisher.
+- NAVIGATE/MOVE_TO_POINT must retain explicitly gated admission, bounded renewals, expiry and cancellation semantics; do not infer motion readiness from WAIT-only test success.
+- Ensure reconnects, delayed messages and errors fail closed and cannot revive cancelled or expired motion commands.
+- Preserve TLS authentication and existing broker access restrictions. Never expose MQTT credentials or private evidence in logs or Git.
+- Prefer mock Broker/Robot or isolated integration tests. Never send a live command to the Raspberry Pi robot without explicit approval.
+- When altering contracts, identify and test both Backend and Robot compatibility rather than assuming cross-repository parity.

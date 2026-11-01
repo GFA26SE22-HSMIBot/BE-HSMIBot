@@ -29,7 +29,7 @@ Installed handlers (`mission/execution/*Handler`) are the single source of execu
 | CONDITION / WAIT | ROBOT | `duration_seconds` or `durationSeconds`, integer 1 |
 | NAVIGATE / MOVE_TO_POINT | ROBOT | `endpointKey`, optional `maxSpeed` (capped at 0.2), timeoutSeconds 1..120 |
 | SENSE_AND_DETECT / READ_ENVIRONMENT | ROBOT | `sensors` (unique subset of SMOKE, TEMPERATURE, HUMIDITY, AIR_QUALITY), optional `durationSeconds` 1..60, `sampleIntervalMs` 100..10000 (default 500); raw ADC/DHT22 values |
-| SENSE_AND_DETECT / ANALYZE_VISION | ROBOT | `mode` (PERSON_DETECTION, FACE_DETECTION, FACE_RECOGNITION, MOTION), optional `minConfidence` 0..1 (detection modes only), `maxAgeSeconds` 1..10; Step timeout clamped to 1..30 s |
+| SENSE_AND_DETECT / ANALYZE_VISION | ROBOT | `mode` (PERSON_DETECTION, FACE_DETECTION, FACE_RECOGNITION, MOTION), optional `minConfidence` 0..1 (detection modes only), `maxAgeSeconds` 1..10; Step timeout clamped to 1..30 s; PERSON_DETECTION only: optional `onDetect` BEST_SHOT evidence + Backend face recognition ([details](person-evidence-face-recognition.md)) |
 | EXECUTE_ACTION / PLAY_AUDIO | ROBOT | `mode` TTS only (no verified SIREN sound yet), `content` 1..200 characters |
 | EXECUTE_ACTION / CAPTURE_MEDIA | ROBOT | `mode` SNAPSHOT or VIDEO; VIDEO `durationSeconds` 1..15 (default 5); STREAM is not a Mission step |
 | NOTIFY / LOG_EVENT | BACKEND | `eventType` (A-Z0-9_), `severity` (INFO, LOW, MEDIUM, HIGH, WARNING, CRITICAL), `description`, optional `title` |

@@ -45,6 +45,7 @@ public class CaptureMediaHandler implements RobotStepHandler {
             var m=new Media();m.setMissionEvent(event);m.setMediaType(video?"VIDEO":"IMAGE");
             m.setFileName(video?"capture.mp4":"capture.jpg");m.setMimeType(video?"video/mp4":"image/jpeg");
             m.setUploadStatus("PENDING");m.setUploadAttempt(0);m.setCreatedAt(now);
+            m.setMediaSource(com.hsmibot.media.service.MediaRetentionPolicy.USER_REQUEST); // an explicit capture step: never auto-deleted
             return media.save(m);
         });
         return command(step,reserved.getMediaId());

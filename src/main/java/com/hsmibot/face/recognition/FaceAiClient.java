@@ -1,0 +1,113 @@
+package com.hsmibot.face.recognition;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import java.net.http.HttpClient;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.time.Duration;
+import java.util.*;
+
+/**
+ * Internal client of the CPU-only Python face service (ai-service/): SCRFD detection, five-point alignment and
+ * MobileFaceNet embeddings. The service holds no gallery and makes no identity decision; matching happens here.
+ */
+@Component
+public class FaceAiClient {
+    public static final int MAX_IMAGE_BYTES = 8_388_608;
+    public static final int EMBEDDING_SIZE = 512;
+    public record Face(List<Integer> bbox, double score, boolean usable, double quality, List<String> reasons, float[] embedding) {}
+    public record Analysis(String fingerprint, int width, int height, List<Face> faces) {}
+    /** The service is not configured, unreachable or answered outside its contract; never an identity result. */
+    public static class UnavailableException extends RuntimeException {
+        public UnavailableException(String code) { super(code); }
+    }
+    private final String baseUrl;
+    private final JsonMapper json;
+    private final RestClient client;
+
+    public FaceAiClient(@Value("${app.face.ai.url:}") String baseUrl,
+                        @Value("${app.face.ai.connect-timeout-ms:2000}") int connectMs,
+                        @Value("${app.face.ai.read-timeout-ms:20000}") int readMs, JsonMapper json) {
+        var url = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        if (!url.isEmpty() && !url.matches("https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?"))
+            throw new IllegalStateException("FACE_AI_URL must be an http(s) origin without path or credentials");
+        this.baseUrl = url;
+        this.json = json;
+        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectMs)).build());
+        factory.setReadTimeout(Duration.ofMillis(readMs));
+        this.client = RestClient.builder().requestFactory(factory).build();
+    }
+
+    public boolean configured() { return !baseUrl.isEmpty(); }
+
+    public Analysis analyze(byte[] image, String contentType) {
+        if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
+        if (image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES) throw new UnavailableException("EVIDENCE_UNREADABLE");
+        byte[] body;
+        try {
+            body = client.post().uri(baseUrl + "/v1/faces/analyze").contentType(MediaType.parseMediaType(contentType))
+                    .body(image).retrieve().body(byte[].class);
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+        return parse(body);
+    }
+
+    Analysis parse(byte[] body) {
+        try {
+            var n = json.readTree(body);
+            var fingerprint = n.path("model").path("fingerprint").asText("");
+            if (!fingerprint.matches("[0-9a-f]{16,64}") || !n.path("faces").isArray() || n.path("faces").size() > 100)
+                throw new IllegalArgumentException();
+            var faces = new ArrayList<Face>();
+            for (var f : n.path("faces")) {
+                var bbox = new ArrayList<Integer>();
+                for (var v : f.path("bbox")) bbox.add(v.asInt());
+                var q = f.path("quality");
+                if (bbox.size() != 4 || !unit(f.path("det_score")) || !q.path("passed").isBoolean() || !unit(q.path("score")))
+                    throw new IllegalArgumentException();
+                var reasons = new ArrayList<String>();
+                q.path("reasons").forEach(r -> reasons.add(r.asText()));
+                var vector = vector(f.path("embedding"));
+                // An embedding is only meaningful for a face the service judged usable.
+                faces.add(new Face(List.copyOf(bbox), f.path("det_score").asDouble(), q.path("passed").asBoolean() && vector != null,
+                        q.path("score").asDouble(), List.copyOf(reasons), vector));
+            }
+            return new Analysis(fingerprint, n.path("image").path("width").asInt(), n.path("image").path("height").asInt(), List.copyOf(faces));
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+    }
+    private static boolean unit(JsonNode v) { return v.isNumber() && Double.isFinite(v.asDouble()) && v.asDouble() >= 0 && v.asDouble() <= 1; }
+    private static float[] vector(JsonNode v) {
+        if (v.isNull() || v.isMissingNode()) return null;
+        return decode(Base64.getDecoder().decode(v.asText()));
+    }
+    /** Little-endian float32 bytes to an L2-normalized vector; rejects anything that is not 512 finite values. */
+    public static float[] decode(byte[] raw) {
+        if (raw == null || raw.length != EMBEDDING_SIZE * 4) throw new IllegalArgumentException("Invalid embedding size");
+        var buffer = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        var out = new float[EMBEDDING_SIZE];
+        double norm = 0;
+        for (int i = 0; i < out.length; i++) {
+            out[i] = buffer.getFloat();
+            if (!Float.isFinite(out[i])) throw new IllegalArgumentException("Invalid embedding value");
+            norm += out[i] * (double) out[i];
+        }
+        if (norm < 1e-12) throw new IllegalArgumentException("Zero embedding");
+        double scale = 1 / Math.sqrt(norm);
+        for (int i = 0; i < out.length; i++) out[i] = (float) (out[i] * scale);
+        return out;
+    }
+    public static byte[] encode(float[] vector) {
+        var buffer = ByteBuffer.allocate(vector.length * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (float v : vector) buffer.putFloat(v);
+        return buffer.array();
+    }
+}

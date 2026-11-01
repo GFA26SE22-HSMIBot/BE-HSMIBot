@@ -35,4 +35,13 @@ public class Media {
     @Column(name = "storage_url", columnDefinition = "text") private String storageUrl;
     @Column(name = "upload_attempt") private Integer uploadAttempt;
     @Column(name = "last_upload_attempt_at") private LocalDateTime lastUploadAttemptAt;
+    /** ROBOT_EVENT, USER_REQUEST or FACE_REGISTRATION; null = unknown origin (legacy), never auto-deleted. */
+    @Column(name = "media_source", length = 32) private String mediaSource;
+    /** KNOWN, UNKNOWN, UNVERIFIED, FIRE or MOTION once the event is classified; null = unclassified. */
+    @Column(name = "retention_class", length = 32) private String retentionClass;
+    @Column(name = "pinned", nullable = false) private boolean pinned;
+    /** Only ROBOT_EVENT media expires; set from uploadedAt by MediaRetentionPolicy. */
+    @Column(name = "expires_at") private LocalDateTime expiresAt;
+    @Column(name = "deleted_at") private LocalDateTime deletedAt;
+    @Column(name = "cleanup_attempted_at") private LocalDateTime cleanupAttemptedAt;
 }

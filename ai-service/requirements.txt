@@ -1,0 +1,6 @@
+# CPU-only Backend face service. Python 3.10 (Ubuntu 22.04 VPS); no GPU, no AVX2 assumed.
+# Binary compatibility with the VPS Xeon E5-2695 v2 (AVX, no AVX2) is NOT yet verified: run the
+# health check and one real inference on the VPS before enabling FACE_AI_URL.
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+onnxruntime==1.20.1

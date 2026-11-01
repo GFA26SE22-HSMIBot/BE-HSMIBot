@@ -44,3 +44,7 @@ var/private-maps/
 # Database backups contain private application data.
 var/backups/
 .deploy-ssh/
+
+### Backend face service ###
+ai-service/models/
+__pycache__/
