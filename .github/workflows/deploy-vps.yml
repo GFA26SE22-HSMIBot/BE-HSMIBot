@@ -29,7 +29,9 @@ jobs:
           printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 644 "$HOME/.ssh/known_hosts"
 
-      - name: Pull, build and restart backend
+      # deploy-vps.sh fails (non-zero over SSH) unless deploy/verify-backend-mqtt.sh proves the
+      # DNS pin, TCP to the broker and granted MQTT subscriptions inside the new container.
+      - name: Pull, build, restart backend and verify MQTT
         shell: bash
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
