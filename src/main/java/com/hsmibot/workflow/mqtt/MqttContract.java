@@ -177,6 +177,14 @@ public class MqttContract {
     public String resultAck(GatewayCommand c) {
         return identity(c, "RESULT_ACK").put("status", "ACCEPTED").toString();
     }
+    /** The whole Robot part of a Mission in one message: each element is the unchanged per-step COMMAND, in order. */
+    public String workflow(com.hsmibot.mission.entity.Mission m, java.util.List<GatewayCommand> commands) {
+        var n = json.createObjectNode().put("schemaVersion", 2).put("type", "WORKFLOW").put("robotId", ROBOT)
+                .put("missionId", m.getMissionId());
+        var list = n.putArray("commands");
+        for (var c : commands) list.add(json.readTree(command(c)));
+        return n.toString();
+    }
     /** Exactly the common identity: a CANCEL can only stop the identified execution. */
     public String cancel(GatewayCommand c) {
         return identity(c, "CANCEL").toString();

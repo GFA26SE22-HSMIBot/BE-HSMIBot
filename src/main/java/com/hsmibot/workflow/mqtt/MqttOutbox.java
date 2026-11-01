@@ -20,13 +20,13 @@ public class MqttOutbox {
     @org.springframework.transaction.annotation.Transactional(propagation=org.springframework.transaction.annotation.Propagation.NEVER)
     public void drain() {
         boolean connected=wire.ready();
-        for (Long id:service.pending()) {
+        for (Long missionId:service.pending()) {
             try {
-                var publication=service.prepare(id,connected); // database commit before any network I/O
+                var publication=service.prepare(missionId,connected); // database commit before any network I/O
                 if (publication!=null) wire.publish(settings.commands(),publication.payload(),publication.expirySeconds());
             } catch (RuntimeException e) {
-                // Never log payloads, credentials or arbitrary exception text. Retry the committed row.
-                log.warn("MQTT command {} delivery deferred ({})",id,e.getClass().getSimpleName());
+                // Never log payloads, credentials or arbitrary exception text. Retry the committed rows.
+                log.warn("MQTT mission {} delivery deferred ({})",missionId,e.getClass().getSimpleName());
             }
         }
     }

@@ -60,7 +60,6 @@ class MediaRetentionIntegrationTest {
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager; @Autowired FaceEvidenceAnalysisWorker worker;
  @Autowired MediaRetentionCleanup cleanup;
- @MockitoBean NavigationLease lease;
  @MockitoBean MqttWire wire;
  @MockitoBean SupabaseMediaStorage storage;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
@@ -103,7 +102,9 @@ class MediaRetentionIntegrationTest {
   execution.start(owner,id);return id;
  }
  GatewayCommand command(Long id){return commands.forMission(id).getLast();}
- JsonNode input(GatewayCommand c){return json.readTree(mqtt.prepare(c.getCommandId()).payload()).path("input");}
+ JsonNode input(GatewayCommand c){var p=mqtt.prepare(commands.missionId(c.getCommandId()).orElseThrow());assertThat(p).isNotNull();
+  for(var cmd:json.readTree(p.payload()).path("commands"))if(cmd.path("commandId").asLong()==c.getCommandId())return cmd.path("input");
+  throw new AssertionError("Command thiếu trong WORKFLOW");}
  Long stepId(GatewayCommand c){return new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());}
  void upload(long mediaId,int size) throws Exception {
   mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,mediaId)

@@ -5,7 +5,6 @@ import com.hsmibot.configsync.entity.ConfigurationSyncRequest;
 import com.hsmibot.configsync.repository.ConfigurationSyncRepository;
 import com.hsmibot.house.service.HouseAccess;
 import com.hsmibot.mapping.entity.RobotMap;
-import com.hsmibot.mission.entity.Mission;
 import com.hsmibot.mission.repository.MissionRepository;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
@@ -14,8 +13,6 @@ import com.hsmibot.workflow.mqtt.MqttSettings;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.core.type.TypeReference;
 import java.time.Clock;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -33,7 +30,6 @@ public class ConfigurationSyncService {
     private final ConfigurationDocuments documents;
     private final RobotTelemetryService telemetry;
     private final MqttSettings mqtt;
-    private final JsonMapper json;
     private final Clock clock;
 
     private Robot lock(Long robotId) {
@@ -146,26 +142,9 @@ public class ConfigurationSyncService {
         } else if(!Objects.equals(reported,robot.getAppliedConfigurationVersion()))
             throw error(409,"CONFIG_APPLIED_VERSION_MISMATCH","Version LKG chưa được Backend xác nhận.");
     }
-    /** Called while the Mission already owns House/Robot locks. This fence also protects queued starts. */
+    /** Called while the Mission already owns House/Robot locks: no Robot Mission starts during an actual apply. */
     public void requireIdleConfiguration(Long robotId) {
         if(pending(robotId).filter(r->"SYNCING".equals(r.getStatus())).isPresent())throw error(409,"CONFIG_SYNC_IN_PROGRESS","Robot đang áp dụng cấu hình; thử lại sau ACK.");
-    }
-    public void freezeForNavigation(Mission mission) {
-        var robot=mission.getRobot();var map=map(robot);requireIdleConfiguration(robot.getRobotId());
-        if(!Objects.equals(robot.getAppliedConfigurationVersion(),map.getConfigurationVersion())||robot.getAppliedConfigurationRequestId()==null)
-            throw error(409,"ROBOT_CONFIGURATION_NOT_APPLIED","Cấu hình Robot chưa khớp Backend; OWNER cần Sync Now.");
-        var applied=request(robot,robot.getAppliedConfigurationRequestId());
-        if(!"APPLIED".equals(applied.getStatus())||!Objects.equals(applied.getMapId(),map.getMapId()))throw error(409,"MAP_MISMATCH","Cấu hình đã áp dụng không thuộc Map hiện tại.");
-        var document=json.readValue(applied.getSnapshotJson(),new TypeReference<Map<String,Object>>(){});
-        var snapshot=new LinkedHashMap<String,Object>(mission.getExecutionSnapshot());snapshot.put("robotConfiguration",document);
-        mission.setExecutionSnapshot(snapshot);
-    }
-    @SuppressWarnings("unchecked") public Map<String,Object> endpoint(Mission mission,String key) {
-        Object snapshot=mission.getExecutionSnapshot().get("robotConfiguration");
-        if(!(snapshot instanceof Map<?,?> root)||!(root.get("configuration") instanceof Map<?,?> config)||!(config.get("endpoints") instanceof List<?> list))
-            throw error(409,"ROBOT_CONFIGURATION_NOT_APPLIED","Mission thiếu cấu hình Robot bất biến.");
-        return list.stream().filter(x->x instanceof Map<?,?> e&&Objects.equals(e.get("key"),key)&&Boolean.TRUE.equals(e.get("enabled")))
-            .map(x->(Map<String,Object>)x).findFirst().orElseThrow(()->error(409,"WORKFLOW_ENDPOINT_NOT_FOUND","Endpoint không ACTIVE trong cấu hình Mission đã áp dụng."));
     }
     public List<Pending> notifications() {
         if(mqtt.getRobotDatabaseId()==null)return List.of();
