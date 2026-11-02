@@ -60,4 +60,10 @@ public class Endpoint extends AuditableEntity {
     private String endpointKey;
     @Column(name="frame_id",nullable=false)
     private String frameId;
+    /** The Zone this Endpoint is patrolled in (same Map), or null; set only through the Zone's Endpoint list. */
+    @Column(name="zone_id")
+    private Long zoneId;
+    /** Patrol position inside that Zone, from 1; null exactly when zoneId is null. */
+    @Column(name="zone_sequence_no")
+    private Integer zoneSequenceNo;
 }

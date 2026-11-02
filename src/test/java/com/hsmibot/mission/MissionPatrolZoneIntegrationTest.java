@@ -39,7 +39,7 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Offline PATROL_ZONE: Zone Endpoints from the database -> one COMMAND -> mock Robot uploads -> STEP_RESULT per stop. */
+/** Offline PATROL_ZONE: Endpoints assigned to the Zone (database) -> one COMMAND -> mock Robot uploads -> STEP_RESULT per stop. */
 @SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false",
     "app.robot.gateway.shared-secret=patrol-test-key","app.face.analysis.enabled=false"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
@@ -63,14 +63,15 @@ class MissionPatrolZoneIntegrationTest {
    var m=new RobotMap();m.setHouse(h);m.setMapName("Classroom");m.setStatus("READY");m.setRobotMapKey("map_"+UUID.randomUUID());m.setFrameId("map");
    m.setResolution(BigDecimal.ONE);m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);m.setWidth(20);m.setHeight(20);m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());
    map=maps.saveAndFlush(m).getMapId();
-   zone(m,"ZONE_A","[{\"x\":0,\"y\":0},{\"x\":5,\"y\":0},{\"x\":5,\"y\":5},{\"x\":0,\"y\":5}]");
+   var zoneA=zone(m,"ZONE_A","[{\"x\":0,\"y\":0},{\"x\":5,\"y\":0},{\"x\":5,\"y\":5},{\"x\":0,\"y\":5}]");
    zone(m,"ZONE_EMPTY","[{\"x\":6,\"y\":6},{\"x\":9,\"y\":6},{\"x\":9,\"y\":9},{\"x\":6,\"y\":9}]");
-   // Patrol order is endpointId order of the ACTIVE Endpoints inside or on the polygon.
-   endpoint(m,"EP_B","2.0","2.0","0.5","ACTIVE");
-   endpoint(m,"EP_OUTSIDE","7.5","2.0","0","ACTIVE");
-   endpoint(m,"EP_A","1.0","4.0","4.0","ACTIVE");
-   endpoint(m,"EP_OFF","3.0","3.0","0","INACTIVE");
-   endpoint(m,"EP_EDGE","5.0","1.0","0","ACTIVE");
+   // Patrol order is the order assigned to the Zone: neither endpointId nor the polygon counts.
+   endpoint(m,"EP_B","2.0","2.0","0.5","ACTIVE",zoneA,2);
+   endpoint(m,"EP_OUTSIDE","7.5","2.0","0","ACTIVE",null,null);
+   endpoint(m,"EP_A","1.0","4.0","4.0","ACTIVE",zoneA,1);
+   endpoint(m,"EP_OFF","3.0","3.0","0","INACTIVE",zoneA,3);
+   endpoint(m,"EP_FAR","15.0","15.0","0","ACTIVE",zoneA,4);
+   endpoint(m,"EP_IN_EMPTY","7.0","7.0","0","ACTIVE",null,null);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
@@ -79,12 +80,14 @@ class MissionPatrolZoneIntegrationTest {
  }
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
 
- void zone(RobotMap m,String key,String polygon){
-  var z=new Zone();z.setMap(m);z.setZoneKey(key);z.setZoneName(key);z.setZoneType("KEEP_OUT");z.setFrameId("map");z.setStatus("ACTIVE");z.setWallFollowingEnabled(false);z.setBoundaryData(polygon);zones.saveAndFlush(z);
+ Zone zone(RobotMap m,String key,String polygon){
+  var z=new Zone();z.setMap(m);z.setZoneKey(key);z.setZoneName(key);z.setZoneType("KEEP_OUT");z.setFrameId("map");z.setStatus("ACTIVE");z.setWallFollowingEnabled(false);z.setBoundaryData(polygon);return zones.saveAndFlush(z);
  }
- void endpoint(RobotMap m,String key,String x,String y,String yaw,String status){
+ void endpoint(RobotMap m,String key,String x,String y,String yaw,String status,Zone zone,Integer sequence){
   var e=new Endpoint();e.setMap(m);e.setEndpointKey(key);e.setEndpointName(key);e.setEndpointType("WAYPOINT");e.setFrameId("map");e.setStatus(status);
-  e.setPositionX(new BigDecimal(x));e.setPositionY(new BigDecimal(y));e.setOrientation(new BigDecimal(yaw));endpoints.saveAndFlush(e);
+  e.setPositionX(new BigDecimal(x));e.setPositionY(new BigDecimal(y));e.setOrientation(new BigDecimal(yaw));
+  if(zone!=null){e.setZoneId(zone.getZoneId());e.setZoneSequenceNo(sequence);}
+  endpoints.saveAndFlush(e);
  }
 
  record Spec(String name,String type,String action,Map<String,Object> config,int timeout){}
@@ -150,10 +153,10 @@ class MissionPatrolZoneIntegrationTest {
   var id=started(patrol());var c=command(id);var body=body(id);
   assertThat(body.path("stepType").asText()).isEqualTo("NAVIGATE");assertThat(body.path("action").asText()).isEqualTo("PATROL_ZONE");
   var in=body.path("input");var w=in.path("waypoints");
-  assertThat(w).as("EP_B, EP_A, EP_EDGE: outside and INACTIVE Endpoints are not part of the Zone").hasSize(3);
-  assertThat(List.of(w.get(0).path("x").asDouble(),w.get(0).path("y").asDouble())).containsExactly(2.0,2.0);assertThat(w.get(0).path("yaw").asDouble()).isCloseTo(0.5,within(1e-9));
-  assertThat(w.get(1).path("x").asDouble()).isEqualTo(1.0);assertThat(w.get(1).path("yaw").asDouble()).isCloseTo(4.0-2*Math.PI,within(1e-9));
-  assertThat(List.of(w.get(2).path("x").asDouble(),w.get(2).path("y").asDouble())).as("a point on the polygon belongs to it").containsExactly(5.0,1.0);
+  assertThat(w).as("EP_A, EP_B, EP_FAR in assigned order; unassigned and INACTIVE Endpoints are left out").hasSize(3);
+  assertThat(w.get(0).path("x").asDouble()).isEqualTo(1.0);assertThat(w.get(0).path("yaw").asDouble()).isCloseTo(4.0-2*Math.PI,within(1e-9));
+  assertThat(List.of(w.get(1).path("x").asDouble(),w.get(1).path("y").asDouble())).containsExactly(2.0,2.0);assertThat(w.get(1).path("yaw").asDouble()).isCloseTo(0.5,within(1e-9));
+  assertThat(List.of(w.get(2).path("x").asDouble(),w.get(2).path("y").asDouble())).as("the Zone's shape plays no part").containsExactly(15.0,15.0);
   assertThat(in.path("leg_timeout_seconds").asInt()).isEqualTo(30);assertThat(in.path("max_speed").asDouble()).isEqualTo(0.2);
   assertThat(in.path("frame_id").asText()).isEqualTo("map");assertThat(in.path("sensors").toString()).isEqualTo("[\"SMOKE\",\"TEMPERATURE\"]");
   assertThat(in.path("person").toString()).isEqualTo("{\"timeout_seconds\":3,\"min_confidence\":0.6,\"max_age_seconds\":2,\"capture_seconds\":3}");
@@ -233,8 +236,8 @@ class MissionPatrolZoneIntegrationTest {
  @Test void theLargestZoneStillFitsTheMqttEnvelope(){
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var m=maps.findById(map).orElseThrow();
-   zone(m,"ZONE_BIG","[{\"x\":10,\"y\":10},{\"x\":19,\"y\":10},{\"x\":19,\"y\":19},{\"x\":10,\"y\":19}]");
-   for(int i=0;i<16;i++)endpoint(m,"EP_BIG_"+i,"1"+(i%8)+".123456789","1"+(i/8)+".987654321","-3.1","ACTIVE");
+   var big=zone(m,"ZONE_BIG","[{\"x\":10,\"y\":10},{\"x\":19,\"y\":10},{\"x\":19,\"y\":19},{\"x\":10,\"y\":19}]");
+   for(int i=0;i<16;i++)endpoint(m,"EP_BIG_"+i,"1"+(i%8)+".123456789","1"+(i/8)+".987654321","-3.1","ACTIVE",big,i+1);
   });
   var id=started(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_BIG")));var c=command(id);var body=body(id);
   assertThat(body.toString().getBytes().length).isLessThanOrEqualTo(4096);
@@ -245,7 +248,8 @@ class MissionPatrolZoneIntegrationTest {
   assertThat(full.toString().getBytes().length).as("worst-case 16-stop result").isLessThanOrEqualTo(4096);
   assertThat(receive(full)).contains("ACCEPTED");
   assertThat(ids).hasSize(16);
-  new TransactionTemplate(manager).executeWithoutResult(tx->endpoint(maps.findById(map).orElseThrow(),"EP_BIG_16","15.5","15.5","0","ACTIVE"));
+  new TransactionTemplate(manager).executeWithoutResult(tx->endpoint(maps.findById(map).orElseThrow(),"EP_BIG_16","15.5","15.5","0","ACTIVE",
+   zones.findByMapMapIdAndZoneKey(map,"ZONE_BIG").orElseThrow(),17));
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_BIG"))),"PATROL_ZONE_TOO_MANY_ENDPOINTS");
  }
 }

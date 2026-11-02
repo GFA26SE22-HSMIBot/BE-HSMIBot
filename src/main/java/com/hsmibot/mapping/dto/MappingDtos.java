@@ -99,7 +99,13 @@ public final class MappingDtos {
  @Schema(name="EndpointView")
  public record EndpointView(@Schema(description="ID database") Long endpointId,@Schema(description="Key robot") String endpointKey,
    @Schema(description="Tên hiển thị") String name,@Schema(description="Loại Endpoint") EndpointType endpointType,@Schema(description="Frame") String frameId,
-   @Schema(description="Mét") BigDecimal x,@Schema(description="Mét") BigDecimal y,@Schema(description="Radian") BigDecimal yaw) {}
+   @Schema(description="Mét") BigDecimal x,@Schema(description="Mét") BigDecimal y,@Schema(description="Radian") BigDecimal yaw,
+   @Schema(description="Zone mà PATROL_ZONE tuần tra Endpoint này; null khi không thuộc Zone nào",example="12",nullable=true) Long zoneId,
+   @Schema(description="Thứ tự tuần tra trong Zone, từ 1; null khi không thuộc Zone nào",example="1",nullable=true) Integer zoneSequenceNo) {}
+ @Schema(name="ZoneEndpointsRequest")
+ public record ZoneEndpoints(@Schema(description="ID Endpoint cùng Map theo thứ tự tuần tra (đầu → cuối); thay toàn bộ danh sách cũ, không trùng, rỗng = bỏ hết. Mỗi Endpoint thuộc tối đa một Zone; PATROL_ZONE nhận tối đa 16",example="[201,203,202]")
+   @NotNull(message="Không được để trống.") @Size(max=16,message="Không vượt quá 16 phần tử/ký tự.")
+   List<@NotNull(message="Không được để trống.") @Positive(message="ID phải là số dương.") Long> endpointIds) {}
  @Schema(name="EndpointGroupRequest")
  public record GroupWrite(@Schema(description="Tên nhóm") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
    @Schema(description="Mô tả tùy chọn; null xóa khi PUT") @Size(max=2000,message="Không vượt quá 2000 phần tử/ký tự.") String description) {

@@ -23,7 +23,8 @@ import static com.hsmibot.house.service.HouseAccess.error;
  * Robot drives to the Zone's Endpoints in order and back to the first one (a single Endpoint is visited once); the Zone
  * shape never reaches the Robot. At every Endpoint it samples the environment once and watches for a person; a person is
  * captured as one BEST_SHOT JPEG, uploaded to the Media reserved here for that Endpoint, and the patrol goes on.
- * Waypoints are resolved from the database (ZoneEndpointResolver) when the batch is created, like MOVE_TO_POINT.
+ * Waypoints are the Endpoints assigned to the Zone, in their patrol order (ZoneEndpointResolver), resolved from the
+ * database when the batch is created, like MOVE_TO_POINT.
  */
 @Component @RequiredArgsConstructor
 public class PatrolZoneHandler implements RobotStepHandler {
@@ -80,7 +81,7 @@ public class PatrolZoneHandler implements RobotStepHandler {
         var zone=zones.findByMapMapIdAndZoneKey(map.getMapId(),key).filter(z->"ACTIVE".equals(z.getStatus()))
             .orElseThrow(()->error(409,"WORKFLOW_ZONE_NOT_FOUND","Zone không ACTIVE trên Map của House."));
         var stops=route.endpoints(zone);
-        if(stops.isEmpty())throw error(409,"PATROL_ZONE_NO_ENDPOINTS","Zone '"+key+"' chưa có Endpoint ACTIVE nào nằm trong Zone.");
+        if(stops.isEmpty())throw error(409,"PATROL_ZONE_NO_ENDPOINTS","Zone '"+key+"' chưa được gán Endpoint ACTIVE nào.");
         if(stops.size()>MAX_ENDPOINTS)throw error(409,"PATROL_ZONE_TOO_MANY_ENDPOINTS","Zone '"+key+"' có hơn "+MAX_ENDPOINTS+" Endpoint.");
         if(stops.stream().anyMatch(e->!"map".equals(e.getFrameId())))throw error(409,"NAVIGATION_FRAME_UNSUPPORTED","Endpoint phải thuộc frame map.");
         return stops;
