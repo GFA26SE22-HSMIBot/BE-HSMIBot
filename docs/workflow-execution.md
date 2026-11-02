@@ -19,8 +19,9 @@ media and voice are future phases; NOTIFY must remain Backend-owned.
 Definition validation remains stricter than the business catalog: the existing
 NAVIGATE definition rules are retained. A catalog entry alone does not enable its
 params/modes in Definition or authorize execution. Never merge unverified robot
-snapshot enums into a public schema. Existing valid PATROL_ZONE/DOCK definitions
-can still be stored/bound but cannot be run by this executor.
+snapshot enums into a public schema. Existing valid DOCK definitions can still be
+stored/bound but cannot be run by this executor; PATROL_ZONE runs as described in
+`mission-only-runtime.md`.
 
 Before accepting a bound Mission, validate every ENABLED step, current House Map
 and resources, permission, Binding/Version state, and port configuration. Reject
