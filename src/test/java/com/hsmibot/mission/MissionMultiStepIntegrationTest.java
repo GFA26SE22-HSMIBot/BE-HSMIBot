@@ -356,9 +356,9 @@ class MissionMultiStepIntegrationTest {
   var executable=new TreeMap<String,Boolean>();var owners=new HashMap<String,String>();
   for(var type:body)for(var action:type.path("actions")){executable.put(action.path("action").asText(),action.path("executable").asBoolean());owners.put(action.path("action").asText(),action.path("owner").asText());}
   assertThat(executable).hasSize(12);
-  assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
+  assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","PATROL_ZONE","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
    "READ_ENVIRONMENT","ANALYZE_VISION","PLAY_AUDIO","CAPTURE_MEDIA");
-  assertThat(owners).containsEntry("CHECK_IF","BACKEND").containsEntry("WAIT","ROBOT").containsEntry("PUSH_ALERT","BACKEND").containsEntry("MOVE_TO_POINT","ROBOT");
+  assertThat(owners).containsEntry("CHECK_IF","BACKEND").containsEntry("WAIT","ROBOT").containsEntry("PUSH_ALERT","BACKEND").containsEntry("MOVE_TO_POINT","ROBOT").containsEntry("PATROL_ZONE","ROBOT");
  }
 
  static Spec environment(String name){return step(name,"SENSE_AND_DETECT","READ_ENVIRONMENT",Map.of("schemaVersion",1,"sensors",List.of("SMOKE","TEMPERATURE"),"durationSeconds",5,"sampleIntervalMs",500));}
