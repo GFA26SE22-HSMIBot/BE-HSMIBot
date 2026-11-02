@@ -12,8 +12,8 @@
 
 | Repository | Branch @ commit | Ghi chú |
 |---|---|---|
-| `BE-HSMIBot` | `main` @ `6c18626` + branch `fix/check-if-dispatch` | Gồm PR #40 (gửi các Robot step trong một message `WORKFLOW`, bỏ lease navigation 50 ms, resolve `endpointKey` từ DB), STOMP realtime, auto-deploy, PR #42 (chặn `onDetect` khi tắt face analysis). Branch fix: lỗi tạo lô sau `CHECK_IF` không còn làm mất `STEP_RESULT`. |
-| `HSMIBot` (Robot) | `main` @ `dcb5556` | Gồm `81385f8` (FULL Gateway nhận `WORKFLOW`, chạy tuần tự), navigation chỉ kiểm tra ô FREE trên map chính thức, Gazebo simulation. |
+| `BE-HSMIBot` | `main` @ `fccaaa7` + branch `feat/patrol-zone-endpoints` | Gồm PR #40 (gửi các Robot step trong một message `WORKFLOW`, bỏ lease navigation 50 ms, resolve `endpointKey` từ DB), STOMP realtime, auto-deploy, PR #42 (chặn `onDetect` khi tắt face analysis), PR #44 (lỗi tạo lô sau `CHECK_IF` không còn làm mất `STEP_RESULT`). Branch patrol: `PATROL_ZONE` tuần tra theo Endpoint của Zone (E7). |
+| `HSMIBot` (Robot) | `main` @ `dcb5556` + branch `feat/patrol-zone-endpoints` | Gồm `81385f8` (FULL Gateway nhận `WORKFLOW`, chạy tuần tự), navigation chỉ kiểm tra ô FREE trên map chính thức, Gazebo simulation. Branch patrol: FULL Gateway chạy `PATROL_ZONE` (E7). |
 | `FE-Web-HSMIBot` | `main` @ `b781799` | Editor chỉ cho chọn action thực thi được, sửa click khi xoay view, chặn chỉnh sửa khi `originYaw ≠ 0`, dịch nhãn Sync, STOMP client. |
 | `FE-Mobile-HSMIBot` | `main` @ `9b01339` | Với Map: chỉ đọc Map/Zone/Endpoint; không có Sync/Workflow editor/realtime. |
 
@@ -57,7 +57,7 @@
 3. **Sync Now vẫn có code ở cả ba repo** (BE V48 + API, Robot worker trong FULL Gateway, Web panel trong SLAM Studio): MQTT chỉ mang **notification nhỏ**, Robot tải snapshot và ACK qua **HTTPS** bằng `X-Robot-Gateway-Key`. Hiện Sync chỉ cập nhật World Model (metadata), **không** là điều kiện navigation. Chưa nghiệm thu live (V48, ACL broker, cấu hình Pi: **UNVERIFIED**).
 4. **Navigation Ready** cần: START Pose hợp lệ trên Pi, AMCL ACTIVE, operator xác nhận localization (`/full/verify_localization`), và BE bật `MQTT_NAVIGATION_ENABLED` + `MQTT_NAVIGATION_AUTHORITY_UNTIL` (≤ 24 h).
 5. **Zone trên Robot chỉ là metadata ngữ nghĩa.** `KEEP_OUT`/`SPEED`/`NO_STOP` **không** được áp vào Nav2 costmap và **không** được dùng khi admission. Zone không chặn chuyển động vật lý.
-6. **`PATROL_ZONE` và `DOCK` chưa thực thi được** (không có handler BE, Robot FULL không hỗ trợ). FE editor đã ẩn chúng (lọc theo `executable` của `/api/workflow-capabilities`). Activation BE vẫn cho qua; start → `409 WORKFLOW_ACTION_NOT_EXECUTABLE`. Patrol MVP = **chuỗi `MOVE_TO_POINT`**.
+6. **`PATROL_ZONE` tuần tra theo Endpoint của Zone (code ở branch `feat/patrol-zone-endpoints` của BE + Robot, chưa nghiệm thu live).** BE lấy Endpoint của Zone từ DB — **tạm thời** là các Endpoint `ACTIVE` nằm trong/trên polygon, theo `endpointId`, vì DB **chưa có** quan hệ Zone–Endpoint — và gửi danh sách pose trong một `COMMAND`. Robot không nhận polygon: chạy lần lượt từ Endpoint đầu tới cuối rồi về Endpoint đầu; tại mỗi Endpoint đọc cảm biến một lần và kiểm tra người, có người thì chụp một ảnh BEST_SHOT, upload rồi tuần tra tiếp. Kiểu ZIGZAG/WALL_FOLLOWING (`pathPattern`, `coverageRequired`) đã bỏ. Chi tiết: E7. **FE editor chưa cập nhật** (J16). `DOCK` vẫn chưa thực thi được (FE ẩn; start → `409 WORKFLOW_ACTION_NOT_EXECUTABLE`).
 7. **BE và FE chưa kiểm tra occupancy FREE cho Endpoint; Robot thì có** (khi Sync và khi admission navigation). Endpoint trên ô OCCUPIED/UNKNOWN: Sync thất bại `WAYPOINT_INVALID`, còn `MOVE_TO_POINT` tới đó bị Robot từ chối khi admission (`FULL_ADMISSION_FAILED` nội bộ; BE nhận `STEP_RESULT.error = "ROS_PUBLICATION_UNCERTAIN"`, xem D3 bước 6).
 8. **Khoảng trống BE ↔ Robot (cần xử lý):** (a) Robot từ chối `WORKFLOW` > 32 command hoặc > 32 KB, BE **chưa** giới hạn; (b) một step lỗi làm Robot hủy các step còn lại trong lô (`PREVIOUS_STEP_FAILED`), nên Task `required = false` không giúp chạy tiếp Robot step cùng lô. *(Đã sửa: lỗi khi tạo lô sau `CHECK_IF` không còn làm mất `STEP_RESULT` — xem E6.)*
 9. **`/api/step-types` vẫn mô tả sai field NAVIGATE** (`endpoint_id`, `max_speed` 0.01–2.0) so với handler (`endpointKey`, `maxSpeed` ≤ 0.20). FE phải theo handler (E3).
@@ -310,7 +310,7 @@ Công thức Robot (`start_pose.py`, ghi chú "Nav2 Humble map_io.cpp"): `occupa
 | `SPEED` | **IMPLEMENTED** (lưu/validate/sync) | Không có cột speed limit trong API; Robot không enforce |
 | `NO_STOP` | **IMPLEMENTED** (lưu/validate/sync) | Robot không enforce |
 | Operating/Allowed Zone | **Không có** | Không được dùng `KEEP_OUT` ngược nghĩa để giả lập |
-| Patrol Zone | **Không có loại riêng** | `PATROL_ZONE` action tham chiếu `zoneKey` bất kỳ, nhưng chưa thực thi |
+| Patrol Zone | **Không có loại riêng** | `PATROL_ZONE` tham chiếu `zoneKey` bất kỳ; Zone chỉ dùng để chọn Endpoint tuần tra (E7), polygon không gửi xuống Robot |
 | Monitoring Zone / Room-Area | **Không có** | Entity có cột legacy `priority`, `restricted`, `speed_limit`, `description` nhưng API không đọc/ghi |
 
 Nguồn: `mapping/entity/ZoneType.java`, `MappingDtos.ZoneCreate`, `robot_agent/configuration.py` (`item['type'] not in ('KEEP_OUT','SPEED','NO_STOP')`).
@@ -392,7 +392,7 @@ Ví dụ trong yêu cầu ban đầu (`zoneId`, `mapId`, `type: "PATROL"`) **kh�
 | Dùng vào việc gì? | Hiện **không có consumer**: từ Robot `main`, admission navigation chỉ dùng `target_permitted` (ô FREE trên map chính thức), không tra Zone. `AppliedConfiguration` không còn `ZoneManager`/`permits`. |
 | Ảnh hưởng Navigation safety? | **Không**. Không có Nav2 keepout/speed filter (`nav2_params.yaml` chỉ `static_layer`, `obstacle_layer`, `inflation_layer`). |
 | Zone không hợp lệ? | Robot từ chối **toàn bộ snapshot** (`ZONE_INVALID` → ACK `SYNC_FAILED`), giữ cấu hình cũ (LKG). |
-| Patrol cần polygon hay waypoint? | Hiện tại **chỉ waypoint**: Robot không có planner coverage/zigzag thực thi được. Patrol MVP = Workflow gồm nhiều `MOVE_TO_POINT` tới các Endpoint. Polygon chỉ để hiển thị/ngữ nghĩa. |
+| Patrol cần polygon hay waypoint? | **Chỉ waypoint**: `PATROL_ZONE` gửi pose các Endpoint của Zone do BE resolve (E7); Robot không có planner coverage. Planner ZIGZAG/WALL_FOLLOWING cũ trong `robot_agent/steps/navigate.py` không thuộc FULL Gateway. |
 
 ### C5. Zone nào ảnh hưởng gì
 
@@ -418,6 +418,7 @@ Ví dụ trong yêu cầu ban đầu (`zoneId`, `mapId`, `type: "PATROL"`) **kh�
 | Navigation Destination | Pose `{x, y, yaw}` trong COMMAND `MOVE_TO_POINT` | MQTT payload, đóng băng trong GatewayCommand | BE resolve từ `endpointKey` trong DB |
 | **START Pose** | Pose khởi tạo AMCL | `/home/ubuntu/ros2_ws/src/navigation/config/start-pose.json` trên Pi (gitignored) | Operator đo vật lý; **không qua BE/FE** |
 | Endpoint Group | Danh sách Endpoint có thứ tự | PostgreSQL | **Không** sync, **không** dùng trong Workflow |
+| Endpoint của Zone (tuần tra) | Endpoint mà `PATROL_ZONE` đi qua, có thứ tự | **Chưa có bảng.** Tạm suy từ hình học: Endpoint `ACTIVE` nằm trong/trên polygon Zone, theo `endpointId` (`ZoneEndpointResolver`) | OWNER (gián tiếp, bằng vị trí Endpoint) |
 
 ### D2. Field FE cần thu thập (IMPLEMENTED — `EndpointCreateRequest`)
 
@@ -466,6 +467,7 @@ Response `201`:
 
 - Sửa/xóa → `desiredVersion++` (panel Sync hiện lệch version), nhưng **không** chặn Mission: Mission mới dùng ngay giá trị trong DB.
 - Target được đóng băng khi tạo `GatewayCommand` (lúc start cho lô đầu, hoặc sau `CHECK_IF` cho lô sau). CRUD sau thời điểm đó không đổi target của command đã tạo; Robot step nằm sau `CHECK_IF` dùng giá trị DB tại lúc tạo lô của nó.
+- Thêm/sửa/xóa Endpoint trong Zone đổi lộ trình `PATROL_ZONE` của các lô tạo sau đó (cũng đóng băng khi tạo `GatewayCommand`).
 - Xóa Endpoint đang nằm trong Group → `409 RESOURCE_IN_USE`. Workflow tham chiếu key đã xóa → activation/start fail (`WORKFLOW_ENDPOINT_NOT_FOUND`).
 
 ### D5. START Pose
@@ -504,7 +506,7 @@ Response `201`:
 | Step Type / Action | Owner | Status | Ghi chú |
 |---|---|---|---|
 | `NAVIGATE / MOVE_TO_POINT` | ROBOT | **IMPLEMENTED** | Cần navigation authority + Endpoint `ACTIVE` trên Map `READY` (DB); không cần Sync |
-| `NAVIGATE / PATROL_ZONE` | ROBOT | **PROPOSED** (không có handler) | Activation pass, start → `409 WORKFLOW_ACTION_NOT_EXECUTABLE` |
+| `NAVIGATE / PATROL_ZONE` | ROBOT | **IMPLEMENTED** (branch, chưa live) | Cần navigation authority + Zone `ACTIVE` có 1..16 Endpoint `ACTIVE` nằm trong polygon (E7) |
 | `NAVIGATE / DOCK` | ROBOT | **PROPOSED** (không có handler) | Như trên |
 | `CONDITION / WAIT` | ROBOT | **IMPLEMENTED** | Chỉ `duration_seconds = 1` |
 | `CONDITION / CHECK_IF` | BACKEND | **IMPLEMENTED** | So sánh output trước với literal, rẽ nhánh tiến |
@@ -527,12 +529,13 @@ Mọi Step: `schemaVersion` (nếu có) phải bằng `1`; `inputContract`/`outp
 | READ_ENVIRONMENT | `{"schemaVersion":1,"sensors":["SMOKE","TEMPERATURE"],"durationSeconds":5,"sampleIntervalMs":500}` | `sensors` ✔ tập con duy nhất của `SMOKE, TEMPERATURE, HUMIDITY, AIR_QUALITY`; `durationSeconds` 1..60; `sampleIntervalMs` 100..10000 | Multi-select | Map sang snake_case | Lấy mẫu Arduino | `{action, sensors, sample_count, smoke, temperature, humidity, air_quality_raw}` |
 | ANALYZE_VISION | `{"schemaVersion":1,"mode":"PERSON_DETECTION","minConfidence":0.6,"maxAgeSeconds":3}` | `mode` ✔ `PERSON_DETECTION/FACE_DETECTION/FACE_RECOGNITION/MOTION`; `minConfidence` 0..1 chỉ cho 2 mode detection; `maxAgeSeconds` 1..10; timeout 1..30 (mặc định 10); `onDetect` chỉ cho PERSON_DETECTION | Chọn mode | Tính timeout/expiry; `onDetect`: đặt trước Media evidence, step giữ `RUNNING` tới khi BE phân tích khuôn mặt xong (cần `FACE_ANALYSIS_ENABLED=true`) | Đọc Vision Worker | `{action, mode, detected, count, max_confidence, recognition_status, person_id, unknown_person}` |
 | PLAY_AUDIO | `{"schemaVersion":1,"mode":"TTS","content":"..."}` | `mode` = `TTS`; `content` 1..200 ký tự | Chỉ TTS (FE đã ẩn SIREN) | `WORKFLOW` | WonderEcho/eSpeak | `{action, mode, backend}` |
+| PATROL_ZONE | `{"schemaVersion":1,"zoneKey":"ZONE_A","maxSpeed":0.15,"sensors":["SMOKE","TEMPERATURE"]}` | `zoneKey` ✔ (Zone ACTIVE có 1..16 Endpoint); `maxSpeed` > 0, ≤ 0.20 (mặc định 0.1); `sensors` tùy chọn như READ_ENVIRONMENT (mặc định cả 4); `timeoutSeconds` 1..120 **mỗi chặng** (mặc định 120); `pathPattern`/`coverageRequired` bị từ chối | Dropdown Zone, slider tốc độ, multi-select sensor (**chưa làm** — J16) | Resolve Endpoint → `waypoints`; đặt trước Event `PATROL_ZONE_EVIDENCE` + 1 Media `PENDING`/Endpoint | Nav2 từng chặng; mỗi Endpoint: READ_ENVIRONMENT 1 mẫu + PERSON_DETECTION, có người → 1 ảnh BEST_SHOT upload | `{action, person_detected, stops:[{smoke, temperature, humidity, air_quality_raw, person_count, media_id}]}` |
 | CAPTURE_MEDIA | `{"schemaVersion":1,"mode":"SNAPSHOT"}` hoặc `{"mode":"VIDEO","durationSeconds":5}` | `SNAPSHOT`/`VIDEO`; VIDEO 1..15 s | Chọn mode | Đặt trước Media `PENDING` + `media_id` khi tạo lô `WORKFLOW`; kiểm tra upload AVAILABLE; step không chạy → Media `FAILED` | Chụp/quay, upload `POST /api/gateway/robots/{robotId}/media/{mediaId}/upload` | `{action, mode, media_id, mime_type, size_bytes, duration_seconds, upload_status:"AVAILABLE"}` |
 | LOG_EVENT | `{"schemaVersion":1,"eventType":"PATROL_DONE","severity":"INFO","description":"..."}` | `eventType` `[A-Z0-9_]`; `severity` `INFO/LOW/MEDIUM/HIGH/WARNING/CRITICAL`; `description` ✔; `title` tùy chọn | Form | Ghi MissionEvent (idempotent) | — | output Backend |
 | PUSH_ALERT | `{"schemaVersion":1,"alertType":"PERSON_DETECTED","severity":"HIGH","message":"..."}` | `alertType` `[A-Z0-9_]`; `message` ≤ 1000; `recipientScope` chỉ `HOUSE_MEMBERS` | Form | MissionEvent + Alert IN_APP | — | `{action:"PUSH_ALERT", alert_id, mission_event_id, recipients}` |
 | CHECK_IF | `{"schemaVersion":1,"leftOperand":"detected","operator":"EQ","rightOperand":true,"onTrue":"CONTINUE","onFalse":"END"}` | `operator` `EQ/NE/GT/GTE/LT/LTE/IN/NOT_IN`; target `CONTINUE/END/FAIL/<tên Step sau>/step:<id>`; chỉ nhảy tiến | Form | Đánh giá trong transaction | — | output Backend |
 
-**Lưu ý FE:** `GET /api/step-types` hiện mô tả NAVIGATE bằng `endpoint_id`, `max_speed` 0.01–2.0, `zone_id`… — **không khớp** handler. FE phải dùng bảng trên. (BE cần sửa catalog — K.)
+**Lưu ý FE:** `GET /api/step-types` hiện mô tả `MOVE_TO_POINT`/`DOCK` bằng `endpoint_id`, `max_speed` 0.01–2.0… — **không khớp** handler. FE phải dùng bảng trên. (BE cần sửa catalog — K13.) Riêng `PATROL_ZONE` đã đúng handler: `zoneKey`, `maxSpeed` (≤ 0.2), `sensors`.
 
 ### E4. Workflow tham chiếu Zone/Endpoint như thế nào
 
@@ -542,7 +545,7 @@ Mọi Step: `schemaVersion` (nếu có) phải bằng `1`; `inputContract`/`outp
 
 ### E5. Ví dụ nghiệp vụ: Patrol → Move → Capture → Analyze → Notify
 
-Patrol = chuỗi `MOVE_TO_POINT` (vì `PATROL_ZONE` chưa thực thi được). Các Step tạo bằng `POST /api/houses/{houseId}/workflows/{workflowId}/tasks/{taskId}/steps` (`WorkflowStepRequest`):
+Ví dụ này dùng chuỗi `MOVE_TO_POINT` để tự chọn điểm và thứ tự; muốn tuần tra mọi Endpoint của một Zone thì dùng một step `PATROL_ZONE` (E7). Các Step tạo bằng `POST /api/houses/{houseId}/workflows/{workflowId}/tasks/{taskId}/steps` (`WorkflowStepRequest`):
 
 ```json
 [
@@ -599,7 +602,29 @@ Robot chạy lô 1 rồi chờ. BE đánh giá `CHECK_IF` sau khi phân tích kh
 - Cancel: BE publish `CANCEL` cho **mọi** command đã gửi chưa xong (mỗi 500 ms, tối đa 10 s) → step đang chạy dừng, step đang xếp hàng không bắt đầu; Robot trả `FAILED` + `error = "CANCELED_BY_BACKEND"` → Mission `CANCELLED`.
 - Robot step không còn chuẩn bị được khi tạo lô (ví dụ Endpoint bị deactivate sau khi start, hoặc BE restart với `FACE_ANALYSIS_ENABLED=false`): lô dừng tại step đó, các step trước vẫn được gửi và chạy. Khi tới lượt, step đó `FAILED` với thông điệp của handler rồi xử lý như mọi step lỗi (Mission `FAILED`, hoặc tiếp Task sau nếu `required = false`). `STEP_RESULT` dẫn tới việc tạo lô **luôn** được commit và có `RESULT_ACK`.
 - `onDetect` với `FACE_ANALYSIS_ENABLED=false`: BE từ chối ngay lúc start (`409 FACE_ANALYSIS_DISABLED`, Mission giữ `QUEUED`, không gửi lệnh).
+- `PATROL_ZONE`: một chặng Nav2 lỗi → step `FAILED` (`NAV2_EXECUTION_FAILED`, latch như `MOVE_TO_POINT`); Robot mất readiness giữa chặng hoặc chặng sau không còn được admit (ô không FREE, localization) → `PATROL_NAVIGATION_NOT_READY`; hết tổng ngân sách → `NAVIGATION_EXECUTION_TIMEOUT`. Đọc cảm biến/kiểm tra người lỗi hoặc quá hạn ở một Endpoint **không** làm hỏng tuần tra: giá trị đó là `null`. Ảnh đã upload được giữ kể cả khi step lỗi; Media đặt trước chưa dùng → `FAILED`.
 - Pause/Resume: **không hỗ trợ** (API tồn tại nhưng trả `409 MISSION_PAUSE_UNSUPPORTED`).
+
+### E7. PATROL_ZONE — tuần tra theo Endpoint của Zone
+
+**Nguồn Endpoint (tạm thời).** DB chưa có quan hệ Zone–Endpoint. `ZoneEndpointResolver` (BE) lấy các Endpoint `ACTIVE` của Map nằm **trong hoặc trên cạnh** polygon Zone, thứ tự theo `endpointId` (thứ tự tạo). Zone không có Endpoint → `PATROL_ZONE_NO_ENDPOINTS`; > 16 → `PATROL_ZONE_TOO_MANY_ENDPOINTS` (giới hạn để `COMMAND`/`STEP_RESULT` ≤ 4096 byte). Khi có bảng quan hệ có thứ tự (K17) chỉ cần thay resolver: `staticConfig` và MQTT giữ nguyên. Activation báo sớm các lỗi này; start Mission kiểm tra lại.
+
+**Lộ trình.** Endpoint 1 → … → Endpoint N → quay về Endpoint 1 là xong một vòng (N = 1: chỉ đi tới Endpoint đó, không có chặng về). Mỗi chặng là một goal Nav2 `leg_timeout_seconds`, được admit lại ngay trước khi chạy (ô FREE, localization). Motor lease chỉ được gia hạn khi đang chạy chặng; đứng ở Endpoint thì lease = 0.
+
+**Tại mỗi Endpoint** (trừ lần quay về): (1) READ_ENVIRONMENT **một mẫu** với `sensors` (≤ 5 s); (2) PERSON_DETECTION chờ người tối đa 3 s (`min_confidence` 0.6, `max_age_seconds` 2); có người → chụp BEST_SHOT 3 s và upload **một** JPEG vào Media đặt trước cho Endpoint đó (≤ 40 s), rồi đi tiếp. Không có nhận diện khuôn mặt cho ảnh tuần tra (Media `mediaSource = ROBOT_EVENT`, chưa phân loại nên tự xóa 7 ngày sau upload nếu không pin; Event `PATROL_ZONE_EVIDENCE`; xem ảnh qua `GET /api/media/event/{eventId}` / `download-url`). Trong lúc tuần tra Robot không chạy step khác và Sync Now không áp dụng được.
+
+**Ngân sách.** Robot step timeout = (N + 1 nếu N ≥ 2) × `leg_timeout_seconds` + N × 53 s; BE `expiresAt` cộng thêm 15 s. Ví dụ 4 Endpoint, `timeoutSeconds` 60: 5 × 60 + 4 × 53 = 512 s.
+
+**Output** — mỗi phần tử `stops` ứng với một Endpoint theo đúng thứ tự `waypoints`; `media_id` chỉ có ở Endpoint có người và phải là Media đặt trước của chính Endpoint đó, đã `AVAILABLE`; `person_detected` = có ít nhất một Endpoint có người. BE từ chối kết quả sai các quy tắc này (`MQTT_PAYLOAD_INVALID`, Mission không đổi).
+
+```json
+{"action":"PATROL_ZONE","person_detected":true,"stops":[
+  {"smoke":120,"temperature":30.5,"humidity":null,"air_quality_raw":null,"person_count":0,"media_id":null},
+  {"smoke":130,"temperature":30.75,"humidity":null,"air_quality_raw":null,"person_count":1,"media_id":3102},
+  {"smoke":null,"temperature":null,"humidity":null,"air_quality_raw":null,"person_count":null,"media_id":null}]}
+```
+
+Endpoint thứ ba ở ví dụ: cả hai lần đọc lỗi nên toàn `null`. Sau `PATROL_ZONE` có thể đặt `CHECK_IF` `person_detected EQ true` → `PUSH_ALERT` (kiểm chứng offline: `MissionPatrolZoneIntegrationTest`).
 
 ---
 
@@ -974,7 +999,7 @@ Trường chung: `schemaVersion` (int = 2), `type`, `robotId` (`"hsmibot"`), `co
  ]}
 ```
 
-`expiresAt` của mỗi command = thời điểm tạo lô + tổng ngân sách expiry của nó và các command trước. Ngân sách theo handler: MOVE_TO_POINT `timeout + 10`, CAPTURE_MEDIA `timeout + 15`, READ_ENVIRONMENT `duration + 20`, ANALYZE_VISION `timeout + 17` (+ thời gian `onDetect`), PLAY_AUDIO `35`, WAIT `timeout` (giây). Thời gian trong ví dụ là minh họa. Robot gửi `COMMAND_ACK` cho từng command, chạy lần lượt, gửi `STEP_RESULT` sau từng step.
+`expiresAt` của mỗi command = thời điểm tạo lô + tổng ngân sách expiry của nó và các command trước. Ngân sách theo handler: MOVE_TO_POINT `timeout + 10`, PATROL_ZONE `(N + 1) × timeout + N × 53 + 15` (N Endpoint; N = 1 không có chặng về), CAPTURE_MEDIA `timeout + 15`, READ_ENVIRONMENT `duration + 20`, ANALYZE_VISION `timeout + 17` (+ thời gian `onDetect`), PLAY_AUDIO `35`, WAIT `timeout` (giây). Thời gian trong ví dụ là minh họa. Robot gửi `COMMAND_ACK` cho từng command, chạy lần lượt, gửi `STEP_RESULT` sau từng step.
 
 **COMMAND — MOVE_TO_POINT** (một phần tử của `commands`)
 
@@ -992,6 +1017,16 @@ Trường chung: `schemaVersion` (int = 2), `type`, `robotId` (`"hsmibot"`), `co
 | `timeout_seconds` | integer | ✔ | 1..120 |
 | `frame_id` | string | — | `"map"` |
 | `max_speed` | number | — | (0, 0.2] m/s |
+
+**COMMAND — PATROL_ZONE** (`input`, mọi field bắt buộc)
+
+```json
+{"waypoints":[{"x":1.0,"y":2.0,"yaw":0.5,"media_id":3101},{"x":2.0,"y":2.0,"yaw":0.0,"media_id":3102}],
+ "leg_timeout_seconds":60,"max_speed":0.1,"frame_id":"map","sensors":["SMOKE","TEMPERATURE"],
+ "person":{"timeout_seconds":3,"min_confidence":0.6,"max_age_seconds":2,"capture_seconds":3}}
+```
+
+`waypoints` 1..16, pose như MOVE_TO_POINT, `media_id` khác nhau; `leg_timeout_seconds` 1..120; `max_speed` (0, 0.2]; `person` theo giới hạn ANALYZE_VISION/`on_detect` (`capture_seconds` 1..10). Output: E7.
 
 Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; READ_ENVIRONMENT `{sensors[], sample_interval_ms, duration_seconds?}`; ANALYZE_VISION `{mode, timeout_seconds, min_confidence?, max_age_seconds?, on_detect?{capture_mode:"BEST_SHOT", duration_seconds, max_images, media_ids[]}}`; PLAY_AUDIO `{mode:"TTS", content}`; CAPTURE_MEDIA `{mode:"SNAPSHOT", media_id}` hoặc `{mode:"VIDEO", media_id, duration_seconds}`.
 
@@ -1041,6 +1076,7 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 | Config-sync topic | **Khớp từ Robot `d6e2ec6`**; Pi chạy bản cũ hơn sẽ không nhận notification (vẫn khôi phục qua `GET pending` khi reconnect) |
 | COMMAND expiry | **Đã khớp** (rủi ro bản 2026-11-01 đã hết): BE publish mọi `WORKFLOW` với expiry 1 s, Robot `delivery_permitted` chỉ nhận `MessageExpiryInterval == 1`. Chưa có E2E BE↔Robot thật. |
 | Kích thước `WORKFLOW` | **Gap:** Robot giới hạn 32 command / 32 KB; BE không kiểm tra. Workflow có > 32 Robot step liền nhau (không có `CHECK_IF` ngăn) sẽ bị Robot từ chối, không có ACK → `RECONCILING`. |
+| `PATROL_ZONE` | BE và Robot phải cùng chạy branch `feat/patrol-zone-endpoints`: Gateway cũ từ chối **cả lô** `WORKFLOW` chứa `PATROL_ZONE` (không ACK → `RECONCILING`). Chưa có E2E thật. |
 | Pi chạy Gateway cũ | Gateway trước `81385f8` không hiểu `WORKFLOW`. Pi phải chạy Robot `main` ≥ `81385f8` cùng lúc với BE ≥ `d67e0de`. |
 | v1 ↔ v2 | Không tương thích (schemaVersion, topic prefix, MissionStep identity). Không dùng journal/evidence v1. |
 
@@ -1065,6 +1101,8 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 | J13 | Thông điệp lỗi start Mission theo contract mới | — | — | `missionApi.ts` | PARTIAL — còn thông điệp `ROBOT_CONFIGURATION_NOT_APPLIED` ("nhấn Sync Now") mà BE không còn trả; chưa có thông điệp cho `ROBOT_MAP_UNAVAILABLE` |
 | J14 | Bỏ gọi `/api/robots/{id}/capabilities` | — | — | `workflowApi.ts` | IMPLEMENTED (đã bỏ) |
 | J15 | Realtime Mission/Robot/Alert | STOMP `/ws` (H4) | `RealtimeEvent` | `realtimeClient.ts`, `useHouseRealtime.ts` | IMPLEMENTED |
+| J16 | Editor `PATROL_ZONE` theo contract mới: Zone (`zoneKey`), `maxSpeed`, `sensors`, `timeoutSeconds` mỗi chặng; bỏ `pathPattern`/`coverageRequired`; hiển thị `stops` + ảnh theo `media_id` | Workflow/Step API, `/api/step-types` | `StepWrite`, output E7 | `WorkflowPanels.tsx` | **TODO** — editor hiện gửi `pathPattern`/`coverageRequired` → activation lỗi `Field pathPattern không được hỗ trợ.`; nay `PATROL_ZONE` có handler nên editor sẽ hiện action này |
+| J17 | Chọn và sắp xếp Endpoint của Zone | chưa có (K17) | — | — | **PROPOSED** — chờ bảng quan hệ Zone–Endpoint |
 
 ## K. BE Responsibility Checklist
 
@@ -1073,7 +1111,7 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 | K1 | Map/Zone/Endpoint storage | `mapping/*`, V8/V32 | — |
 | K2 | Validation hình học | `MapGeometry.java` | **P0:** kiểm tra Endpoint enabled trên ô FREE (đọc PGM đã lưu, cùng công thức Robot) để lỗi xuất hiện lúc SAVE thay vì lúc Sync. Đồng bộ cận trên mở như Robot. |
 | K3 | Workflow definition storage | `workflow/service/WorkflowService.java` | — |
-| K4 | Workflow references | `validateStep` (key ACTIVE) | P1: activation cảnh báo/chặn `PATROL_ZONE`/`DOCK` vì không có handler |
+| K4 | Workflow references | `validateStep` (key ACTIVE; `PATROL_ZONE`: Zone có 1..16 Endpoint + handler validate) | P1: activation cảnh báo/chặn `DOCK` vì không có handler |
 | K5 | Coordinate consistency | `MapGeometry.bounds` (xoay theo `originYaw`) | — |
 | K6 | Robot configuration snapshot | `ConfigurationDocuments`, `ConfigurationSyncService.request` | — |
 | K7 | Sync Now API | `ConfigurationSyncController` | — |
@@ -1082,10 +1120,11 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 | K10 | Applied revision tracking | `robot.applied_configuration_*` | — |
 | K11 | Robot status/telemetry | `RobotTelemetryService` | — |
 | K12 | Execution & StepResult | `MissionExecutionService` (`dispatchWorkflow`), `workflow/mqtt/*` (`MqttCommandService.prepare`, `MqttContract.workflow`) | **P0:** giới hạn lô `WORKFLOW` ≤ 32 command / 32 KB như Robot. (Lỗi `prepare()` khi tạo lô sau `CHECK_IF`: đã xử lý — fail step khi tới lượt, `STEP_RESULT` vẫn được ACK.) |
-| K13 | Step catalog | `StepTypeCatalogService` | P1: sửa field NAVIGATE (`endpointKey`, `maxSpeed` ≤ 0.2, `zoneKey`, `dockEndpointKey`) |
+| K13 | Step catalog | `StepTypeCatalogService` | P1: sửa field `MOVE_TO_POINT`/`DOCK` (`endpointKey`, `maxSpeed` ≤ 0.2, `dockEndpointKey`); `PATROL_ZONE` đã đúng |
 | K14 | Deploy | V48 + env; auto-deploy khi merge PR (`deploy-vps.yml`, `deploy/deploy-vps.sh`, `deploy/verify-backend-mqtt.sh`) | **P0 (vận hành):** xác nhận V48 đã áp dụng trên DB VPS; cấu hình `MQTT_ROBOT_DATABASE_ID`, `ROBOT_GATEWAY_SHARED_SECRET`, ACL có topic config-sync (UNVERIFIED) |
 | K15 | KEEP_OUT/NO_STOP semantic | — | P1 **PROPOSED:** từ chối Endpoint enabled nằm trong `KEEP_OUT`/`NO_STOP` |
 | K16 | Realtime cho FE | `realtime/*` (`HouseRealtimePublisher`, `StompAuthChannelInterceptor`) | — |
+| K17 | Endpoint của Zone cho `PATROL_ZONE` | `mapping/service/ZoneEndpointResolver.java` (tạm: Endpoint `ACTIVE` trong/trên polygon, theo `endpointId`), `mission/execution/PatrolZoneHandler.java` | **P0 cho tuần tra theo cấu hình:** bảng quan hệ Zone–Endpoint có thứ tự (Flyway migration mới) + API cho FE chọn/sắp xếp; chỉ thay resolver |
 
 ## L. Robot Responsibility Checklist
 
@@ -1101,7 +1140,7 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 | L8 | Lưu cấu hình persistent | `config_sync.py` `RuntimeConfiguration` (SQLite) | IMPLEMENTED |
 | L9 | Xác nhận revision | `receipt()`, `apply()` (VERSION_CONFLICT) | IMPLEMENTED |
 | L10 | Trả kết quả Sync | `SyncCoordinator.flush()` (HTTPS ACK outbox) | IMPLEMENTED |
-| L11 | Thực thi Workflow Step | `full_ros.py`, `effects_agent.py`, `adapters/nav2_navigation.py` | IMPLEMENTED: MOVE_TO_POINT, WAIT, READ_ENVIRONMENT, ANALYZE_VISION, PLAY_AUDIO, CAPTURE_MEDIA |
+| L11 | Thực thi Workflow Step | `full_ros.py`, `effects_agent.py`, `adapters/nav2_navigation.py` | IMPLEMENTED: MOVE_TO_POINT, WAIT, READ_ENVIRONMENT, ANALYZE_VISION, PLAY_AUDIO, CAPTURE_MEDIA; `PATROL_ZONE` ở branch (`full_ros.py` `Patrol`, `full_protocol.py` `patrol_*`, test `test_patrol.py`) |
 | L12 | Trả StepResult | `full_engine.py` | IMPLEMENTED |
 | L13 | Telemetry | `telemetry.py` | IMPLEMENTED |
 | L14 | Chặn Navigation khi chưa sẵn sàng | `full_ros.py`, `localization.py` | IMPLEMENTED |
@@ -1175,6 +1214,8 @@ IDs, key và tọa độ dưới đây là minh họa.
 | P0-8 | BE giới hạn lô `WORKFLOW` ≤ 32 command / 32 KB như Robot (hoặc tách lô) | BE | I4 |
 | P0-9 | ~~Lỗi khi tạo lô sau `CHECK_IF` phải fail step/Mission rõ ràng thay vì bỏ `STEP_RESULT` không ACK~~ — **xong** (branch `fix/check-if-dispatch`) | BE | E6 |
 | P0-10 | ~~Chặn `onDetect` khi `FACE_ANALYSIS_ENABLED=false`~~ — **xong** (PR #42) | BE | — |
+| P0-11 | Quan hệ Zone–Endpoint có thứ tự (bảng + API) thay quy tắc polygon tạm thời | BE (+ FE J17) | K17 |
+| P0-12 | Editor `PATROL_ZONE` theo contract mới | FE | J16 |
 
 ### P1 — Nên hoàn thiện
 
@@ -1194,7 +1235,7 @@ IDs, key và tọa độ dưới đây là minh họa.
 | # | Công việc | Repo |
 |---|---|---|
 | P2-1 | Nav2 keepout/speed costmap filter từ Zone | Robot |
-| P2-2 | `PATROL_ZONE` (coverage) và `DOCK` | BE + Robot |
+| P2-2 | `DOCK` (`PATROL_ZONE` đã làm theo Endpoint — E7) | BE + Robot |
 | P2-3 | Auto-sync, rollback snapshot `previous`, nhiều revision | BE + Robot |
 | P2-4 | Đổi Map/multi-map, đồng bộ file bản đồ | BE + Robot |
 | P2-5 | Operating geofence | BE + Robot + FE |
@@ -1216,7 +1257,7 @@ Không thiết kế multi-robot/fleet: hiện một Robot wire ID `hsmibot` ↔ 
 - `src/main/java/com/hsmibot/mapping/controller/{HouseMapController,MappingController}.java`
 - `src/main/java/com/hsmibot/mapping/dto/MappingDtos.java`, `mapping/service/{MappingService,MapGeometry,MapImportParser}.java`, `mapping/entity/{RobotMap,Zone,Endpoint,ZoneType,EndpointType}.java`
 - `src/main/java/com/hsmibot/configsync/**` — Sync Now.
-- `src/main/java/com/hsmibot/mission/execution/*Handler.java`, `MissionExecutionService.java`, `StepChecks.java`
+- `src/main/java/com/hsmibot/mission/execution/*Handler.java` (gồm `PatrolZoneHandler`), `MissionExecutionService.java`, `StepChecks.java`; `mapping/service/ZoneEndpointResolver.java`
 - `src/main/java/com/hsmibot/workflow/{controller,dto,service}/*`, `workflow/mqtt/{MqttSettings,MqttCommandService,MqttContract,PahoMqttWire,MqttInbound}.java`
 - `src/main/java/com/hsmibot/robot/{api/RobotController,service/RobotTelemetryService,service/RobotService}.java`
 - `src/main/java/com/hsmibot/common/api/{ApiResponse,ApiError,GlobalExceptionHandler}.java`
@@ -1232,7 +1273,7 @@ Không thiết kế multi-robot/fleet: hiện một Robot wire ID `hsmibot` ↔ 
 - `ros2_ws/src/robot_mqtt_gateway/robot_mqtt_gateway/{config_sync,full_engine,full_transport,full_protocol,full_ros,localization,telemetry,protocol}.py`, `schema/mqtt-v2.schema.json`
 - `docs/contracts/mqtt-v2/robot-gateway-mqtt-v2.md` — contract Gateway v2 (gồm `WORKFLOW`).
 - `ops/sim/hsmibot-sim.sh`, `ros2_ws/src/simulations/hsmibot_gazebo/README.md` — mô phỏng Gazebo.
-- `ros2_ws/src/robot_mqtt_gateway/test/{test_full_topics,test_config_sync,test_full_ros_and_transport}.py`
+- `ros2_ws/src/robot_mqtt_gateway/test/{test_full_topics,test_config_sync,test_full_ros_and_transport,test_patrol}.py`
 - `docs/manual-configuration-sync.md`, `docs/fixed-start-pose-offline.md`, `ops/mqtt/CAPTURE-MEDIA.md`, `ops/bringup/{README.md,config-sync.env.example}`, `ops/mqtt/acl.contract.example`
 
 **Frontend Web (`FE-Web-HSMIBot`)**
@@ -1270,7 +1311,9 @@ Không thiết kế multi-robot/fleet: hiện một Robot wire ID `hsmibot` ↔ 
 | `WORKFLOW_NOT_ACTIVE` | 409 | Tạo Mission từ Workflow chưa ACTIVE | Activate Workflow |
 | `MISSION_PARAMETERS_DENIED` | 400 | Gửi `targetX`/`targetY` khi tạo Mission | Bỏ field |
 | `MISSION_PAUSE_UNSUPPORTED` | 409 | Pause/Resume | Ẩn nút |
-| `WORKFLOW_ACTION_NOT_EXECUTABLE` | 409 | `PATROL_ZONE`, `DOCK`, … | Đổi Step |
+| `WORKFLOW_ACTION_NOT_EXECUTABLE` | 409 | `DOCK`, `RECEIVE_COMMAND`, … | Đổi Step |
+| `WORKFLOW_ZONE_NOT_FOUND` | 409 | `zoneKey` không `ACTIVE` trên Map READY của House | Sửa key |
+| `PATROL_ZONE_NO_ENDPOINTS` / `PATROL_ZONE_TOO_MANY_ENDPOINTS` | 409 | Zone không có / có hơn 16 Endpoint `ACTIVE` nằm trong polygon | Thêm/bớt Endpoint trong Zone |
 | `WORKFLOW_STATIC_CONFIG_INVALID` | 409 | staticConfig sai | Sửa Step |
 | `WORKFLOW_ENDPOINT_NOT_FOUND` | 409 | `endpointKey` không `ACTIVE` trên Map READY của House (DB) | Sửa key / tạo lại Endpoint |
 | `MAP_MISMATCH` | 409 / ACK | Chỉ trong luồng Sync: Map đổi hoặc file Robot khác | Kiểm tra Pi |
@@ -1279,4 +1322,5 @@ Không thiết kế multi-robot/fleet: hiện một Robot wire ID `hsmibot` ↔ 
 | Robot `STEP_RESULT.error`: `PREVIOUS_STEP_FAILED` | — | Step trước trong cùng lô `WORKFLOW` lỗi | Xem step lỗi đầu tiên |
 | Robot `STEP_RESULT.error`: `NAVIGATION_EXECUTION_TIMEOUT`, `EXECUTION_TIMEOUT`, `INSUFFICIENT_EXECUTION_DEADLINE` | — | Hết `timeout_seconds` / không đủ thời gian trước `expiresAt` | Tăng `timeoutSeconds` |
 | Robot `STEP_RESULT.error`: `CANCELED_BY_BACKEND` | — | Người dùng cancel Mission | Mission `CANCELLED` |
+| Robot `STEP_RESULT.error`: `NAV2_EXECUTION_FAILED`, `PATROL_NAVIGATION_NOT_READY` | — | `PATROL_ZONE`: một chặng Nav2 lỗi / Robot mất readiness hoặc chặng sau không được admit | Kiểm tra Endpoint, localization |
 | Robot ACK: `WAYPOINT_INVALID`, `ZONE_INVALID`, `CONFIG_INVALID`, `SCHEMA_UNSUPPORTED`, `VERSION_CONFLICT`, `LOCAL_STORAGE_ERROR`, `APPLY_FAILED` | — | `lastSyncError` | Sửa dữ liệu rồi Sync lại; lỗi storage cần operator |

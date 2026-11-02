@@ -20,9 +20,10 @@ class StepTypeCatalogServiceTest {
         var patrol = service.get(" navigate ");
         var action = patrol.actions().stream().filter(item -> item.action().equals("PATROL_ZONE")).findFirst().orElseThrow();
         assertThat(action.owner()).isEqualTo("ROBOT");
+        assertThat(action.fields()).extracting(field -> field.name()).containsExactly("zoneKey", "maxSpeed", "sensors");
         assertThat(action.fields()).anySatisfy(field -> {
-            assertThat(field.name()).isEqualTo("path_pattern");
-            assertThat(field.allowedValues()).containsExactly("ZIGZAG", "WALL_FOLLOWING");
+            assertThat(field.name()).isEqualTo("sensors");
+            assertThat(field.allowedValues()).containsExactly("SMOKE", "TEMPERATURE", "HUMIDITY", "AIR_QUALITY");
         });
     }
 
