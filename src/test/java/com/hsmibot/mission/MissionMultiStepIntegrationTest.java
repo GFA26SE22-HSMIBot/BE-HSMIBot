@@ -240,6 +240,34 @@ class MissionMultiStepIntegrationTest {
   assertThat(stepStatus(id)).containsExactly(entry("Chờ tùy chọn","FAILED"),entry("Trong task tùy chọn","SKIPPED"),entry("Task bắt buộc","COMPLETED"));
   assertThat(taskStatus(id).values()).containsExactly("FAILED","COMPLETED");
  }
+ void removeDoor(){
+  new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findAll().stream().filter(e->"EP_DOOR".equals(e.getEndpointKey())&&e.getMap().getHouse().getHouseId().equals(house))
+   .forEach(e->e.setStatus("INACTIVE")));
+ }
+ String error(Long id,String name){return execution.detail(owner,id).steps().stream().filter(s->name.equals(name(s))).findFirst().orElseThrow().errorMessage();}
+ /** The batch after a CHECK_IF is built inside the Robot-result transaction; a step that can no longer be prepared must not lose that result. */
+ @Test void aRobotStepThatCanNoLongerBePreparedAfterACheckIfFailsWithoutLosingTheRobotResult(){
+  var id=started(waitStep("Chờ"),check("Kiểm tra","duration_seconds","EQ",1,"CONTINUE","END"),move("Tới cửa"),waitStep("Không chạy"));
+  assertThat(sent(id)).as("the first batch stops before the CHECK_IF").hasSize(1);
+  removeDoor(); // validated at start, gone by the time the CHECK_IF branch is sent
+  robotResult(id,last(id),true,null); // still committed and ACCEPTED
+  assertThat(missionStatus(id)).isEqualTo("FAILED");assertThat(sent(id)).hasSize(1);
+  assertThat(stepStatus(id)).containsExactly(entry("Chờ","COMPLETED"),entry("Kiểm tra","COMPLETED"),entry("Tới cửa","FAILED"),entry("Không chạy","SKIPPED"));
+  assertThat(error(id,"Tới cửa")).contains("Endpoint");
+ }
+ @Test void aLaterStepThatCanNoLongerBePreparedEndsTheBatchAndFailsOnlyWhenReached(){
+  var id=started(waitStep("Chờ"),check("Kiểm tra","duration_seconds","EQ",1,"CONTINUE","END"),waitStep("Chụp"),
+   inTask(move("Tới cửa"),2,false),inTask(waitStep("Tuần tra tiếp"),3,true));
+  removeDoor();
+  robotResult(id,last(id),true,null);
+  assertThat(sent(id)).extracting(GatewayCommand::getAction).as("the earlier step of the branch still goes to the Robot").containsExactly("WAIT","WAIT");
+  assertThat(stepStatus(id)).containsEntry("Chụp","QUEUED").containsEntry("Tới cửa","PENDING");
+  robotResult(id,last(id),true,null);
+  assertThat(stepStatus(id)).containsEntry("Tới cửa","FAILED").containsEntry("Tuần tra tiếp","QUEUED");
+  assertThat(missionStatus(id)).as("the failed Task is optional").isEqualTo("RUNNING");
+  robotResult(id,last(id),true,null);
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");assertThat(taskStatus(id).values()).containsExactly("COMPLETED","FAILED","COMPLETED");
+ }
  @Test void cancelDuringAnEarlierRobotStepCancelsTheQueuedOnes(){
   var id=started(waitStep("Chờ 1"),waitStep("Chờ 2"));
   var first=sent(id).getFirst();deliver(first);

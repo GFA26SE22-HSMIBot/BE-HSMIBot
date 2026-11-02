@@ -12,7 +12,7 @@
 
 | Repository | Branch @ commit | Ghi chú |
 |---|---|---|
-| `BE-HSMIBot` | `main` @ `d3f2d1e` | Gồm PR #40 (gửi các Robot step trong một message `WORKFLOW`, bỏ lease navigation 50 ms, resolve `endpointKey` từ DB), STOMP realtime, auto-deploy. PR #42 (chặn `onDetect` khi tắt face analysis) **chưa merge**. |
+| `BE-HSMIBot` | `main` @ `6c18626` + branch `fix/check-if-dispatch` | Gồm PR #40 (gửi các Robot step trong một message `WORKFLOW`, bỏ lease navigation 50 ms, resolve `endpointKey` từ DB), STOMP realtime, auto-deploy, PR #42 (chặn `onDetect` khi tắt face analysis). Branch fix: lỗi tạo lô sau `CHECK_IF` không còn làm mất `STEP_RESULT`. |
 | `HSMIBot` (Robot) | `main` @ `dcb5556` | Gồm `81385f8` (FULL Gateway nhận `WORKFLOW`, chạy tuần tự), navigation chỉ kiểm tra ô FREE trên map chính thức, Gazebo simulation. |
 | `FE-Web-HSMIBot` | `main` @ `b781799` | Editor chỉ cho chọn action thực thi được, sửa click khi xoay view, chặn chỉnh sửa khi `originYaw ≠ 0`, dịch nhãn Sync, STOMP client. |
 | `FE-Mobile-HSMIBot` | `main` @ `9b01339` | Với Map: chỉ đọc Map/Zone/Endpoint; không có Sync/Workflow editor/realtime. |
@@ -52,14 +52,14 @@
 
 ## 0. Tóm tắt phát hiện quan trọng
 
-1. **BE gửi các Robot step theo lô, Robot báo kết quả từng step.** Ở Robot step đầu tiên, BE tạo `GatewayCommand` cho mọi Robot step còn lại **tới `CHECK_IF` kế tiếp** và gửi chung một message MQTT `WORKFLOW` (expiry 1 s, gửi lại mỗi `MQTT_RETRY_SECONDS` = 5 s tới khi có `COMMAND_ACK`). Robot xếp hàng, chạy **lần lượt** và gửi `STEP_RESULT` **cho từng step**. Sau `CHECK_IF`, BE gửi lô `WORKFLOW` tiếp theo. Chi tiết: E6, I3.
+1. **BE gửi các Robot step theo lô, Robot báo kết quả từng step.** Ở Robot step đầu tiên, BE tạo `GatewayCommand` cho mọi Robot step còn lại **tới `CHECK_IF` kế tiếp** và gửi chung một message MQTT `WORKFLOW` (expiry 1 s, gửi lại mỗi `MQTT_RETRY_SECONDS` = 5 s tới khi có `COMMAND_ACK`). Robot xếp hàng, chạy **lần lượt** và gửi `STEP_RESULT` **cho từng step**. Sau `CHECK_IF`, BE gửi lô `WORKFLOW` tiếp theo (nhánh đúng + phần còn lại của luồng). Mẫu "tuần tra gặp người → chạy nhánh → tuần tra tiếp": E5. Chi tiết: E6, I3.
 2. **Mission có `MOVE_TO_POINT` không còn cần Sync Now.** BE resolve `endpointKey` từ **DB** (Endpoint `ACTIVE` trên Map `READY` của House) lúc start. Robot chỉ kiểm tra goal là **ô FREE trên map chính thức** (`target_permitted`), không còn đối chiếu World Model. BE **không còn** trả `ROBOT_CONFIGURATION_NOT_APPLIED` / `MAP_MISMATCH` khi start. Sync vẫn chặn start khi đang `SYNCING` (`CONFIG_SYNC_IN_PROGRESS`).
 3. **Sync Now vẫn có code ở cả ba repo** (BE V48 + API, Robot worker trong FULL Gateway, Web panel trong SLAM Studio): MQTT chỉ mang **notification nhỏ**, Robot tải snapshot và ACK qua **HTTPS** bằng `X-Robot-Gateway-Key`. Hiện Sync chỉ cập nhật World Model (metadata), **không** là điều kiện navigation. Chưa nghiệm thu live (V48, ACL broker, cấu hình Pi: **UNVERIFIED**).
 4. **Navigation Ready** cần: START Pose hợp lệ trên Pi, AMCL ACTIVE, operator xác nhận localization (`/full/verify_localization`), và BE bật `MQTT_NAVIGATION_ENABLED` + `MQTT_NAVIGATION_AUTHORITY_UNTIL` (≤ 24 h).
 5. **Zone trên Robot chỉ là metadata ngữ nghĩa.** `KEEP_OUT`/`SPEED`/`NO_STOP` **không** được áp vào Nav2 costmap và **không** được dùng khi admission. Zone không chặn chuyển động vật lý.
 6. **`PATROL_ZONE` và `DOCK` chưa thực thi được** (không có handler BE, Robot FULL không hỗ trợ). FE editor đã ẩn chúng (lọc theo `executable` của `/api/workflow-capabilities`). Activation BE vẫn cho qua; start → `409 WORKFLOW_ACTION_NOT_EXECUTABLE`. Patrol MVP = **chuỗi `MOVE_TO_POINT`**.
 7. **BE và FE chưa kiểm tra occupancy FREE cho Endpoint; Robot thì có** (khi Sync và khi admission navigation). Endpoint trên ô OCCUPIED/UNKNOWN: Sync thất bại `WAYPOINT_INVALID`, còn `MOVE_TO_POINT` tới đó bị Robot từ chối khi admission (`FULL_ADMISSION_FAILED` nội bộ; BE nhận `STEP_RESULT.error = "ROS_PUBLICATION_UNCERTAIN"`, xem D3 bước 6).
-8. **Khoảng trống BE ↔ Robot (cần xử lý):** (a) Robot từ chối `WORKFLOW` > 32 command hoặc > 32 KB, BE **chưa** giới hạn; (b) nếu tạo lô sau `CHECK_IF` lỗi (ví dụ Endpoint bị xóa giữa chừng), `STEP_RESULT` đang xử lý bị bỏ, không có `RESULT_ACK` → Mission kẹt tới khi hết hạn rồi `RECONCILING`; (c) một step lỗi làm Robot hủy các step còn lại trong lô (`PREVIOUS_STEP_FAILED`), nên Task `required = false` không giúp chạy tiếp Robot step cùng lô.
+8. **Khoảng trống BE ↔ Robot (cần xử lý):** (a) Robot từ chối `WORKFLOW` > 32 command hoặc > 32 KB, BE **chưa** giới hạn; (b) một step lỗi làm Robot hủy các step còn lại trong lô (`PREVIOUS_STEP_FAILED`), nên Task `required = false` không giúp chạy tiếp Robot step cùng lô. *(Đã sửa: lỗi khi tạo lô sau `CHECK_IF` không còn làm mất `STEP_RESULT` — xem E6.)*
 9. **`/api/step-types` vẫn mô tả sai field NAVIGATE** (`endpoint_id`, `max_speed` 0.01–2.0) so với handler (`endpointKey`, `maxSpeed` ≤ 0.20). FE phải theo handler (E3).
 10. **Realtime cho FE qua STOMP** (`/ws`, `/topic/houses/{houseId}/{robot|missions|alerts}`) — xem H4. REST vẫn là nguồn sự thật; STOMP chỉ để cập nhật UI.
 11. **MQTT chỉ còn v2.** BE runtime và Robot gateway đều dùng `schemaVersion: 2`, topic `hsmibot/v2/robots/hsmibot/*`. BE `MQTT_TOPIC_PREFIX` là **đầy đủ** `hsmibot/v2/robots/hsmibot`, còn Robot `topic_prefix` là `hsmibot/v2` và code tự nối `/robots/hsmibot/`.
@@ -576,6 +576,19 @@ Patrol = chuỗi `MOVE_TO_POINT` (vì `PATROL_ZONE` chưa thực thi được). 
 
 Chạy trên Robot: Step 1–4, gửi chung **một** message `WORKFLOW` lúc start (lô dừng trước `CHECK_IF`). Robot báo `STEP_RESULT` sau từng step. Chạy trên Backend: Step 5–6 (inline, không MQTT), sau khi có kết quả Step 4. `EP_DEMO_A/B` là key minh họa.
 
+**Mẫu nhánh rồi quay lại luồng chính (tuần tra gặp người).** `CHECK_IF` chỉ nhảy tới, nên đặt các step của nhánh **ngay sau** `CHECK_IF`, dùng `onTrue: "CONTINUE"` và `onFalse: "<tên step đầu tiên sau nhánh>"`:
+
+| # | Step | Chạy ở | Ghi chú |
+|---|---|---|---|
+| 1 | `MOVE_TO_POINT` "Đến điểm A" | Robot | Lô 1 |
+| 2 | `ANALYZE_VISION` "Có người?" (`PERSON_DETECTION` + `onDetect`) | Robot | Lô 1; Robot chụp và upload evidence, BE nhận diện khuôn mặt |
+| 3 | `CHECK_IF` "Người lạ?" `recognition_status EQ "UNKNOWN"`, `onTrue: "CONTINUE"`, `onFalse: "Đến điểm B"` | Backend | Lô 1 kết thúc trước step này |
+| 4 | `PLAY_AUDIO` "Cảnh báo bằng loa" | Robot | Nhánh — lô 2 |
+| 5 | `PUSH_ALERT` "Báo người lạ" | Backend | Nhánh — chạy khi có kết quả step 4 |
+| 6 | `MOVE_TO_POINT` "Đến điểm B" | Robot | Luồng chính — cùng lô 2 với step 4 (hoặc là lô 2 khi nhánh bị bỏ qua) |
+
+Robot chạy lô 1 rồi chờ. BE đánh giá `CHECK_IF` sau khi phân tích khuôn mặt xong: người lạ → lô 2 = [4, 6]; người quen/không có người → step 4–5 `SKIPPED`, lô 2 = [6]. Mỗi `CHECK_IF` là một điểm Robot dừng chờ BE (độ trễ MQTT + phân tích khuôn mặt). Được kiểm chứng offline bởi `MissionPersonEvidenceIntegrationTest` (`aStrangerRunsTheBranchThenThePatrolGoesOn`, `aKnownPersonSkipsTheBranchAndThePatrolGoesOn`).
+
 ### E6. Failure handling
 
 - Step FAILED → Mission FAILED, các Step còn lại `SKIPPED`, **trừ khi** Task `required = false` (Task FAILED, tiếp Task sau). **Lưu ý:** Robot hủy mọi step còn lại của cùng lô `WORKFLOW` sau một step lỗi (`PREVIOUS_STEP_FAILED`), nên `required = false` chỉ cứu được Backend step hoặc Robot step thuộc lô sau `CHECK_IF`.
@@ -584,8 +597,8 @@ Chạy trên Robot: Step 1–4, gửi chung **một** message `WORKFLOW` lúc st
 - Navigation: không còn lease 50 ms. `MOVE_TO_POINT` được gửi một lần; Robot tự dừng ở `timeout_seconds` (`NAVIGATION_EXECUTION_TIMEOUT`; step khác `EXECUTION_TIMEOUT`). Nếu không đủ thời gian trước `expiresAt`, Robot báo `FAILED` (`INSUFFICIENT_EXECUTION_DEADLINE`).
 - Robot chỉ chạy một Mission tại một thời điểm: `WORKFLOW` của Mission khác bị từ chối (`FULL_EXECUTION_BUSY_OR_FAULTED`) cho tới khi Mission hiện tại xong.
 - Cancel: BE publish `CANCEL` cho **mọi** command đã gửi chưa xong (mỗi 500 ms, tối đa 10 s) → step đang chạy dừng, step đang xếp hàng không bắt đầu; Robot trả `FAILED` + `error = "CANCELED_BY_BACKEND"` → Mission `CANCELLED`.
-- **Gap đã biết:** nếu tạo lô sau `CHECK_IF` lỗi (`prepare()` ném lỗi, ví dụ Endpoint bị xóa giữa chừng), transaction của `STEP_RESULT` rollback, message bị bỏ không có `RESULT_ACK` → Mission kẹt tới khi hết hạn rồi `RECONCILING`.
-- `onDetect` với `FACE_ANALYSIS_ENABLED=false`: step giữ `RUNNING` vô thời hạn. PR #42 (chưa merge) chặn Mission này ngay lúc start (`409 FACE_ANALYSIS_DISABLED`).
+- Robot step không còn chuẩn bị được khi tạo lô (ví dụ Endpoint bị deactivate sau khi start, hoặc BE restart với `FACE_ANALYSIS_ENABLED=false`): lô dừng tại step đó, các step trước vẫn được gửi và chạy. Khi tới lượt, step đó `FAILED` với thông điệp của handler rồi xử lý như mọi step lỗi (Mission `FAILED`, hoặc tiếp Task sau nếu `required = false`). `STEP_RESULT` dẫn tới việc tạo lô **luôn** được commit và có `RESULT_ACK`.
+- `onDetect` với `FACE_ANALYSIS_ENABLED=false`: BE từ chối ngay lúc start (`409 FACE_ANALYSIS_DISABLED`, Mission giữ `QUEUED`, không gửi lệnh).
 - Pause/Resume: **không hỗ trợ** (API tồn tại nhưng trả `409 MISSION_PAUSE_UNSUPPORTED`).
 
 ---
@@ -1068,7 +1081,7 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 | K9 | Sync response processing | `acknowledge()` | — |
 | K10 | Applied revision tracking | `robot.applied_configuration_*` | — |
 | K11 | Robot status/telemetry | `RobotTelemetryService` | — |
-| K12 | Execution & StepResult | `MissionExecutionService` (`dispatchWorkflow`), `workflow/mqtt/*` (`MqttCommandService.prepare`, `MqttContract.workflow`) | **P0:** giới hạn lô `WORKFLOW` ≤ 32 command / 32 KB như Robot; xử lý lỗi `prepare()` khi tạo lô sau `CHECK_IF` (fail step thay vì bỏ `STEP_RESULT`) |
+| K12 | Execution & StepResult | `MissionExecutionService` (`dispatchWorkflow`), `workflow/mqtt/*` (`MqttCommandService.prepare`, `MqttContract.workflow`) | **P0:** giới hạn lô `WORKFLOW` ≤ 32 command / 32 KB như Robot. (Lỗi `prepare()` khi tạo lô sau `CHECK_IF`: đã xử lý — fail step khi tới lượt, `STEP_RESULT` vẫn được ACK.) |
 | K13 | Step catalog | `StepTypeCatalogService` | P1: sửa field NAVIGATE (`endpointKey`, `maxSpeed` ≤ 0.2, `zoneKey`, `dockEndpointKey`) |
 | K14 | Deploy | V48 + env; auto-deploy khi merge PR (`deploy-vps.yml`, `deploy/deploy-vps.sh`, `deploy/verify-backend-mqtt.sh`) | **P0 (vận hành):** xác nhận V48 đã áp dụng trên DB VPS; cấu hình `MQTT_ROBOT_DATABASE_ID`, `ROBOT_GATEWAY_SHARED_SECRET`, ACL có topic config-sync (UNVERIFIED) |
 | K15 | KEEP_OUT/NO_STOP semantic | — | P1 **PROPOSED:** từ chối Endpoint enabled nằm trong `KEEP_OUT`/`NO_STOP` |
@@ -1160,8 +1173,8 @@ IDs, key và tọa độ dưới đây là minh họa.
 | P0-6 | Đo và cài `start-pose.json` thật; quy trình operator xác nhận localization | Robot (vận hành) | Không qua BE/FE |
 | P0-7 | Cập nhật thông điệp lỗi start Mission: bỏ `ROBOT_CONFIGURATION_NOT_APPLIED` (BE không còn trả), thêm `ROBOT_MAP_UNAVAILABLE` | FE (`missionApi.ts`) | J13 |
 | P0-8 | BE giới hạn lô `WORKFLOW` ≤ 32 command / 32 KB như Robot (hoặc tách lô) | BE | I4 |
-| P0-9 | Lỗi khi tạo lô sau `CHECK_IF` phải fail step/Mission rõ ràng thay vì bỏ `STEP_RESULT` không ACK | BE | E6 |
-| P0-10 | Chặn `onDetect` khi `FACE_ANALYSIS_ENABLED=false` | BE | PR #42 (chờ merge) |
+| P0-9 | ~~Lỗi khi tạo lô sau `CHECK_IF` phải fail step/Mission rõ ràng thay vì bỏ `STEP_RESULT` không ACK~~ — **xong** (branch `fix/check-if-dispatch`) | BE | E6 |
+| P0-10 | ~~Chặn `onDetect` khi `FACE_ANALYSIS_ENABLED=false`~~ — **xong** (PR #42) | BE | — |
 
 ### P1 — Nên hoàn thiện
 
@@ -1261,7 +1274,7 @@ Không thiết kế multi-robot/fleet: hiện một Robot wire ID `hsmibot` ↔ 
 | `WORKFLOW_STATIC_CONFIG_INVALID` | 409 | staticConfig sai | Sửa Step |
 | `WORKFLOW_ENDPOINT_NOT_FOUND` | 409 | `endpointKey` không `ACTIVE` trên Map READY của House (DB) | Sửa key / tạo lại Endpoint |
 | `MAP_MISMATCH` | 409 / ACK | Chỉ trong luồng Sync: Map đổi hoặc file Robot khác | Kiểm tra Pi |
-| `FACE_ANALYSIS_DISABLED` | 409 | Start Mission có `onDetect` khi tắt face analysis — **chỉ sau khi PR #42 merge** | Bật `FACE_ANALYSIS_ENABLED` hoặc bỏ `onDetect` |
+| `FACE_ANALYSIS_DISABLED` | 409 | Start Mission có `onDetect` khi tắt face analysis | Bật `FACE_ANALYSIS_ENABLED` hoặc bỏ `onDetect` |
 | Robot `STEP_RESULT.error`: `ROS_PUBLICATION_UNCERTAIN` | — | Dispatch sang ROS lỗi, gồm cả admission bị từ chối (target không phải ô FREE, Robot bận) | Kiểm tra Endpoint / Pi |
 | Robot `STEP_RESULT.error`: `PREVIOUS_STEP_FAILED` | — | Step trước trong cùng lô `WORKFLOW` lỗi | Xem step lỗi đầu tiên |
 | Robot `STEP_RESULT.error`: `NAVIGATION_EXECUTION_TIMEOUT`, `EXECUTION_TIMEOUT`, `INSUFFICIENT_EXECUTION_DEADLINE` | — | Hết `timeout_seconds` / không đủ thời gian trước `expiresAt` | Tăng `timeoutSeconds` |
