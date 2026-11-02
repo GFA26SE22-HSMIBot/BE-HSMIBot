@@ -89,7 +89,7 @@ KNOWN/UNKNOWN/UNVERIFIED unless pinned; see [media-retention.md](media-retention
 | --- | --- | --- |
 | `FACE_AI_URL` | empty | Internal origin of the Python service, e.g. `http://hsmibot-face:8090`. Empty → UNVERIFIED `AI_NOT_CONFIGURED` |
 | `FACE_AI_CONNECT_TIMEOUT_MS` / `FACE_AI_READ_TIMEOUT_MS` | 2000 / 20000 | Per request |
-| `FACE_ANALYSIS_ENABLED` | true | Poller switch |
+| `FACE_ANALYSIS_ENABLED` | true | Poller switch. When `false`, a Mission with an `onDetect` step is refused at start (409 `FACE_ANALYSIS_DISABLED`, stays QUEUED, no Robot command) and dispatch re-checks it, so evidence never waits for an idle worker. Plain PERSON_DETECTION is unaffected |
 | `FACE_KNOWN_MIN_SIMILARITY` | 0.45 | **Uncalibrated** |
 | `FACE_KNOWN_MIN_MARGIN` | 0.08 | **Uncalibrated** |
 | `FACE_UNKNOWN_MAX_SIMILARITY` | 0.25 | **Uncalibrated** |

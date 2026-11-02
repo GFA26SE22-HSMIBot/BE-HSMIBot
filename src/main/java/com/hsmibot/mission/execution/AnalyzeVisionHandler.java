@@ -7,11 +7,12 @@ import com.hsmibot.mission.entity.MissionStep;
 import com.hsmibot.mission.repository.MissionEventRepository;
 import com.hsmibot.workflow.dto.WorkflowDtos.StepView;
 import com.hsmibot.workflow.mqtt.MqttContract;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 import java.time.*;
 import java.util.*;
+import static com.hsmibot.house.service.HouseAccess.error;
 
 /**
  * Robot reads the latest Vision Worker result; FACE_RECOGNITION is experimental and never liveness-verified.
@@ -19,7 +20,7 @@ import java.util.*;
  * person, picks the frames with the clearest faces and uploads them to Media rows reserved here at dispatch.
  * Identity is decided by the Backend afterwards (FaceEvidenceAnalysisWorker), never by the Robot.
  */
-@Component @RequiredArgsConstructor
+@Component
 public class AnalyzeVisionHandler implements RobotStepHandler {
     private static final Set<String> KEYS=Set.of("schemaVersion","mode","minConfidence","maxAgeSeconds","onDetect");
     private static final Set<String> ON_DETECT_KEYS=Set.of("captureEvidence","captureMode","durationSeconds","maxImages","upload");
@@ -31,6 +32,12 @@ public class AnalyzeVisionHandler implements RobotStepHandler {
     private final MediaRepository media;
     private final JsonMapper json;
     private final Clock clock;
+    /** Same switch as the FaceEvidenceAnalysisWorker poller: without it uploaded evidence would never be analyzed. */
+    private final boolean analysisEnabled;
+    public AnalyzeVisionHandler(MissionEventRepository events,MediaRepository media,JsonMapper json,Clock clock,
+            @Value("${app.face.analysis.enabled:true}") boolean analysisEnabled){
+        this.events=events;this.media=media;this.json=json;this.clock=clock;this.analysisEnabled=analysisEnabled;
+    }
     public String type(){return "SENSE_AND_DETECT";}
     public String action(){return "ANALYZE_VISION";}
     public List<String> validate(StepView step,List<StepView> sequence){
@@ -62,11 +69,20 @@ public class AnalyzeVisionHandler implements RobotStepHandler {
         return StepChecks.config(step).get("onDetect") instanceof Map<?,?> o?(Map<String,Object>)o:null;
     }
     private static int setting(Map<String,Object> o,String key,int fallback){return o.get(key) instanceof Number n?n.intValue():fallback;}
-    public Command command(Mission mission,StepView step){return command(step,List.of());}
+    /**
+     * onDetect evidence keeps the step RUNNING until Backend face analysis completes it; with analysis disabled it would
+     * wait forever. Checked at Mission start (via command) and again at dispatch, before any Media is reserved.
+     */
+    private void requireAnalysis(StepView step){
+        if(!analysisEnabled&&onDetect(step)!=null)throw error(409,"FACE_ANALYSIS_DISABLED",
+            "Step '"+step.name()+"': onDetect cần Backend phân tích khuôn mặt nhưng tính năng đang tắt (FACE_ANALYSIS_ENABLED=false).");
+    }
+    public Command command(Mission mission,StepView step){requireAnalysis(step);return command(step,List.of());}
     /** Reserves one Mission Event and maxImages PENDING Media rows per step (idempotent), bound to this step. */
     public Command prepare(Mission mission,MissionStep missionStep,StepView step){
         var o=onDetect(step);
         if(o==null)return command(step,List.of());
+        requireAnalysis(step);
         int images=setting(o,"maxImages",DEFAULT_IMAGES);String key="mission-step:"+missionStep.getMissionStepId()+":evidence";
         var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
         var event=events.findByIdempotencyKey(key).orElseGet(()->events.save(StepChecks.event(missionStep,"PERSON_EVIDENCE_CAPTURED","INFO",

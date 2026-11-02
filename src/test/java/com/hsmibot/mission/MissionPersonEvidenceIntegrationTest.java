@@ -48,8 +48,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Offline E2E of DETECT_PERSON + onDetect: Backend command -> mock Robot BEST_SHOT upload -> STEP_RESULT evidence ->
  * Backend face recognition (mock AI service, real gallery/decision/workflow code) -> CHECK_IF -> PUSH_ALERT.
  */
+// Analysis is enabled (onDetect requires it); poll-ms of a day leaves only the immediate first poll, which fixture()
+// waits out, so the tests drive the worker themselves.
 @SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false",
-    "app.robot.gateway.shared-secret=evidence-test-key","app.face.analysis.enabled=false"})
+    "app.robot.gateway.shared-secret=evidence-test-key","app.face.analysis.enabled=true","app.face.analysis.poll-ms=86400000"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
 class MissionPersonEvidenceIntegrationTest {
  @Autowired AccountRepository accounts; @Autowired HouseRepository houses; @Autowired HouseMemberRepository members;
@@ -65,13 +67,18 @@ class MissionPersonEvidenceIntegrationTest {
  @MockitoBean SupabaseMediaStorage storage;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
  @MockitoBean FaceAiClient ai;
+ @Autowired @org.springframework.beans.factory.annotation.Qualifier("faceAnalysisScheduler") org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler poller;
  static final String FP1="0123456789abcdef01234567", FP2="fedcba9876543210fedcba98";
  static final Map<String,Object> ON_DETECT=Map.of("captureEvidence",true,"captureMode","BEST_SHOT","durationSeconds",4,"maxImages",3,"upload",true);
  final Map<String,byte[]> stored=new ConcurrentHashMap<>();
  String fingerprint=FP1;
  Long owner,house,robot,profile,galleryImage;
 
+ /** The poller's single thread finishes its first poll before this no-op runs; the next poll is a day away. */
+ void awaitFirstPoll(){try{poller.getScheduledExecutor().submit(()->{}).get(30,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){throw new IllegalStateException(e);}}
+
  @BeforeEach void fixture(){
+  awaitFirstPoll();
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
