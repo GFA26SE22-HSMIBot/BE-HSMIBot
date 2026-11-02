@@ -112,7 +112,7 @@ public class MissionExecutionService {
     return;
    }
    var v=view(s);var h=handlers.require(v.stepType(),v.action());
-   if(h instanceof RobotStepHandler){dispatchWorkflow(m);realtime.step(m,s,"mission.step.started");return;}
+   if(h instanceof RobotStepHandler){if(dispatchWorkflow(m)){realtime.step(m,s,"mission.step.started");return;}continue;}
    var t=s.getMissionTask();if("PENDING".equals(t.getStatus())){t.setStatus("RUNNING");t.setStartedAt(now());}
    s.setStatus("RUNNING");s.setStartedAt(now());realtime.step(m,s,"mission.step.started");
    BackendStepHandler.Outcome outcome;
@@ -127,19 +127,30 @@ public class MissionExecutionService {
   * One GatewayCommand per remaining Robot step, in execution order; MqttOutbox sends them together.
   * A CHECK_IF ends the batch: it needs the earlier results, and the steps after it are sent once it has run.
   * A queued step waits on the Robot for the earlier ones, so each expiry adds up the earlier budgets.
+  * A step that can no longer be prepared (e.g. its Endpoint was removed after start) also ends the batch, so the earlier
+  * steps still run; it fails when it is reached. This often runs inside a Robot-result transaction, which must still
+  * commit: returns false when the first step failed and was settled.
   */
- private void dispatchWorkflow(Mission m){
-  var base=now();long offset=0;
+ private boolean dispatchWorkflow(Mission m){
+  var base=now();long offset=0;boolean first=true;
   for(var s:steps.ordered(m.getMissionId())){
    if(!"PENDING".equals(s.getStatus()))continue;
    var v=view(s);
    if("CHECK_IF".equals(v.action()))break;
    if(!(handlers.require(v.stepType(),v.action()) instanceof RobotStepHandler r))continue;
-   var cmd=r.prepare(m,s,v);offset+=cmd.expirySeconds();
+   RobotStepHandler.Command cmd;
+   try{cmd=r.prepare(m,s,v);}
+   catch(com.hsmibot.common.api.ApiException e){
+    if(!first)break;
+    if(!settle(m,s,"FAILED",null,e.getMessage()))finish(m,"FAILED",e.getMessage());
+    return false;
+   }
+   first=false;offset+=cmd.expirySeconds();
    var c=new GatewayCommand();c.setRobot(m.getRobot());c.setMissionStep(s);c.setCommandKey("mission-step:"+s.getMissionStepId());
    c.setAction(s.getAction());c.setStatus("QUEUED");c.setCreatedAt(base);c.setPayload(cmd.payload());c.setExpiresAt(base.plusSeconds(offset));
    commands.saveAndFlush(c);s.setStatus("QUEUED");
   }
+  return true;
  }
  /** Records a step outcome; returns whether the Mission may continue (success, or failure inside a non-required Task). */
  private boolean settle(Mission m,MissionStep s,String status,String output,String errorMessage){
