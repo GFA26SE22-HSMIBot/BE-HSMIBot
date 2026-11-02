@@ -155,7 +155,7 @@ public class MappingService {
  private ZoneType zoneType(Zone z){try{return z.getZoneType()==null?ZoneType.KEEP_OUT:ZoneType.valueOf(z.getZoneType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Zone có loại không được hỗ trợ.");}}
  private EndpointType endpointType(Endpoint e){try{return e.getEndpointType()==null?EndpointType.WAYPOINT:EndpointType.valueOf(e.getEndpointType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Endpoint có loại không được hỗ trợ.");}}
  private ZoneView view(Zone z){return new ZoneView(z.getZoneId(),z.getZoneKey(),z.getZoneName(),zoneType(z),z.getFrameId(),z.isWallFollowingEnabled(),points(z));}
- private EndpointView view(Endpoint e){return new EndpointView(e.getEndpointId(),e.getEndpointKey(),e.getEndpointName(),endpointType(e),e.getFrameId(),e.getPositionX(),e.getPositionY(),e.getOrientation());}
+ private EndpointView view(Endpoint e){return new EndpointView(e.getEndpointId(),e.getEndpointKey(),e.getEndpointName(),endpointType(e),e.getFrameId(),e.getPositionX(),e.getPositionY(),e.getOrientation(),e.getZoneId(),e.getZoneSequenceNo());}
  private GroupView view(EndpointGroup g){return new GroupView(g.getEndpointGroupId(),g.getGroupName(),g.getDescription(),
    members.findByEndpointGroupEndpointGroupIdOrderBySequenceNo(g.getEndpointGroupId()).stream().map(v->v.getId().getEndpointId()).toList());}
  private void validateZone(RobotMap m,String frame,List<Point> polygon,boolean wall,Long except){
@@ -188,7 +188,28 @@ public class MappingService {
    if(jdbc.queryForObject("select count(*) from robot where current_zone_id=?",Long.class,zid)>0||
      jdbc.queryForObject("select count(*) from mission_event where detected_zone_id=?",Long.class,zid)>0)
      throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");
+   unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zid)); // its Endpoints stay on the Map, outside every Zone
    zones.delete(z);zones.flush();configurations.changed(m,before);return new Deleted(zid);
+ }
+ @Transactional public List<EndpointView> zoneEndpoints(Long id,Long mapId,Long zid){
+   var m=map(id,mapId,false);return endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zone(m,zid).getZoneId()).stream().map(this::view).toList();
+ }
+ /** Replaces the Zone's Endpoints in patrol order. An Endpoint belongs to at most one Zone; the Zone's shape is not checked. */
+ @Transactional public List<EndpointView> setZoneEndpoints(Long id,Long mapId,Long zid,ZoneEndpoints b){
+   var m=map(id,mapId,true);var z=zone(m,zid);
+   if(new HashSet<>(b.endpointIds()).size()!=b.endpointIds().size())throw error(400,"INVALID_REQUEST","Endpoint không được lặp trong Zone.");
+   var selected=b.endpointIds().stream().map(eid->endpoint(m,eid)).toList();
+   for(var e:selected)if(e.getZoneId()!=null&&!e.getZoneId().equals(z.getZoneId()))
+     throw error(409,"ENDPOINT_ZONE_CONFLICT","Endpoint '"+e.getEndpointKey()+"' đã thuộc Zone khác; bỏ khỏi Zone đó trước.");
+   // Clear first: two Endpoints never hold one position, even within this transaction.
+   unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
+   for(int i=0;i<selected.size();i++){var e=selected.get(i);e.setZoneId(z.getZoneId());e.setZoneSequenceNo(i+1);e.setUpdatedAt(now());}
+   endpoints.saveAllAndFlush(selected);
+   return selected.stream().map(this::view).toList();
+ }
+ private void unlink(List<Endpoint> linked){
+   for(var e:linked){e.setZoneId(null);e.setZoneSequenceNo(null);e.setUpdatedAt(now());}
+   endpoints.saveAllAndFlush(linked);
  }
  @Transactional public List<EndpointView> endpoints(Long id,Long mapId){var m=map(id,mapId,false);return endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()).stream().map(this::view).toList();}
  @Transactional public EndpointView endpoint(Long id,Long mapId,Long eid){return view(endpoint(map(id,mapId,false),eid));}

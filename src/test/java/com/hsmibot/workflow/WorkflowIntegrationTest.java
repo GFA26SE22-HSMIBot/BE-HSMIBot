@@ -154,6 +154,16 @@ class WorkflowIntegrationTest {
         empty.setBoundaryData("[{\"x\":6,\"y\":6},{\"x\":9,\"y\":6},{\"x\":9,\"y\":9},{\"x\":6,\"y\":9}]");
         empty.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         zones.saveAndFlush(empty);
+        // EP_START lies inside ZONE_A's polygon, but only an assigned Endpoint is patrolled.
+        var unassigned = service.create(ownerId, houseId, workflow("Tuần tra chưa gán"));
+        var unassignedTask = service.addTask(ownerId, houseId, unassigned.workflowId(), task("Zone A"));
+        service.addStep(ownerId, houseId, unassigned.workflowId(), unassignedTask.taskId(), step("PATROL_ZONE", Map.of("schemaVersion", 1, "zoneKey", "ZONE_A")));
+        assertThat(service.validate(ownerId, houseId, unassigned.workflowId()).issues()).extracting(i -> i.code()).containsExactly("PATROL_ZONE_NO_ENDPOINTS");
+        var mapId = maps.findByHouseHouseId(houseId).orElseThrow().getMapId();
+        var start = endpoints.findByMapMapIdAndEndpointKey(mapId, "EP_START").orElseThrow();
+        start.setZoneId(zones.findByMapMapIdAndZoneKey(mapId, "ZONE_A").orElseThrow().getZoneId());
+        start.setZoneSequenceNo(1);
+        endpoints.saveAndFlush(start);
         var invalid = service.create(ownerId, houseId, workflow("Tuần tra sai"));
         var task = service.addTask(ownerId, houseId, invalid.workflowId(), task("Zone"));
         service.addStep(ownerId, houseId, invalid.workflowId(), task.taskId(), step("PATROL_ZONE",

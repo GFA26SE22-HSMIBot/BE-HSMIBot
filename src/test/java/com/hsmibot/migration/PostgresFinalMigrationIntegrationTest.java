@@ -58,7 +58,7 @@ class PostgresFinalMigrationIntegrationTest {
         flyway().migrate();
         var f = flyway();
         assertThat(f.validateWithResult().validationSuccessful).isTrue();
-        assertThat(f.info().current().getVersion().getVersion()).isEqualTo("47");
+        assertThat(f.info().pending()).as("migrated to the latest packaged version").isEmpty();
 
         try (var c = connect(); var s = c.createStatement()) {
             assertThat(scalar(s, "SELECT count(*) FROM " + SCHEMA + ".flyway_schema_history WHERE version IN ('45','46','47') AND success")).isEqualTo(3);

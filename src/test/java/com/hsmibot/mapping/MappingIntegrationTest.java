@@ -144,6 +144,42 @@ class MappingIntegrationTest {
    service.deleteGroup(owner,mapId(hid),g.groupId());assertThat(service.endpoint(owner,mapId(hid),a.endpointId()).endpointId()).isEqualTo(a.endpointId());
    service.deleteEndpoint(owner,mapId(hid),a.endpointId());
  }
+ @Test void zoneEndpointsKeepTheirPatrolOrderBelongToOneZoneAndAreReleasedWithTheZone() throws Exception {
+   imported();var map=mapId(hid);var a=service.endpoints(owner,map).getFirst();
+   var b=service.addEndpoint(owner,map,new EndpointCreate("B","B","map",BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ZERO));
+   var c=service.addEndpoint(owner,map,new EndpointCreate("C","C","map",BigDecimal.ONE,BigDecimal.ZERO,BigDecimal.ZERO));
+   var first=service.addZone(owner,map,zone("FIRST",rectangle(0,0,1,1),false));
+   var second=service.addZone(owner,map,zone("SECOND",rectangle(2,0,1,1),false));
+   assertThat(service.zoneEndpoints(owner,map,first.zoneId())).isEmpty();
+   // The Zone's shape is not checked: A lies outside FIRST.
+   var set=service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(c.endpointId(),a.endpointId())));
+   assertThat(set).extracting(EndpointView::endpointId).containsExactly(c.endpointId(),a.endpointId());
+   assertThat(set).extracting(EndpointView::zoneSequenceNo).containsExactly(1,2);
+   assertThat(service.endpoint(owner,map,a.endpointId()).zoneId()).isEqualTo(first.zoneId());
+   // A new list replaces the old order; a left-out Endpoint leaves the Zone.
+   service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(a.endpointId(),b.endpointId())));
+   assertThat(service.zoneEndpoints(owner,map,first.zoneId())).extracting(EndpointView::endpointId).containsExactly(a.endpointId(),b.endpointId());
+   assertThat(service.endpoint(owner,map,c.endpointId())).satisfies(v->{assertThat(v.zoneId()).isNull();assertThat(v.zoneSequenceNo()).isNull();});
+   fails(()->service.setZoneEndpoints(owner,map,second.zoneId(),new ZoneEndpoints(List.of(c.endpointId(),b.endpointId()))),"ENDPOINT_ZONE_CONFLICT");
+   assertThat(service.zoneEndpoints(owner,map,second.zoneId())).as("nothing changed").isEmpty();
+   fails(()->service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(a.endpointId(),a.endpointId()))),"INVALID_REQUEST");
+   fails(()->service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(Long.MAX_VALUE))),"ENDPOINT_NOT_FOUND");
+   fails(()->service.setZoneEndpoints(member,map,first.zoneId(),new ZoneEndpoints(List.of())),"HOUSE_OWNER_REQUIRED");
+   assertThat(service.zoneEndpoints(member,map,first.zoneId())).hasSize(2);
+   service.deleteZone(owner,map,first.zoneId());
+   assertThat(service.endpoint(owner,map,a.endpointId()).zoneId()).as("the Endpoints stay on the Map").isNull();
+   mvc.perform(put("/api/maps/"+map+"/zones/"+second.zoneId()+"/endpoints").header("Authorization","Bearer "+jwt.issue(owner))
+       .contentType("application/json").content("{\"endpointIds\":["+b.endpointId()+","+a.endpointId()+"]}"))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.data[1].endpointId").value(a.endpointId())).andExpect(jsonPath("$.data[1].zoneSequenceNo").value(2));
+   var seventeen=java.util.stream.LongStream.rangeClosed(1,17).mapToObj(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+   mvc.perform(put("/api/maps/"+map+"/zones/"+second.zoneId()+"/endpoints").header("Authorization","Bearer "+jwt.issue(owner))
+       .contentType("application/json").content("{\"endpointIds\":["+seventeen+"]}"))
+     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+   mvc.perform(get("/api/maps/"+map+"/zones/"+second.zoneId()+"/endpoints").header("Authorization","Bearer "+jwt.issue(member)))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2));
+   assertThat(service.setZoneEndpoints(owner,map,second.zoneId(),new ZoneEndpoints(List.of()))).isEmpty();
+   assertThat(service.endpoint(owner,map,b.endpointId()).zoneId()).isNull();
+ }
  @Test void foreignHouseIdsCannotBeUsedInConfiguration(){
    imported();var other=houses.create(outsider,new HouseWrite("Khác",null,null)).house().houseId();
    service.importMap(outsider,other,"Other",pgm(),yaml(),eps(),zs());
