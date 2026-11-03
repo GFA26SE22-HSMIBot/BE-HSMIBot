@@ -1,6 +1,7 @@
 package com.hsmibot.face.recognition;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -37,6 +38,7 @@ public class FaceAiClient {
         this(baseUrl, "", connectMs, readMs, json);
     }
 
+    @Autowired
     public FaceAiClient(@Value("${app.face.ai.url:}") String baseUrl,
                         @Value("${app.face.ai.token:}") String token,
                         @Value("${app.face.ai.connect-timeout-ms:2000}") int connectMs,
