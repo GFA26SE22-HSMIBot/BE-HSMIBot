@@ -32,6 +32,9 @@ SECRET_NAME = re.compile(r"password|secret|token|key", re.I)
 # Image-provided container settings must come from the new image; only explicit run overrides are cloned.
 IMAGE_DEFAULTS = ("Cmd", "Entrypoint", "WorkingDir", "User", "Healthcheck", "StopSignal", "Shell", "Volumes", "OnBuild")
 RETRYABLE = ("success", "rolled_back", "failed_before_migration", "old_retained")
+STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z")
+ALL_CONTAINERS = ("ps", "-a", "-q", "--no-trunc")
+ALL_IMAGES = ("image", "ls", "-a", "-q", "--no-trunc")
 
 
 def require(condition, message):
@@ -556,14 +559,101 @@ COMMIT;"""
             if path != self.backup_path:
                 path.unlink()
 
+    def not_retired(self, other):
+        """None when `other` is an earlier generation this deployer created, retired and stopped; else why not."""
+        labels = other["Config"].get("Labels") or {}
+        revision = labels.get("org.opencontainers.image.revision", "")
+        prefix = "/" + self.name + ".previous-"
+        stamp = other["Name"].removeprefix(prefix)
+        if not other["Name"].startswith(prefix) or not STAMP.fullmatch(stamp) or stamp >= self.stamp:
+            return "not_a_retired_generation"
+        # Set only by clone_spec at cutover: neither the image nor a plain `docker run` carries them.
+        if labels.get("com.hsmibot.backend") != "true" or labels.get("com.hsmibot.readiness") != "v1" \
+                or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", labels.get("com.hsmibot.schema", "")):
+            return "missing_deployment_labels"
+        if not re.fullmatch(r"[0-9a-f]{40}", revision) \
+                or other["Config"].get("Image") != self.c.get("image", "hsmibot-be") + ":" + revision:
+            return "image_not_a_deployed_revision"
+        state = other["State"]
+        if state.get("Status") != "exited" or state.get("Running") or state.get("Restarting") or state.get("Paused") \
+                or other["HostConfig"]["RestartPolicy"]["Name"] != "no":
+            return "not_stopped_by_deployment"
+        return None
+
+    def remove(self, command, identifier, listing):
+        """False when the object is already gone. Docker's own refusals stand: nothing here forces."""
+        try:
+            self.docker(*command, identifier)
+            return True
+        except DeployError:
+            if identifier in self.docker(*listing).split():
+                raise
+            return False
+
+    def cleanup(self):
+        """After DEPLOY_SUCCESS: remove earlier retired generations and their now unused images.
+
+        The current Backend and the immediate previous one (rollback point) are kept by container and image ID.
+        Without --force Docker also refuses to remove a running container or an image any container uses."""
+        if self.c.get("cleanup_enabled", True) is not True:
+            self.log("BE_CLEANUP=SKIPPED reason=disabled")
+            return
+        current, previous = self.inspect(self.new_id), self.inspect(self.old["Id"])
+        require(current["State"]["Running"] and current["Name"] == "/" + self.name
+                and current["Config"]["Image"] == self.image, "current Backend identity not verified")
+        require(not previous["State"]["Running"], "rollback Backend is running")
+        keep_images = {current["Image"], previous["Image"]}
+        others = []
+        for identifier in self.docker(*ALL_CONTAINERS).split():
+            if identifier in (current["Id"], previous["Id"]):
+                continue
+            try:
+                others.append(self.inspect(identifier))
+            except DeployError:
+                if identifier in self.docker(*ALL_CONTAINERS).split():
+                    raise
+        removed, gone, retired = 0, set(), {}
+        for other in others:
+            reason = self.not_retired(other)
+            if reason:
+                if other["Name"].startswith("/" + self.name):
+                    self.log("BE_CLEANUP retained=" + other["Name"][1:] + " reason=" + reason)
+                continue
+            if self.remove(("rm",), other["Id"], ALL_CONTAINERS):
+                removed += 1
+                self.log("BE_CLEANUP removed_container=" + other["Name"][1:] + " image=" + other["Config"]["Image"])
+            gone.add(other["Id"])
+            retired[other["Image"]] = other["Config"]["Image"]
+        in_use = keep_images | {o["Image"] for o in others if o["Id"] not in gone}
+        removed_images = 0
+        for image_id, tag in retired.items():
+            if image_id in in_use:
+                self.log("BE_CLEANUP retained_image=" + tag + " reason=in_use_or_rollback")
+                continue
+            try:
+                image = json.loads(self.docker("image", "inspect", image_id))[0]
+            except DeployError:
+                if image_id in self.docker(*ALL_IMAGES).split():
+                    raise
+                continue
+            revision = ((image.get("Config") or {}).get("Labels") or {}).get("org.opencontainers.image.revision")
+            if not set(image.get("RepoTags") or []) <= {tag} or revision != tag.rpartition(":")[2]:
+                self.log("BE_CLEANUP retained_image=" + tag + " reason=unexpected_tags_or_revision")
+                continue
+            if self.remove(("image", "rm"), image_id, ALL_IMAGES):
+                removed_images += 1
+        self.log("BE_CLEANUP=PASS removed_containers=" + str(removed) + " removed_images=" + str(removed_images))
+
     def execute(self):
         try:
             self.preflight()
             if os.environ.get("DEPLOY_PREFLIGHT_ONLY") == "1":
                 self.log("DEPLOY_PREFLIGHT_ONLY=PASS; nothing built, backed up, migrated or restarted")
+                self.log("BE_CLEANUP=SKIPPED reason=preflight_only")
                 return 0
             if self.already_current:
                 self.log("DEPLOY_SUCCESS already_current=true sha=" + self.sha + " version=" + self.expected_version)
+                self.log("BE_CLEANUP=SKIPPED reason=already_current")
                 return 0
             self.stage = "build"
             self.log(self.docker("build", "--build-arg", "GIT_SHA=" + self.sha, "--tag", self.image, str(self.release), timeout=1800))
@@ -578,9 +668,9 @@ COMMIT;"""
             except OSError:
                 self.log("BACKUP_RETENTION=WARN backups retained")
             self.log("DEPLOY_SUCCESS sha=" + self.sha + " version=" + self.expected_version)
-            return 0
         except Exception as exc:
             self.log("DEPLOY_FAILED stage=" + self.stage + " reason=" + str(exc))
+            self.log("BE_CLEANUP=SKIPPED reason=deployment_failed")
             if self.stage == "preflight":
                 self.log("DEPLOY_PREFLIGHT=FAIL; existing service and deployment journal untouched")
                 return 1
@@ -603,6 +693,12 @@ COMMIT;"""
                     outcome = "old_retained"  # Migration verified; the untouched previous Backend still serves.
             self.save(outcome)
             return 1
+        # Outside the deployment's try block: a cleanup failure can never reach the rollback above.
+        try:
+            self.cleanup()
+        except Exception as exc:
+            self.log("BE_CLEANUP_WARNING reason=" + str(exc) + "; deployment stays successful, remaining objects kept")
+        return 0
 
 
 def main():
