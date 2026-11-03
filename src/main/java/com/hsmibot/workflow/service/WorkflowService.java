@@ -40,6 +40,77 @@ public class WorkflowService {
    w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setStatus(WorkflowStatus.DRAFT);w.setCreatedBy(owner.getAccount());
    w.setCreatedAt(now);write(w,body);return view(workflows.saveAndFlush(w),true);
  }
+ @Transactional public WorkflowView createComposite(Long accountId,Long houseId,WorkflowCompositeWrite body){
+   var owner=access.owner(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
+   w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setStatus(WorkflowStatus.DRAFT);w.setCreatedBy(owner.getAccount());
+   w.setCreatedAt(now);w.setWorkflowName(body.name());w.setDescription(body.description());w.setWorkflowType(body.workflowType());
+   w.setTemplate(Boolean.TRUE.equals(body.template()));
+   w.setVariableContract(normalize(read(body.variableContract()),32768,"variableContract"));
+   w=workflows.saveAndFlush(w);
+   var taskList=new ArrayList<CompositeTaskWrite>();
+   if(body.tasks()!=null&&!body.tasks().isEmpty()) taskList.addAll(body.tasks());
+   else if(body.steps()!=null&&!body.steps().isEmpty()) taskList.add(new CompositeTaskWrite("Lộ trình thực hiện","SEQUENCE","",true,DefinitionStatus.ENABLED,body.steps()));
+   int taskSeq=1;
+   for(var tw:taskList){
+     var t=new WorkflowTask();t.setWorkflow(w);
+     t.setTaskName(tw.name()!=null&&!tw.name().isBlank()?tw.name():"Công việc "+taskSeq);
+     t.setTaskType(tw.taskType()!=null&&!tw.taskType().isBlank()?tw.taskType():"SEQUENCE");
+     t.setDescription(tw.description());t.setSequenceNo(taskSeq++);
+     t.setRequired(tw.required()==null||tw.required());
+     t.setStatus(tw.status()!=null?tw.status():DefinitionStatus.ENABLED);
+     t.setCreatedAt(now);t=tasks.saveAndFlush(t);
+     if(tw.steps()!=null){
+       int stepSeq=1;
+       for(var sw:tw.steps()){
+         var s=new TaskStep();s.setWorkflowTask(t);
+         s.setSequenceNo(stepSeq++);s.setCreatedAt(now);
+         write(s,sw);steps.saveAndFlush(s);
+       }
+     }
+   }
+   if(Boolean.TRUE.equals(body.activateNow())){
+     return activate(accountId,houseId,w.getWorkflowId());
+   }
+   return view(w,true);
+ }
+ @Transactional public WorkflowView updateComposite(Long accountId,Long houseId,Long workflowId,WorkflowCompositeWrite body){
+   access.owner(accountId,houseId);var now=now();var w=editable(houseId,workflowId);
+   w.setWorkflowName(body.name());w.setDescription(body.description());w.setWorkflowType(body.workflowType());
+   if(body.variableContract()!=null) w.setVariableContract(normalize(read(body.variableContract()),32768,"variableContract"));
+   w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now);w=workflows.saveAndFlush(w);
+   var existingTasks=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(workflowId);
+   for(var et:existingTasks){
+     steps.deleteAll(steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(et.getWorkflowTaskId()));
+   }
+   steps.flush();
+   tasks.deleteAll(existingTasks);
+   tasks.flush();
+   var taskList=new ArrayList<CompositeTaskWrite>();
+   if(body.tasks()!=null&&!body.tasks().isEmpty()) taskList.addAll(body.tasks());
+   else if(body.steps()!=null&&!body.steps().isEmpty()) taskList.add(new CompositeTaskWrite("Lộ trình thực hiện","SEQUENCE","",true,DefinitionStatus.ENABLED,body.steps()));
+   int taskSeq=1;
+   for(var tw:taskList){
+     var t=new WorkflowTask();t.setWorkflow(w);
+     t.setTaskName(tw.name()!=null&&!tw.name().isBlank()?tw.name():"Công việc "+taskSeq);
+     t.setTaskType(tw.taskType()!=null&&!tw.taskType().isBlank()?tw.taskType():"SEQUENCE");
+     t.setDescription(tw.description());t.setSequenceNo(taskSeq++);
+     t.setRequired(tw.required()==null||tw.required());
+     t.setStatus(tw.status()!=null?tw.status():DefinitionStatus.ENABLED);
+     t.setCreatedAt(now);t=tasks.saveAndFlush(t);
+     if(tw.steps()!=null){
+       int stepSeq=1;
+       for(var sw:tw.steps()){
+         var s=new TaskStep();s.setWorkflowTask(t);
+         s.setSequenceNo(stepSeq++);s.setCreatedAt(now);
+         write(s,sw);steps.saveAndFlush(s);
+       }
+     }
+   }
+   if(Boolean.TRUE.equals(body.activateNow())){
+     return activate(accountId,houseId,w.getWorkflowId());
+   }
+   return view(w,true);
+ }
  @Transactional(readOnly=true) public PageView<WorkflowView> list(Long accountId,Long houseId,WorkflowStatus status,int page,int size){
    var member=access.member(accountId,houseId);var pageable=HouseAccess.page(page,size);
    if(member.getRole()!=MemberRole.OWNER){ if(status!=null&&status!=WorkflowStatus.ACTIVE) throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");status=WorkflowStatus.ACTIVE; }

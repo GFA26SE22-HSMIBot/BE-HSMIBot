@@ -249,6 +249,28 @@ class WorkflowIntegrationTest {
         fails(() -> service.activate(ownerId, houseId, workflow.workflowId()), "WORKFLOW_VALIDATION_FAILED");
     }
 
+    @Test
+    void createCompositeWorkflowCreatesAllTasksAndStepsInOneGo() {
+        var step1 = step("MOVE_TO_POINT", Map.of("schemaVersion", 1, "endpointKey", "EP_START", "maxSpeed", 0.15));
+        var step2 = stepOf("Chờ", "CONDITION", "WAIT", Map.of("schemaVersion", 1, "durationSeconds", 1));
+        var req = new com.hsmibot.workflow.dto.WorkflowDtos.WorkflowCompositeWrite(
+            "Tuần tra một chạm",
+            "Mô tả quy trình",
+            "PATROL",
+            false,
+            true,
+            Map.of(),
+            null,
+            List.of(step1, step2)
+        );
+        var created = service.createComposite(ownerId, houseId, req);
+        assertThat(created.name()).isEqualTo("Tuần tra một chạm");
+        assertThat(created.status()).isEqualTo(WorkflowStatus.ACTIVE);
+        assertThat(created.tasks()).hasSize(1);
+        assertThat(created.tasks().getFirst().steps()).hasSize(2);
+        assertThat(created.tasks().getFirst().steps().getFirst().action()).isEqualTo("MOVE_TO_POINT");
+    }
+
     private Long account() {
         var account = new Account();
         account.setEmail(UUID.randomUUID() + "@example.com");
