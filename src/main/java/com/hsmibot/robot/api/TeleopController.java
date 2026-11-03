@@ -26,6 +26,10 @@ import java.util.Map;
 @Tag(name = "Robot", description = "Điều khiển Robot và Teleop thời gian thực")
 @SecurityRequirement(name = "bearerAuth")
 public class TeleopController {
+    private static final String BAD_REQUEST = "{\"code\":\"VELOCITY_LIMIT_EXCEEDED\",\"message\":\"Vận tốc vượt quá giới hạn an toàn.\",\"fieldErrors\":{}}";
+    private static final String UNAUTHORIZED = "{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}";
+    private static final String FORBIDDEN = "{\"code\":\"HOUSE_ACCESS_DENIED\",\"message\":\"Bạn không có quyền truy cập nhà này.\",\"fieldErrors\":{}}";
+
     private final TeleopService teleopService;
 
     public TeleopController(TeleopService teleopService) {
@@ -35,9 +39,9 @@ public class TeleopController {
     @Operation(operationId = "postTeleop", summary = "Lái Robot bằng phím điều hướng hoặc D-Pad")
     @io.swagger.v3.oas.annotations.responses.ApiResponses({
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Lệnh vận tốc đã được tiếp nhận và phát qua MQTT", content = @Content(schema = @Schema(implementation = ApiResponse.class), examples = @ExampleObject(value = "{\"data\":{\"accepted\":true,\"linearX\":0.15,\"angularZ\":0.0}}"))),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Vận tốc vượt quá giới hạn an toàn", content = @Content(schema = @Schema(implementation = ApiError.class))),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Chưa đăng nhập", content = @Content(schema = @Schema(implementation = ApiError.class))),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Không có quyền truy cập nhà", content = @Content(schema = @Schema(implementation = ApiError.class)))
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Vận tốc vượt quá giới hạn an toàn", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = BAD_REQUEST))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Chưa đăng nhập", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = UNAUTHORIZED))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Không có quyền truy cập nhà", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = FORBIDDEN)))
     })
     @PostMapping(value = "/api/houses/{houseId}/teleop", produces = "application/json")
     public ApiResponse<Map<String, Object>> postTeleop(
