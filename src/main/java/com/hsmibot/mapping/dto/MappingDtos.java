@@ -45,7 +45,7 @@ public final class MappingDtos {
    @Schema(description="MissionEvent/history còn tham chiếu gián tiếp tới Map; không được xóa vật lý",example="4") long historyReferenceCount,
    @Schema(description="Các dependency chính để UI hiển thị; quyết định cuối cùng vẫn kiểm tra lại trong transaction") List<DependencyReference> references) {}
  @Schema(name="ZoneCreateRequest")
- public record ZoneCreate(@Schema(description="Key robot duy nhất trong Map, phân biệt hoa thường",example="ZONE_CLASSROOM") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String zoneKey,
+ public record ZoneCreate(@Schema(description="Bỏ qua khi tạo qua API. Server cấp ZONE_0001, ZONE_0002, … trong Map và không tái sử dụng số đã xóa. Import YAML vẫn giữ key trong file.",example="ZONE_0001") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String zoneKey,
    @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
    @Schema(description="Loại Zone: KEEP_OUT=cấm vào, SPEED=giới hạn tốc độ, NO_STOP=cấm dừng",allowableValues={"KEEP_OUT","SPEED","NO_STOP"},example="KEEP_OUT") @NotNull(message="Loại Zone không được để trống.") ZoneType zoneType,
    @Schema(description="Phải bằng frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
@@ -72,7 +72,7 @@ public final class MappingDtos {
    @Schema(description="Tên hiển thị") String name,@Schema(description="Loại Zone") ZoneType zoneType,@Schema(description="Frame") String frameId,
    @Schema(description="Yêu cầu convex") boolean wallFollowingEnabled,@Schema(description="Các đỉnh") List<Point> polygon) {}
  @Schema(name="EndpointCreateRequest")
- public record EndpointCreate(@Schema(description="Key robot duy nhất trong Map",example="EP_CLASSROOM_START") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String endpointKey,
+ public record EndpointCreate(@Schema(description="Bỏ qua khi tạo qua API. Server cấp EP_0001, EP_0002, … trong Map và không tái sử dụng số đã xóa. Import YAML vẫn giữ key trong file.",example="EP_0001") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String endpointKey,
    @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
    @Schema(description="Loại Endpoint: WAYPOINT=điểm đường, CHARGER=điểm sạc, PARK=điểm đỗ/chờ",allowableValues={"WAYPOINT","CHARGER","PARK"},example="WAYPOINT") @NotNull(message="Loại Endpoint không được để trống.") EndpointType endpointType,
    @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
