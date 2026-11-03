@@ -1,0 +1,1154 @@
+"""Offline failure paths: no real Docker, PostgreSQL, Flyway, curl, Git or MQTT.
+
+The stateful fake fails if two command-owning Backend containers ever run. Pure
+checks exercise the production plan, admission, configuration cloning and lock.
+"""
+import contextlib
+import copy
+import fcntl
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+import subprocess
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location("deploy_backend", Path(__file__).parents[1] / "deploy_backend.py")
+deploy = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(deploy)
+SHA = "a" * 40
+PIN_FILE = Path(__file__).parents[1] / "mqtt-broker.conf"
+BROKER = deploy.broker_pin(PIN_FILE)
+PIN = BROKER["host"] + ":" + BROKER["ip"]
+SECRET = "fictitious-password-do-not-print"
+
+
+IMAGE_CONFIG = {"Env": ["PATH=/opt/java/openjdk/bin:/usr/bin", "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=60"],
+                "Entrypoint": ["java", "-jar", "/app/app.jar"], "WorkingDir": "/app", "User": "hsmibot",
+                "Labels": {"org.opencontainers.image.ref.name": "ubuntu"}}
+
+
+def container(identifier="old", image="hsmibot-be:previous", labels=None):
+    return {"Id": identifier, "Name": "/hsmibot-be", "RestartCount": 0, "Image": "sha256:" + identifier,
+            "State": {"Status": "running", "Running": True, "Restarting": False, "StartedAt": "2026-11-03T00:00:00Z"},
+            "Config": {"Image": image, "Hostname": identifier[:12], "Entrypoint": ["java", "-jar", "/app/app.jar"],
+                       "Env": [*IMAGE_CONFIG["Env"], "MAIL_PASSWORD=" + SECRET, "MQTT_ENABLED=true"],
+                       "WorkingDir": "/app", "User": "hsmibot",
+                       "Labels": {"org.opencontainers.image.ref.name": "ubuntu",
+                                  **({"com.hsmibot.readiness": "v1"} if labels is None else labels)}},
+            "HostConfig": {"RestartPolicy": {"Name": "unless-stopped", "MaximumRetryCount": 0},
+                           "Binds": ["faces:/app/faces", "/private/ca:/app/ca:ro"],
+                           "PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]},
+                           "ExtraHosts": ["other.example:10.0.0.1", PIN], "Memory": 1073741824,
+                           "NetworkMode": "bridge", "AutoRemove": False},
+            "NetworkSettings": {"Networks": {"bridge": {"IPAddress": "172.17.0.2", "EndpointID": "old-endpoint"}}}}
+
+
+class FakeDeployment(deploy.Deployment):
+    def __init__(self, root, failure=None, compatible=True):
+        env_path = root / "app.env"
+        env_path.write_text("MAIL_PASSWORD=" + SECRET + "\n")
+        env_path.chmod(0o600)
+        c = {"state_dir": str(root), "backup_dir": str(root / "backups"), "env_file": str(env_path),
+             "backup_keep": 2, "allowed_config_sync_requests": [], "stability_seconds": 0}
+        super().__init__(c, SHA)
+        self.calls = []
+        self.failure = failure
+        self.compatible = compatible
+        self.secrets = [SECRET]
+        self.containers = {"old": container()}
+        self.images = {}
+        self.history = [{"installed_rank": 1, "version": "53", "checksum": 10, "success": True}]
+        self.runtime = {"active_executions": 0, "pending_commands": 0, "enabled_schedules": 0,
+                        "awaiting_analysis": 0, "sync_requests": []}
+
+    def inspect(self, name):
+        if name in self.containers:
+            return copy.deepcopy(self.containers[name])
+        return copy.deepcopy(next(c for c in self.containers.values() if c["Name"] == "/" + name))
+
+    def preflight(self):
+        self.calls.append(("preflight",))
+        if self.failure == "preflight":
+            raise deploy.DeployError("preflight failed " + SECRET)
+        if self.failure == "old_stopped":
+            self.containers["old"]["State"]["Running"] = False
+        deploy.require(self.containers["old"]["State"]["Running"], "Old Backend is stopped")
+        self.old = self.inspect("old")
+        self.old_image = copy.deepcopy(IMAGE_CONFIG)
+        self.schema = "public"
+        self.broker = dict(BROKER)
+        self.release = self.state_dir / "release"
+        self.release.mkdir()
+        self.migrations = {"53": {}, "54": {}}
+        self.expected_version = "54"
+        self.pending = ["54"]
+        self.rollback_safe = self.compatible
+        self.history_before = copy.deepcopy(self.history)
+        self.env = {"MQTT_ENABLED": "true", "MAIL_PASSWORD": SECRET}
+        import hashlib
+        self.env_hash = hashlib.sha256(Path(self.c["env_file"]).read_bytes()).hexdigest()
+        self.admission()
+        self.flyway("info")
+        self.flyway("validate", pending=True)
+        self.log("DEPLOY_PREFLIGHT=PASS")
+
+    def docker(self, *args, **kwargs):
+        self.calls.append(tuple(args))
+        op = args[0]
+        if op == "build":
+            if self.failure == "build":
+                raise deploy.DeployError("fake build failure")
+            return "build pass"
+        if op == "update":
+            self.containers[args[-1]]["HostConfig"]["RestartPolicy"]["Name"] = args[1].split("=", 1)[1]
+        elif op == "stop":
+            if self.failure == "stop_candidate" and args[-1] == "new":
+                raise deploy.DeployError("cannot stop candidate")
+            self.containers[args[-1]]["State"].update(Running=False, Status="exited")
+        elif op == "start":
+            self.containers[args[-1]]["State"].update(Running=True, Status="running")
+            if sum(c["State"]["Running"] for c in self.containers.values() if c["Config"]["Image"].startswith("hsmibot-be:")) > 1:
+                raise AssertionError("DUPLICATE MQTT CONSUMERS")
+        elif op == "ps":
+            return "\n".join(self.containers)
+        elif op == "rm":
+            return self.fake_remove(self.containers, args[-1], lambda c: c["State"]["Running"])
+        elif args[:2] == ("image", "ls"):
+            return "\n".join(self.images)
+        elif args[:2] == ("image", "inspect"):
+            if args[-1] not in self.images:
+                raise deploy.DeployError("No such image")
+            return json.dumps([self.images[args[-1]]])
+        elif args[:2] == ("image", "rm"):
+            return self.fake_remove(self.images, args[-1], lambda i: len(i["RepoTags"]) > 1 or any(
+                c["Image"] == args[-1] for c in self.containers.values()))
+        elif op == "rename":
+            self.containers[args[1]]["Name"] = "/" + args[2]
+        elif op == "logs":
+            return "fake startup error password=" + SECRET + " Bearer hidden-token-value"
+        return ""
+
+    def fake_remove(self, objects, identifier, refused):
+        # Docker without --force: a running container, or an image in use or with several tags, is refused.
+        if self.failure == "lock_probe":
+            with (self.state_dir / "deploy.lock").open("a") as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.lock_held_during_cleanup = False
+                except BlockingIOError:
+                    self.lock_held_during_cleanup = True
+        if self.failure == "cleanup":
+            raise deploy.DeployError("Command failed: docker exit=1")
+        if self.failure == "vanish":
+            objects.pop(identifier, None)  # deleted by someone else just before our call
+        if identifier not in objects or refused(objects[identifier]):
+            raise deploy.DeployError("Command failed: docker exit=1")
+        del objects[identifier]
+        return ""
+
+    def pg(self, program, args=(), *, sql=None, output_file=None):
+        self.calls.append((program,))
+        if self.failure == "backup":
+            raise deploy.DeployError("fake dump failure")
+        output_file.write(b"fake-pg-custom-archive")
+
+    def tool(self, image, arguments, variables, **kwargs):
+        self.calls.append(tuple(arguments))
+        if self.failure == "toc":
+            raise deploy.DeployError("corrupt TOC")
+        return "fake archive TOC"
+
+    def db_state(self):
+        result = {**copy.deepcopy(self.runtime), "history": copy.deepcopy(self.history)}
+        if self.failure == "race" and self.old_stopped:
+            result["pending_commands"] = 1
+        if self.failure == "busy_after_build" and any(call[0] == "build" for call in self.calls):
+            result["active_executions"] = 1
+        if self.failure == "busy_at_cutover" and ("flyway", "migrate") in self.calls:
+            result["pending_commands"] = 1
+        if self.failure == "candidate_accepted_work" and self.new_id:
+            result["active_executions"] = 1
+        return result
+
+    def flyway(self, goal, *, pending=False):
+        self.calls.append(("flyway", goal))
+        if self.failure == "validate" and goal == "validate" and pending:
+            raise deploy.DeployError("checksum mismatch")
+        if goal == "migrate":
+            if self.failure != "post_verify":
+                self.history.append({"installed_rank": 2, "version": "54", "checksum": 20, "success": True})
+            if self.failure in ("migration", "partial_migration"):
+                raise deploy.DeployError("migration failed after a committed migration")
+
+    def create(self, spec):
+        self.calls.append(("create",))
+        if self.failure == "create":
+            raise deploy.DeployError("create failed")
+        self.created_spec = spec
+        self.containers["new"] = container("new", self.image)
+        self.containers["new"]["Config"] = {k: v for k, v in spec.items() if k not in ("HostConfig", "NetworkingConfig")}
+        self.containers["new"]["HostConfig"] = copy.deepcopy(spec["HostConfig"])
+        self.containers["new"]["State"].update(Running=False, Status="created")
+        return "new"
+
+    def health(self, identifier, image, *, legacy=False, fresh=True):
+        self.calls.append(("health", identifier))
+        if identifier == "new" and self.failure in ("http", "mqtt", "auth", "rollback", "stop_candidate", "candidate_accepted_work"):
+            if self.failure in ("mqtt", "auth"):
+                self.log("BACKEND_HTTP=PASS")
+            raise deploy.DeployError("HTTP failed" if self.failure == "http" else "MQTT authentication/subscription failed")
+        if identifier == "old" and self.failure == "rollback":
+            raise deploy.DeployError("rollback health failed")
+        self.log("BACKEND_HTTP=PASS")
+        self.log("BACKEND_MQTT=PASS")
+
+
+class LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def execute(self, failure=None, compatible=True):
+        runner = FakeDeployment(self.root, failure, compatible)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = runner.execute()
+        return runner, code, out.getvalue()
+
+    def test_preflight_failure_does_not_modify_service_or_prior_journal(self):
+        path = self.root / "active.json"
+        path.write_text('{"outcome":"needs_review"}')
+        runner, code, output = self.execute("preflight")
+        self.assertEqual(code, 1)
+        self.assertEqual(path.read_text(), '{"outcome":"needs_review"}')
+        self.assertTrue(runner.containers["old"]["State"]["Running"])
+        self.assertEqual(runner.calls, [("preflight",)])
+        self.assertNotIn(SECRET, output)
+
+    def test_build_failure_leaves_old_running(self):
+        r, code, _ = self.execute("build")
+        self.assertEqual(code, 1)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+        self.assertNotIn(("pg_dump",), r.calls)
+
+    def test_backup_failure_never_migrates_or_cuts_over(self):
+        r, code, _ = self.execute("backup")
+        self.assertEqual(code, 1)
+        self.assertNotIn(("flyway", "migrate"), r.calls)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+
+    def test_unreadable_backup_never_migrates(self):
+        r, code, _ = self.execute("toc")
+        self.assertEqual(code, 1)
+        self.assertNotIn(("flyway", "migrate"), r.calls)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+
+    def test_checksum_failure_prevents_build_backup_and_cutover(self):
+        r, code, _ = self.execute("validate")
+        self.assertEqual(code, 1)
+        self.assertNotIn(("pg_dump",), r.calls)
+        self.assertNotIn(("flyway", "migrate"), r.calls)
+        self.assertEqual(len(r.containers), 1)
+
+    def test_partial_migration_stops_without_cutover_or_automatic_database_rollback(self):
+        r, code, output = self.execute("partial_migration")
+        self.assertEqual(code, 1)
+        self.assertNotIn(("create",), r.calls)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+        self.assertEqual(r.history[-1]["version"], "54")
+        self.assertEqual(json.loads((self.root / "active.json").read_text())["outcome"], "needs_review")
+        self.assertIn("FLYWAY_MIGRATION=FAIL", output)
+
+    def test_wrong_post_migration_version_prevents_cutover(self):
+        r, code, _ = self.execute("post_verify")
+        self.assertEqual(code, 1)
+        self.assertNotIn(("create",), r.calls)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+
+    def test_http_failure_restores_previous_container_only_after_stopping_candidate(self):
+        r, code, output = self.execute("http")
+        self.assertEqual(code, 1)
+        self.assertIn("ROLLBACK=PASS", output)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+        self.assertFalse(r.containers["new"]["State"]["Running"])
+        self.assertLess(r.calls.index(("stop", "--time", "30", "new")), r.calls.index(("start", "old")))
+
+    def test_http_pass_mqtt_fail_is_failed_even_if_rollback_passes(self):
+        _, code, output = self.execute("mqtt")
+        self.assertEqual(code, 1)
+        self.assertIn("BACKEND_HTTP=PASS", output)
+        self.assertNotIn("DEPLOY_SUCCESS", output)
+
+    def test_authentication_failure_is_failed(self):
+        _, code, output = self.execute("auth")
+        self.assertEqual(code, 1)
+        self.assertIn("MQTT authentication", output)
+
+    def test_incompatible_schema_never_auto_rolls_back(self):
+        r, code, output = self.execute("http", compatible=False)
+        self.assertEqual(code, 1)
+        self.assertIn("ROLLBACK=NO-GO", output)
+        self.assertFalse(any(c["State"]["Running"] for c in r.containers.values()))
+        self.assertNotIn(("start", "old"), r.calls)
+
+    def test_incompatible_partial_migration_leaves_old_stopped(self):
+        r, code, _ = self.execute("migration", compatible=False)
+        self.assertEqual(code, 1)
+        self.assertFalse(r.containers["old"]["State"]["Running"])
+        self.assertNotIn(("start", "old"), r.calls)
+
+    def test_rollback_failure_is_stopped_and_not_retried(self):
+        r, code, output = self.execute("rollback")
+        self.assertEqual(code, 1)
+        self.assertFalse(any(c["State"]["Running"] for c in r.containers.values()))
+        self.assertEqual(r.calls.count(("start", "old")), 1)
+        self.assertIn("ROLLBACK=NO-GO", output)
+
+    def test_candidate_stop_failure_never_starts_previous_backend(self):
+        r, code, output = self.execute("stop_candidate")
+        self.assertEqual(code, 1)
+        self.assertNotIn(("start", "old"), r.calls)
+        self.assertIn("ROLLBACK=NO-GO", output)
+
+    def test_old_already_stopped_is_not_resumed(self):
+        r, code, _ = self.execute("old_stopped")
+        self.assertEqual(code, 1)
+        self.assertNotIn(("start", "old"), r.calls)
+        self.assertEqual(len(r.containers), 1)
+
+    def test_admission_race_after_old_stop_resumes_previous_backend_without_candidate(self):
+        # Work that appeared just before the stop belongs to the previous Backend: it resumes it, alone.
+        r, code, output = self.execute("race")
+        self.assertEqual(code, 1)
+        self.assertNotIn(("create",), r.calls)
+        self.assertNotIn("new", r.containers)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+        self.assertEqual(r.containers["old"]["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped")
+        self.assertIn("ROLLBACK=PASS", output)
+        self.assertEqual(json.loads((self.root / "active.json").read_text())["outcome"], "rolled_back")
+
+    def test_work_accepted_by_failed_candidate_blocks_rollback(self):
+        r, code, output = self.execute("candidate_accepted_work")
+        self.assertEqual(code, 1)
+        self.assertIn("ROLLBACK=NO-GO", output)
+        self.assertFalse(any(c["State"]["Running"] for c in r.containers.values()))
+        self.assertNotIn(("start", "old"), r.calls)
+        self.assertEqual(json.loads((self.root / "active.json").read_text())["outcome"], "needs_review")
+
+    def test_work_started_during_build_holds_before_migration_and_is_retryable(self):
+        r, code, output = self.execute("busy_after_build")
+        self.assertEqual(code, 1)
+        self.assertIn("NO-GO runtime admission: active_executions", output)
+        self.assertNotIn(("flyway", "migrate"), r.calls)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+        self.assertEqual(r.history[-1]["version"], "53")
+        self.assertIn(json.loads((self.root / "active.json").read_text())["outcome"], deploy.RETRYABLE)
+
+    def test_work_started_after_migration_keeps_untouched_backend_and_is_retryable(self):
+        r, code, output = self.execute("busy_at_cutover")
+        self.assertEqual(code, 1)
+        self.assertIn("ROLLBACK=NOT_ATTEMPTED", output)
+        self.assertNotIn(("stop", "--time", "30", "old"), r.calls)
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+        outcome = json.loads((self.root / "active.json").read_text())["outcome"]
+        self.assertEqual(outcome, "old_retained")
+        self.assertIn(outcome, deploy.RETRYABLE)
+
+    def test_success_orders_backup_migration_cutover_and_restart_policy(self):
+        r, code, output = self.execute()
+        self.assertEqual(code, 0, output)
+        for marker in ("DEPLOY_PREFLIGHT=PASS", "DB_BACKUP=PASS", "FLYWAY_MIGRATION=PASS", "BACKEND_HTTP=PASS", "BACKEND_MQTT=PASS", "DEPLOY_SUCCESS"):
+            self.assertIn(marker, output)
+        self.assertLess(r.calls.index(("pg_dump",)), r.calls.index(("flyway", "migrate")))
+        self.assertLess(r.calls.index(("flyway", "migrate")), r.calls.index(("stop", "--time", "30", "old")))
+        self.assertLess(r.calls.index(("health", "new")), r.calls.index(("update", "--restart=unless-stopped", "new")))
+        self.assertTrue(r.containers["new"]["State"]["Running"])
+        self.assertFalse(r.containers["old"]["State"]["Running"])
+        self.assertFalse(any(call[0] in ("rm", "rmi", "prune") for call in r.calls))
+        self.assertEqual(r.backup_path.stat().st_mode & 0o777, 0o600)
+
+    def test_secret_values_are_redacted_from_output_and_failure_evidence(self):
+        _, code, output = self.execute("http")
+        self.assertEqual(code, 1)
+        evidence = next(self.root.glob("failure-*.log")).read_text()
+        self.assertNotIn(SECRET, output + evidence)
+        self.assertNotIn("hidden-token-value", output + evidence)
+        self.assertIn("[REDACTED]", evidence)
+
+    def test_preflight_only_mode_changes_nothing(self):
+        with patch.dict(os.environ, {"DEPLOY_PREFLIGHT_ONLY": "1"}):
+            r, code, output = self.execute()
+        self.assertEqual(code, 0)
+        self.assertIn("DEPLOY_PREFLIGHT_ONLY=PASS", output)
+        self.assertEqual([c for c in r.calls if c[0] in ("build", "pg_dump", "stop", "create", "start", "update")]
+                         + [c for c in r.calls if c == ("flyway", "migrate")], [])
+        self.assertFalse((self.root / "active.json").exists())
+
+    def test_duplicate_commit_does_no_build_backup_migrate_or_cutover(self):
+        r = FakeDeployment(self.root)
+        r.already_current = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = r.execute()
+        self.assertEqual(code, 0)
+        self.assertNotIn(("pg_dump",), r.calls)
+        self.assertNotIn(("flyway", "migrate"), r.calls)
+        self.assertEqual(len(r.containers), 1)
+
+    def test_concurrent_entrypoint_is_rejected_by_real_nonblocking_flock(self):
+        r = FakeDeployment(self.root)
+        config = self.root / "config.json"
+        config.write_text("{}")
+        with (self.root / "deploy.lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.dict(os.environ, {"DEPLOY_CONFIG": str(config), "DEPLOY_GIT_SHA": SHA}), \
+                    patch.object(deploy, "Deployment", return_value=r), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(deploy.main(), 1)
+        self.assertEqual(r.calls, [])
+
+
+REV1, REV2, REV3, REV4 = "1" * 40, "2" * 40, "3" * 40, "4" * 40
+
+
+def generation(identifier, stamp, revision):
+    """A Backend generation as cutover retires it: clone_spec labels, `.previous-<UTC>`, stopped, restart=no."""
+    c = container(identifier, "hsmibot-be:" + revision, labels={
+        "com.hsmibot.backend": "true", "com.hsmibot.readiness": "v1", "com.hsmibot.schema": "53",
+        "org.opencontainers.image.revision": revision})
+    c["Name"] = "/hsmibot-be.previous-" + stamp
+    c["State"].update(Running=False, Status="exited")
+    c["HostConfig"]["RestartPolicy"]["Name"] = "no"
+    return c
+
+
+def image(identifier, *tags, revision=None):
+    return {"Id": identifier, "RepoTags": list(tags),
+            "Config": {"Labels": {"org.opencontainers.image.revision": revision or tags[0].rpartition(":")[2]}}}
+
+
+class CleanupTests(unittest.TestCase):
+    """Automatic cleanup through the real execute()/cleanup() against the stateful fake Docker."""
+    FORBIDDEN = {"prune", "-f", "--force", "-v", "--volumes", "volume", "system"}
+
+    def runner(self, failure=None, compatible=True, **config):
+        root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        r = FakeDeployment(root, failure, compatible)
+        r.c.update(config)
+        r.stamp = "20261103T120000Z"
+        r.containers.update(g1=generation("g1", "20261101T000000Z", REV1),
+                            g2=generation("g2", "20261102T000000Z", REV2))
+        r.images = {"sha256:old": image("sha256:old", "hsmibot-be:previous", revision="previous"),
+                    "sha256:new": image("sha256:new", r.image),
+                    "sha256:g1": image("sha256:g1", "hsmibot-be:" + REV1),
+                    "sha256:g2": image("sha256:g2", "hsmibot-be:" + REV2)}
+        return r
+
+    def run_deployment(self, r):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = r.execute()
+        self.assert_safe(r)
+        return code, out.getvalue()
+
+    def assert_safe(self, r):
+        for call in r.calls:
+            self.assertFalse(self.FORBIDDEN & set(call), call)
+
+    def clean_after_success(self, r):
+        """cleanup() alone, on the state a successful cutover leaves: `new` serves, `prev` is the rollback point."""
+        r.new_id, r.old = "new", r.inspect("prev")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r.cleanup()
+        self.assert_safe(r)
+        return out.getvalue()
+
+    def removals(self, r):
+        return [c for c in r.calls if c[0] == "rm" or c[:2] == ("image", "rm")]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_success_removes_obsolete_generations_and_their_images(self):
+        r = self.runner()
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("g1", r.containers)
+        self.assertNotIn("g2", r.containers)
+        self.assertEqual(set(r.images), {"sha256:old", "sha256:new"})
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2 removed_images=2", output)
+        self.assertLess(output.index("DEPLOY_SUCCESS"), output.index("BE_CLEANUP=PASS"))
+        self.assertEqual(json.loads((r.state_dir / "active.json").read_text())["outcome"], "success")
+
+    def test_current_production_container_and_image_preserved(self):
+        r = self.runner()
+        self.assertEqual(self.run_deployment(r)[0], 0)
+        current = r.containers["new"]
+        self.assertTrue(current["State"]["Running"])
+        self.assertEqual((current["Name"], current["Config"]["Image"]), ("/hsmibot-be", r.image))
+        self.assertIn(current["Image"], r.images)
+        self.assertNotIn(("rm", "new"), r.calls)
+
+    def test_immediate_rollback_container_and_image_preserved(self):
+        r = self.runner()
+        self.assertEqual(self.run_deployment(r)[0], 0)
+        previous = r.containers["old"]
+        self.assertEqual(previous["Name"], "/hsmibot-be.previous-" + r.stamp)
+        self.assertFalse(previous["State"]["Running"])
+        self.assertIn("sha256:old", r.images)
+        self.assertNotIn(("rm", "old"), r.calls)
+
+    def test_rollback_and_current_image_ids_are_kept_by_identity_whatever_their_tags(self):
+        # The previous generation carries every ownership mark, and an obsolete one shares its image ID
+        # under a second tag: identity alone keeps both the rollback container and that image.
+        r = self.runner()
+        r.containers = {"new": container("new", r.image), "prev": generation("prev", "20261102T000000Z", REV2),
+                        "g1": generation("g1", "20261101T000000Z", REV1), "g3": generation("g3", "20261031T000000Z", REV3)}
+        r.containers["g1"]["Image"] = "sha256:prev"
+        r.containers["g3"]["Image"] = "sha256:new"
+        r.images = {"sha256:prev": image("sha256:prev", "hsmibot-be:" + REV2, "hsmibot-be:" + REV1, revision=REV2),
+                    "sha256:new": image("sha256:new", r.image, "hsmibot-be:" + REV3, revision=SHA)}
+        out = self.clean_after_success(r)
+        self.assertEqual(set(r.containers), {"new", "prev"})
+        self.assertEqual(set(r.images), {"sha256:prev", "sha256:new"})
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2 removed_images=0", out)
+        self.assertIn("retained_image=hsmibot-be:" + REV1 + " reason=in_use_or_rollback", out)
+
+    def test_failed_deployment_does_not_clean_up(self):
+        for failure in ("build", "backup", "http", "mqtt", "auth", "rollback", "candidate_accepted_work", "busy_at_cutover"):
+            with self.subTest(failure=failure):
+                r = self.runner(failure)
+                code, output = self.run_deployment(r)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.removals(r), [])
+                self.assertTrue({"g1", "g2"} <= set(r.containers))
+                self.assertEqual(len(r.images), 4)
+                self.assertIn("BE_CLEANUP=SKIPPED reason=deployment_failed", output)
+                self.assertNotIn("BE_CLEANUP=PASS", output)
+
+    def test_preflight_only_and_preflight_failure_do_not_clean_up(self):
+        for failure, mode in ((None, "1"), ("preflight", "")):
+            with self.subTest(failure=failure), patch.dict(os.environ, {"DEPLOY_PREFLIGHT_ONLY": mode}):
+                r = self.runner(failure)
+                code, output = self.run_deployment(r)
+                self.assertEqual(self.removals(r), [])
+                self.assertEqual(len(r.containers), 3)
+                self.assertNotIn("BE_CLEANUP=PASS", output)
+                self.assertIn("BE_CLEANUP=SKIPPED reason=" + ("preflight_only" if mode else "deployment_failed"), output)
+
+    def test_migration_failure_does_not_clean_up(self):
+        for failure, compatible in (("migration", True), ("partial_migration", True), ("post_verify", True),
+                                    ("migration", False)):
+            with self.subTest(failure=failure, compatible=compatible):
+                r = self.runner(failure, compatible)
+                code, output = self.run_deployment(r)
+                self.assertEqual(code, 1)
+                self.assertIn("FLYWAY_MIGRATION=FAIL", output)
+                self.assertEqual(self.removals(r), [])
+                self.assertTrue({"g1", "g2"} <= set(r.containers))
+
+    def test_already_current_and_disabled_cleanup_remove_nothing(self):
+        r = self.runner()
+        r.already_current = True
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0)
+        self.assertIn("BE_CLEANUP=SKIPPED reason=already_current", output)
+        for value in (False, "false", None):
+            with self.subTest(cleanup_enabled=value):
+                r = self.runner(cleanup_enabled=value)
+                code, output = self.run_deployment(r)
+                self.assertEqual(code, 0, output)
+                self.assertIn("BE_CLEANUP=SKIPPED reason=disabled", output)
+                self.assertEqual(self.removals(r), [])
+                self.assertTrue({"g1", "g2"} <= set(r.containers))
+
+    def test_unrelated_containers_images_and_never_deployed_backend_images_preserved(self):
+        r = self.runner()
+        postgres = container("pg", "postgres:17-alpine", labels={})
+        postgres["Name"] = "/hsmibot-postgres"
+        broker = container("mosquitto", "eclipse-mosquitto:2", labels={})
+        broker["Name"] = "/mosquitto"
+        broker["State"].update(Running=False, Status="exited")
+        broker["HostConfig"]["RestartPolicy"]["Name"] = "no"
+        r.containers.update(pg=postgres, mosquitto=broker)
+        r.images.update({"sha256:pg": image("sha256:pg", "postgres:17-alpine", revision="x"),
+                         "sha256:mosquitto": image("sha256:mosquitto", "eclipse-mosquitto:2", revision="x"),
+                         "sha256:built": image("sha256:built", "hsmibot-be:" + REV3)})
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(set(r.containers), {"old", "new", "pg", "mosquitto"})
+        self.assertEqual(set(r.images), {"sha256:old", "sha256:new", "sha256:pg", "sha256:mosquitto", "sha256:built"})
+        self.assertNotIn("mosquitto", output)
+        self.assertNotIn("postgres", output)
+
+    def test_image_still_used_by_another_container_is_preserved(self):
+        r = self.runner()
+        debug = container("debug", "hsmibot-be:" + REV1, labels={})
+        debug["Name"], debug["Image"] = "/hsmibot-be-debug", "sha256:g1"
+        debug["State"].update(Running=False, Status="exited")
+        r.containers["debug"] = debug
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("g1", r.containers)
+        self.assertIn("debug", r.containers)
+        self.assertIn("sha256:g1", r.images)
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2 removed_images=1", output)
+        self.assertIn("retained=hsmibot-be-debug reason=not_a_retired_generation", output)
+        self.assertIn("retained_image=hsmibot-be:" + REV1 + " reason=in_use_or_rollback", output)
+
+    def test_cleanup_failure_keeps_the_successful_deployment_and_never_rolls_back(self):
+        r = self.runner("cleanup")
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        self.assertIn("BE_CLEANUP_WARNING reason=", output)
+        self.assertNotIn("ROLLBACK", output)
+        self.assertNotIn("BE_CLEANUP=PASS", output)
+        self.assertEqual(json.loads((r.state_dir / "active.json").read_text())["outcome"], "success")
+        self.assertTrue(r.containers["new"]["State"]["Running"])
+        self.assertNotIn(("start", "old"), r.calls)
+        self.assertTrue({"g1", "g2"} <= set(r.containers))
+        self.assertNotIn(SECRET, output)
+
+    def test_unverified_current_or_running_rollback_backend_fails_closed(self):
+        for change in ("current_stopped", "current_renamed", "current_other_image", "previous_running"):
+            with self.subTest(change=change):
+                r = self.runner()
+                r.containers = {"new": container("new", r.image), "prev": generation("prev", "20261102T000000Z", REV2),
+                                "g1": generation("g1", "20261101T000000Z", REV1)}
+                current, previous = r.containers["new"], r.containers["prev"]
+                {"current_stopped": lambda: current["State"].update(Running=False, Status="exited"),
+                 "current_renamed": lambda: current.update(Name="/hsmibot-be-debug"),
+                 "current_other_image": lambda: current["Config"].update(Image="hsmibot-be:" + REV3),
+                 "previous_running": lambda: previous["State"].update(Running=True, Status="running")}[change]()
+                with self.assertRaises(deploy.DeployError):
+                    self.clean_after_success(r)
+                self.assertEqual(self.removals(r), [])
+                self.assertIn("g1", r.containers)
+
+    def test_repeated_cleanup_is_idempotent(self):
+        r = self.runner()
+        self.assertEqual(self.run_deployment(r)[0], 0)
+        state = (copy.deepcopy(r.containers), copy.deepcopy(r.images))
+        r.calls.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r.cleanup()
+        self.assertIn("BE_CLEANUP=PASS removed_containers=0 removed_images=0", out.getvalue())
+        self.assertEqual(self.removals(r), [])
+        self.assertEqual((r.containers, r.images), state)
+
+    def test_objects_deleted_meanwhile_are_skipped_without_warning(self):
+        r = self.runner("vanish")
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("BE_CLEANUP=PASS removed_containers=0 removed_images=0", output)
+        self.assertNotIn("BE_CLEANUP_WARNING", output)
+        self.assertEqual(set(r.images), {"sha256:old", "sha256:new"})
+
+    def test_cleanup_runs_under_the_deployment_lock(self):
+        r = self.runner("lock_probe")
+        config = r.state_dir / "config.json"
+        config.write_text("{}")
+        with patch.dict(os.environ, {"DEPLOY_CONFIG": str(config), "DEPLOY_GIT_SHA": SHA}), \
+                patch.object(deploy, "Deployment", return_value=r), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(deploy.main(), 0, out.getvalue())
+        self.assertTrue(r.lock_held_during_cleanup)
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2", out.getvalue())
+
+    def test_only_managed_generations_are_eligible(self):
+        r = self.runner()
+        r.containers = {"new": container("new", r.image), "prev": generation("prev", "20261102T000000Z", REV2),
+                        "g1": generation("g1", "20261101T000000Z", REV1)}
+        decoys = {key: generation(key, "202610%02dT000000Z" % day, REV3) for day, key in enumerate(
+            ("manual", "staging", "running", "restarting", "created", "failed", "retagged", "future", "odd"), 1)}
+        decoys["manual"]["Config"]["Labels"] = {"org.opencontainers.image.revision": REV3}  # plain `docker run`
+        decoys["staging"]["Name"] = "/hsmibot-be-staging"
+        decoys["running"]["State"].update(Running=True, Status="running")
+        decoys["restarting"]["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
+        decoys["created"]["State"]["Status"] = "created"
+        decoys["failed"]["Name"] = "/hsmibot-be.failed-20261006T000000Z"
+        decoys["retagged"]["Config"]["Image"] = "hsmibot-be:latest"
+        decoys["future"]["Name"] = "/hsmibot-be.previous-29991231T000000Z"
+        decoys["odd"]["Name"] = "/hsmibot-be.previous-manual-copy"
+        r.containers.update(decoys)
+        # Retired generations whose images were retagged by hand: the containers go, the images stay.
+        r.containers["g4"] = generation("g4", "20261031T000000Z", REV4)
+        r.images["sha256:g1"]["RepoTags"].append("hsmibot-be:keep-me")
+        r.images["sha256:g4"] = image("sha256:g4", "hsmibot-be:" + REV4, revision="development")
+        output = self.clean_after_success(r)
+        self.assertEqual(set(r.containers), {"new", "prev", *decoys})
+        self.assertEqual(self.removals(r), [("rm", "g1"), ("rm", "g4")])
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2 removed_images=0", output)
+        for revision in (REV1, REV4):
+            self.assertIn("retained_image=hsmibot-be:" + revision + " reason=unexpected_tags_or_revision", output)
+        for name, reason in (("hsmibot-be.previous-20261001T000000Z", "missing_deployment_labels"),
+                             ("hsmibot-be-staging", "not_a_retired_generation"),
+                             ("hsmibot-be.previous-20261003T000000Z", "not_stopped_by_deployment"),
+                             ("hsmibot-be.previous-20261004T000000Z", "not_stopped_by_deployment"),
+                             ("hsmibot-be.previous-20261005T000000Z", "not_stopped_by_deployment"),
+                             ("hsmibot-be.failed-20261006T000000Z", "not_a_retired_generation"),
+                             ("hsmibot-be.previous-20261007T000000Z", "image_not_a_deployed_revision"),
+                             ("hsmibot-be.previous-29991231T000000Z", "not_a_retired_generation"),
+                             ("hsmibot-be.previous-manual-copy", "not_a_retired_generation")):
+            self.assertIn("retained=" + name + " reason=" + reason, output)
+
+
+class ContractTests(unittest.TestCase):
+    def test_real_health_requires_http_db_boot_and_mqtt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = deploy.Deployment({"state_dir": tmp, "http_url": "http://127.0.0.1/actuator/health/readiness",
+                                   "stability_seconds": 0,
+                                   "startup_timeout": 0}, SHA)
+            r.release, r.broker = Path(tmp), dict(BROKER)
+            current = container("new", r.image)
+            r.inspect = lambda _: copy.deepcopy(current)
+            r.docker = lambda *args, **kwargs: "Started HsmibotApplication\nInitialized JPA EntityManagerFactory\nHikariPool-1 - Start completed."
+            calls = []
+            r.run = lambda args, **kwargs: calls.append(args) or "MQTT_HEALTH=PASS"
+            with patch.object(deploy.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b'{"status":"UP"}', b'')), contextlib.redirect_stdout(io.StringIO()):
+                r.health("new", r.image)
+            self.assertEqual(len(calls), 1)
+            with patch.object(deploy.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b'{"status":"DOWN"}', b'')), self.assertRaises(deploy.DeployError):
+                r.health("new", r.image)
+            r.docker = lambda *args, **kwargs: "Started HsmibotApplication only"
+            with patch.object(deploy.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b'{"status":"UP"}', b'')), self.assertRaises(deploy.DeployError):
+                r.health("new", r.image)
+
+    def test_real_health_of_long_running_backend_needs_no_startup_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = deploy.Deployment({"state_dir": tmp, "http_url": "http://127.0.0.1/actuator/health/readiness",
+                                   "stability_seconds": 0,
+                                   "startup_timeout": 0}, SHA)
+            r.release, r.broker = Path(tmp), dict(BROKER)
+            current = container("old", r.image)
+            r.inspect = lambda _: copy.deepcopy(current)
+            r.docker = lambda *args, **kwargs: "only recent MQTT telemetry lines; startup was rotated away"
+            r.run = lambda args, **kwargs: "MQTT_HEALTH=PASS"
+            up = subprocess.CompletedProcess([], 0, b'{"status":"UP"}', b'')
+            with patch.object(deploy.subprocess, "run", return_value=up), contextlib.redirect_stdout(io.StringIO()):
+                r.health("old", r.image, fresh=False)
+                with self.assertRaises(deploy.DeployError):
+                    r.health("old", r.image)
+
+    def test_real_backup_dumps_application_schema_and_verifies_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = deploy.Deployment({"state_dir": tmp, "backup_dir": tmp + "/backups"}, SHA)
+            r.password, r.sslmode, r.db_host, r.db_user, r.db_name, r.schema = SECRET, "require", "db.test", "u", "postgres", "public"
+            calls = []
+
+            def tool(image, arguments, variables, *, output_file=None, input_file=None, **_):
+                calls.append(arguments)
+                if output_file:
+                    output_file.write(b"PGDMP")
+                return "TOC"
+            r.tool = tool
+            with contextlib.redirect_stdout(io.StringIO()):
+                r.backup()
+            dump, listing = calls
+            self.assertEqual(dump[0], "pg_dump")
+            self.assertEqual([a for a in dump if a.startswith("--schema=")], ["--schema=public", "--schema=public_legacy_*"])
+            self.assertNotIn(SECRET, " ".join(dump))
+            self.assertEqual(listing, ["pg_restore", "--list"])
+            self.assertEqual(r.backup_path.stat().st_mode & 0o777, 0o600)
+
+    def test_closed_config_gate_touches_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = deploy.Deployment({"enabled": False, "state_dir": tmp}, SHA)
+            out = io.StringIO()
+            with patch.object(deploy.subprocess, "run", side_effect=AssertionError("no command may run")), \
+                    patch.object(deploy.subprocess, "Popen", side_effect=AssertionError("no command may run")), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(r.execute(), 1)
+            self.assertIn("rollout gate is closed", out.getvalue())
+            self.assertFalse((Path(tmp) / "active.json").exists())
+
+    def test_missing_vps_configuration_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = subprocess.run([sys.executable, "-B", str(Path(deploy.__file__))], capture_output=True, text=True,
+                               env={**os.environ, "DEPLOY_CONFIG": tmp + "/absent.json", "DEPLOY_GIT_SHA": SHA}, timeout=30)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("DEPLOY_PREFLIGHT=FAIL", p.stdout)
+
+    def test_real_health_rejects_restarting_container_before_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = deploy.Deployment({"state_dir": tmp, "http_url": "http://127.0.0.1/actuator/health/readiness"}, SHA)
+            first = container("new", r.image)
+            changed = copy.deepcopy(first)
+            changed["RestartCount"] = 1
+            r.inspect = unittest.mock.Mock(side_effect=[first, changed])
+            with patch.object(deploy.subprocess, "run") as http, self.assertRaises(deploy.DeployError):
+                r.health("new", r.image)
+            http.assert_not_called()
+
+    def test_clone_preserves_ports_volumes_tls_dns_resources_and_disables_restart(self):
+        old = container()
+        new = deploy.clone_spec(old, IMAGE_CONFIG, "hsmibot-be:" + SHA, SHA, {"MAIL_PASSWORD": SECRET}, BROKER)
+        for field in ("Binds", "PortBindings", "Memory", "NetworkMode"):
+            self.assertEqual(new["HostConfig"][field], old["HostConfig"][field])
+        self.assertEqual(new["HostConfig"]["RestartPolicy"]["Name"], "no")
+        self.assertNotIn("IPAddress", new["NetworkingConfig"]["EndpointsConfig"]["bridge"])
+        self.assertIn("SPRING_FLYWAY_ENABLED=false", new["Env"])
+        self.assertEqual(old["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped")
+
+    def test_clone_takes_image_defaults_from_new_image_and_env_only_from_env_file(self):
+        old = container()
+        old["Config"]["User"] = "1001"  # explicit `docker run --user` override is retained
+        old["Config"]["Env"].append("MQTT_NAVIGATION_ENABLED=true")  # since removed from the env file
+        new = deploy.clone_spec(old, IMAGE_CONFIG, "hsmibot-be:" + SHA, SHA, {"MQTT_ENABLED": "true"}, BROKER)
+        self.assertEqual(new["Env"], ["MQTT_ENABLED=true", "FLYWAY_ENABLED=false", "SPRING_FLYWAY_ENABLED=false"])
+        for key in ("Entrypoint", "WorkingDir", "Hostname"):
+            self.assertNotIn(key, new)
+        self.assertEqual(new["User"], "1001")
+        self.assertNotIn("org.opencontainers.image.ref.name", new["Labels"])
+        self.assertEqual(new["Labels"]["org.opencontainers.image.revision"], SHA)
+
+    def test_clone_always_sets_the_release_broker_pin_whatever_the_previous_container_had(self):
+        for previous in ([], None, [BROKER["host"] + ":103.48.81.200"],
+                         [BROKER["host"].upper() + "=10.9.9.9", "other.example:10.0.0.1"], ["other.example:10.0.0.1", PIN]):
+            with self.subTest(previous=previous):
+                old = container()
+                old["HostConfig"]["ExtraHosts"] = previous
+                hosts = deploy.clone_spec(old, IMAGE_CONFIG, "new", SHA, {}, BROKER)["HostConfig"]["ExtraHosts"]
+                self.assertEqual(hosts, [h for h in previous or [] if h.startswith("other.")] + [PIN])
+                self.assertEqual(old["HostConfig"]["ExtraHosts"], previous)  # rollback target untouched
+
+    def test_auto_remove_cannot_be_preserved(self):
+        old = container()
+        old["HostConfig"]["AutoRemove"] = True
+        with self.assertRaises(deploy.DeployError):
+            deploy.clone_spec(old, IMAGE_CONFIG, "new", SHA, {}, BROKER)
+
+    def test_active_definitions_and_queued_executions_are_not_admission_blockers(self):
+        deploy.check_admission({"active_executions": 0, "pending_commands": 0,
+                                "enabled_schedules": 0, "awaiting_analysis": 0, "sync_requests": []}, [])
+
+    def test_runtime_and_unapproved_sync_block_without_changing_records(self):
+        for key in ("active_executions", "pending_commands", "enabled_schedules", "awaiting_analysis"):
+            state = {k: 0 for k in ("active_executions", "pending_commands", "enabled_schedules", "awaiting_analysis")}
+            state.update(sync_requests=[], **{key: 1})
+            original = copy.deepcopy(state)
+            with self.assertRaises(deploy.DeployError):
+                deploy.check_admission(state, [])
+            self.assertEqual(state, original)
+        state.update({key: 0, "sync_requests": ["approved-id", "other-id"]})
+        with self.assertRaises(deploy.DeployError):
+            deploy.check_admission(state, ["approved-id"])
+        state["sync_requests"] = ["approved-id"]
+        deploy.check_admission(state, ["approved-id"])
+
+    def test_future_versions_are_discovered_without_v53_target(self):
+        history = [{"version": "53", "success": True}]
+        migrations = {"53": {}, "54": {"file": "V54__next.sql", "sha256": "digest"}}
+        policy = {"V54__next.sql": {"sha256": "digest", "backward_compatible": True, "compatible_from": ["53"]}}
+        self.assertEqual(deploy.migration_plan(history, migrations, policy, "53"), (["54"], True))
+        with self.assertRaises(deploy.DeployError):
+            deploy.migration_plan(history, migrations, policy, "52")
+        policy["V54__next.sql"]["backward_compatible"] = False
+        self.assertEqual(deploy.migration_plan(history, migrations, policy, "53"), (["54"], False))
+
+    def test_policy_reviews_every_migration_since_its_first_entry_with_current_checksums(self):
+        # Fails at pull-request time instead of at deployment: a new V*.sql needs a reviewed entry.
+        root = Path(deploy.__file__).parents[1]
+        migrations = deploy.release_migrations(root)
+        policy = json.loads((root / "deploy/migration-policy.json").read_text())
+        files = {m["file"]: number for number, m in migrations.items()}
+        self.assertTrue(set(policy) <= set(files), "policy names a missing migration")
+        first = min((files[name] for name in policy), key=deploy.version)
+        for number, migration in migrations.items():
+            if deploy.version(number) >= deploy.version(first):
+                entry = policy.get(migration["file"])
+                self.assertIsNotNone(entry, migration["file"] + " needs a deploy/migration-policy.json entry")
+                self.assertEqual(entry["sha256"], migration["sha256"], migration["file"] + " changed after review")
+                self.assertIs(type(entry["backward_compatible"]), bool)
+
+    def test_unknown_changed_failed_or_out_of_order_migrations_are_refused(self):
+        source = {"53": {}, "54": {"file": "V54__next.sql", "sha256": "digest"}}
+        for history, policy in [
+            ([{"version": "53", "success": False}], {}),
+            ([{"version": "55", "success": True}], {}),
+            ([{"version": "53", "success": True}], {}),
+            ([{"version": "53", "success": True}], {"V54__next.sql": {"sha256": "wrong", "backward_compatible": True}}),
+            ([{"version": "54", "success": True}], {})]:
+            with self.subTest(history=history, policy=policy), self.assertRaises(deploy.DeployError):
+                deploy.migration_plan(history, source, policy, "53")
+
+    def test_retention_only_removes_owned_future_automatic_backups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = FakeDeployment(Path(tmp))
+            root = Path(r.c["backup_dir"])
+            root.mkdir()
+            protected = root / "before-v51-v53-20261102T170730Z.dump"
+            protected.write_bytes(b"recovery")
+            paths = []
+            for number in range(4):
+                p = root / (f"auto-2026110{number+1}T000000Z-" + SHA + ".dump")
+                p.write_bytes(b"backup")
+                paths.append(p)
+            r.backup_path = paths[-1]
+            r.retain_backups()
+            self.assertTrue(protected.exists())
+            self.assertTrue(paths[-1].exists())
+            self.assertEqual(len(list(root.glob("auto-*.dump"))), 2)
+
+    def test_real_runner_never_places_database_password_in_tool_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = deploy.Deployment({"state_dir": tmp}, SHA)
+            calls = []
+            r.docker = lambda *args, **kwargs: calls.append((args, kwargs)) or ""
+            r.tool("fake:1", ["pg_dump"], {"PGPASSWORD": SECRET})
+            argv, kw = calls[0]
+            self.assertNotIn(SECRET, " ".join(argv))
+            self.assertEqual(kw["env"]["PGPASSWORD"], SECRET)
+            self.assertIn("PGPASSWORD", argv)
+
+
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+# Answers only what verify-backend-mqtt.sh asks; ExtraHosts doubles as the container's /etc/hosts.
+case "$1" in
+  inspect) case "$3" in
+      *State.Running*) echo true ;;
+      *State.StartedAt*) echo 2026-11-03T00:00:00Z ;;
+      *Config.Image*) echo "$FAKE_IMAGE" ;;
+      *ExtraHosts*) printf '%s\n' "$FAKE_EXTRA_HOSTS" ;;
+    esac ;;
+  exec) shift 2
+    case "$1" in
+      getent) printf '%s\n' "$FAKE_EXTRA_HOSTS" | awk -F'[:=]' -v h="$3" '$1 == h { print $2 "  " h; f = 1; exit } END { exit !f }' ;;
+      cat) printf '%s\n' "$FAKE_TCP" ;;
+    esac ;;
+  logs) echo 'INFO 1 --- [MQTT Call] c.h.workflow.mqtt.PahoMqttWire : MQTT command subscriptions granted' ;;
+esac
+"""
+
+
+class DnsPinHealthTests(unittest.TestCase):
+    """Real Deployment.health() and the real verify-backend-mqtt.sh; only docker and curl are fake binaries."""
+
+    def health(self, extra_hosts):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp)
+            (bin_dir / "docker").write_text(FAKE_DOCKER)
+            (bin_dir / "curl").write_text("#!/usr/bin/env bash\necho '{\"status\":\"UP\"}'\n")
+            for tool in ("docker", "curl"):
+                (bin_dir / tool).chmod(0o755)
+            a, b, c, d = (int(n) for n in BROKER["ip"].split("."))
+            tcp = "   0: 0200A8C0:A1B2 %02X%02X%02X%02X:%04X 01 00000000:00000000" % (d, c, b, a, BROKER["port"])
+            r = deploy.Deployment({"state_dir": tmp, "http_url": "http://127.0.0.1/actuator/health/readiness",
+                                   "stability_seconds": 0, "startup_timeout": 0}, SHA)
+            r.release, r.broker = Path(__file__).parents[2], dict(BROKER)
+            r.inspect = lambda _: container("new", r.image)
+            r.docker = lambda *args, **kwargs: "Started HsmibotApplication\nInitialized JPA EntityManagerFactory\nHikariPool-1 - Start completed."
+            out = io.StringIO()
+            env = {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "FAKE_IMAGE": r.image, "FAKE_TCP": tcp,
+                   "FAKE_EXTRA_HOSTS": "\n".join(extra_hosts), "MQTT_VERIFY_TIMEOUT_SECONDS": "0"}
+            with patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+                try:
+                    r.health("new", r.image)
+                    return True, out.getvalue()
+                except deploy.DeployError:
+                    return False, out.getvalue()
+
+    def test_candidate_cloned_from_unpinned_backend_passes_with_the_release_pin(self):
+        old = container()
+        old["HostConfig"]["ExtraHosts"] = ["other.example:10.0.0.1"]
+        spec = deploy.clone_spec(old, IMAGE_CONFIG, "new", SHA, {}, BROKER)
+        ok, output = self.health(spec["HostConfig"]["ExtraHosts"])
+        self.assertTrue(ok, output)
+        self.assertIn("dns_pin=OK " + PIN, output)
+        self.assertIn("BACKEND_MQTT=PASS", output)
+
+    def test_missing_or_wrong_pin_fails_deployment_health(self):
+        for hosts, reason in ((["other.example:10.0.0.1"], "DNS_PIN=MISSING"),
+                              ([BROKER["host"] + ":103.48.81.200"], "DNS_PIN=MISSING")):
+            with self.subTest(hosts=hosts):
+                ok, output = self.health(hosts)
+                self.assertFalse(ok)
+                self.assertIn(reason, output)
+                self.assertNotIn("BACKEND_MQTT=PASS", output)
+
+
+PROJECT = "abcdefghijklmnopqrst"
+POOLER = "aws-0-ap-southeast-1.pooler.supabase.com"
+
+
+class PreflightHarness(deploy.Deployment):
+    """The real preflight; only Docker, Git, psql, Flyway and HTTP/MQTT probes are answered offline."""
+
+    def __init__(self, config, containers, history, runtime):
+        super().__init__(config, SHA)
+        self.containers, self.history, self.runtime, self.calls = containers, history, runtime, []
+        self.pin_text = PIN_FILE.read_text()  # the tracked release pin unless a test replaces it
+
+    def docker(self, *args, **kwargs):
+        self.calls.append(args)
+        if args[:2] == ("info", "--format"):
+            return "/" if "DockerRootDir" in args[2] else "27.0"
+        if args[0] == "ps":
+            return "\n".join(c["Id"] for c in self.containers.values() if c["State"]["Running"])
+        if args[:2] == ("image", "inspect"):
+            return json.dumps([{"Config": IMAGE_CONFIG}])
+        raise AssertionError("preflight must not change Docker state: " + " ".join(args))
+
+    def inspect(self, name):
+        return copy.deepcopy(next(c for c in self.containers.values() if name in (c["Id"], c["Name"][1:])))
+
+    def run(self, args, **kwargs):
+        self.calls.append(tuple(args))
+        return SHA + "\n" if "rev-parse" in args else ""
+
+    def extract_release(self, repo):
+        migrations = self.release / "src/main/resources/db/migration"
+        migrations.mkdir(parents=True)
+        for name in ("V1__base.sql", "V53__endpoint_zone_order.sql"):
+            (migrations / name).write_text("SELECT 1;")
+        (self.release / "deploy").mkdir()
+        (self.release / "deploy/migration-policy.json").write_text("{}")
+        if self.pin_text is not None:
+            (self.release / "deploy/mqtt-broker.conf").write_text(self.pin_text)
+
+    def pg(self, program, args=(), *, sql=None, output_file=None):
+        self.calls.append((program, sql))
+        return json.dumps({"database": "postgres", "schema": "public", "history": self.history, **self.runtime})
+
+    def flyway(self, goal, *, pending=False):
+        self.calls.append(("flyway", goal))
+
+    def health(self, container, image, *, legacy=False, fresh=True):
+        self.calls.append(("health", container, image, legacy, fresh))
+
+
+class RealPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "repo").mkdir()
+        self.env = {"MQTT_ENABLED": "true", "MQTT_ROBOT_DATABASE_ID": "1",
+                    "SUPABASE_URL": "https://" + PROJECT + ".supabase.co",
+                    "SUPABASE_RUNTIME_DB_URL": "jdbc:postgresql://" + POOLER + ":6543/postgres?prepareThreshold=0",
+                    "SUPABASE_DB_PASSWORD": SECRET,
+                    "MQTT_URI": "ssl://" + BROKER["host"] + ":" + str(BROKER["port"])}
+        self.pin_text = PIN_FILE.read_text()
+        self.config = {"enabled": True, "environment": "production", "expected_hostname": "vps-test",
+                       "repo_dir": str(self.root / "repo"), "env_file": str(self.root / "app.env"),
+                       "state_dir": str(self.root / "state"), "backup_dir": str(self.root / "backups"),
+                       "http_url": "http://127.0.0.1:8080/actuator/health/readiness",
+                       "bootstrap_old_image": "hsmibot-be:ba45991", "bootstrap_old_schema": "53",
+                       "bootstrap_http_url": "http://127.0.0.1:8080/swagger-ui/index.html",
+                       "db": {"url": "jdbc:postgresql://" + POOLER + ":5432/postgres?sslmode=require",
+                              "user": "postgres." + PROJECT, "password_env": "SUPABASE_DB_PASSWORD",
+                              "expected_database": "postgres"}}
+        old = container("0123456789abcdef", "hsmibot-be:ba45991", labels={})
+        self.containers = {"old": old}
+        self.history = [{"installed_rank": 1, "version": "1", "checksum": 1, "success": True},
+                        {"installed_rank": 2, "version": "53", "checksum": 2, "success": True}]
+        self.runtime = {"active_executions": 0, "pending_commands": 0, "enabled_schedules": 0,
+                        "awaiting_analysis": 0, "sync_requests": []}
+
+    def preflight(self, mode=0o600):
+        env_path = Path(self.config["env_file"])
+        env_path.write_text("".join(k + "=" + v + "\n" for k, v in self.env.items()))
+        env_path.chmod(mode)
+        Path(self.config["state_dir"]).mkdir(exist_ok=True)
+        r = PreflightHarness(self.config, self.containers, self.history, self.runtime)
+        r.pin_text = self.pin_text
+        with patch.object(deploy.socket, "gethostname", return_value="vps-test"), \
+                patch.object(deploy.shutil, "which", return_value="/usr/bin/tool"), \
+                patch.object(deploy.shutil, "disk_usage", return_value=SimpleNamespace(free=10**12)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            r.preflight()
+        return r
+
+    def refused(self, message, **kwargs):
+        with self.assertRaises(deploy.DeployError) as error:
+            self.preflight(**kwargs)
+        self.assertIn(message, str(error.exception))
+
+    def test_bootstrap_previous_release_over_session_pooler_passes_read_only(self):
+        r = self.preflight()
+        self.assertEqual((r.expected_version, r.pending, r.rollback_safe, r.previous_schema), ("53", [], True, "53"))
+        self.assertEqual(r.broker, BROKER)
+        self.assertIn(("health", "0123456789abcdef", "hsmibot-be:ba45991", True, False), r.calls)
+        self.assertEqual([c[1] for c in r.calls if c[0] == "flyway"], ["info", "validate"])
+        self.assertIn(SECRET, r.secrets)
+        self.assertFalse(any(SECRET in json.dumps(c) for c in r.calls))
+
+    def test_transaction_pooler_and_other_project_are_refused(self):
+        self.config["db"]["url"] = "jdbc:postgresql://" + POOLER + ":6543/postgres?sslmode=require"
+        self.refused("port 5432")
+        self.config["db"]["url"] = "jdbc:postgresql://" + POOLER + ":5432/postgres?sslmode=require"
+        self.config["db"]["user"] = "postgres.otherproject"
+        self.refused("Session pooler differs")
+        self.config["db"]["user"] = "postgres." + PROJECT
+        self.config["db"]["url"] = "jdbc:postgresql://pgbouncer.internal:5432/postgres?sslmode=require"
+        self.refused("PgBouncer")
+
+    def test_mqtt_uri_must_be_tls_to_the_pinned_broker(self):
+        for uri in ("tcp://" + BROKER["host"] + ":1883", "ssl://broker.other:" + str(BROKER["port"]),
+                    "ssl://" + BROKER["host"] + ":1884", "ssl://" + BROKER["ip"] + ":" + str(BROKER["port"]), ""):
+            with self.subTest(uri=uri):
+                self.env["MQTT_URI"] = uri
+                self.refused("MQTT_URI must be TLS ssl://")
+
+    def test_missing_or_invalid_release_pin_is_refused(self):
+        for text in (None, "MQTT_BROKER_HOST=" + BROKER["host"] + "\nMQTT_BROKER_IP=not-an-ip\nMQTT_BROKER_PORT=8883\n"):
+            with self.subTest(text=text):
+                self.pin_text = text
+                self.refused("MQTT broker pin")
+
+    def test_database_tls_is_required(self):
+        self.config["db"]["url"] = "jdbc:postgresql://" + POOLER + ":5432/postgres"
+        self.refused("TLS")
+
+    def test_readable_env_file_is_refused(self):
+        self.refused("private (0600)", mode=0o644)
+
+    def test_second_backend_consumer_is_refused(self):
+        other = container("fedcba9876543210", "hsmibot-be:other", labels={})
+        other["Name"] = "/hsmibot-be-staging"
+        self.containers["other"] = other
+        self.refused("Another Backend consumer is running")
+
+    def test_stopped_or_unknown_previous_backend_is_refused(self):
+        self.containers["old"]["State"]["Running"] = False
+        self.refused("must not start it")
+        self.containers["old"] = container("0123456789abcdef", "hsmibot-be:unknown", labels={})
+        self.refused("Previous image schema is unknown")
+
+    def test_incomplete_or_migration_failed_journal_is_refused(self):
+        state = Path(self.config["state_dir"])
+        state.mkdir()
+        for outcome in ("in_progress", "needs_review"):
+            (state / "active.json").write_text(json.dumps({"outcome": outcome}))
+            self.refused("requires operator review")
+
+    def test_retry_after_retryable_failure_replaces_stale_release(self):
+        state = Path(self.config["state_dir"])
+        stale = state / "releases" / SHA
+        stale.mkdir(parents=True)
+        (stale / "leftover").write_text("from the failed run")
+        (state / "active.json").write_text(json.dumps({"outcome": "failed_before_migration", "sha": SHA}))
+        r = self.preflight()
+        self.assertFalse((stale / "leftover").exists())
+        self.assertFalse(r.already_current)
+
+    def test_busy_runtime_holds_deployment_before_any_change(self):
+        self.runtime["active_executions"] = 1
+        self.refused("NO-GO runtime admission: active_executions")
+
+    def test_pending_migration_needs_checksum_bound_review(self):
+        self.history.pop()
+        self.refused("lacks checksum-bound compatibility review: V53__endpoint_zone_order.sql")
+
+
+if __name__ == "__main__":
+    unittest.main()

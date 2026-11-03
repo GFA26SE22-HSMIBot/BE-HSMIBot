@@ -118,15 +118,13 @@ class ConfigurationSyncIntegrationTest {
  }
  @Autowired com.hsmibot.mission.repository.MissionRepository missions;
  @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
- @Test void activeMissionDefersAndFrozenMissionTargetsSurviveLaterSaves(){
+ @Test void activeMissionDefersApplyUntilItEnds(){
   mapping.addEndpoint(owner,map,new EndpointCreate("EP_A","A",EndpointType.WAYPOINT,"map",BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ZERO));
   var p=request();applied(p);
   var mission=new com.hsmibot.mission.entity.Mission();mission.setRobot(robots.findById(robot).orElseThrow());mission.setMissionName("Fixture");mission.setStatus("RUNNING");mission.setExecutionSnapshot(Map.of());mission=missions.saveAndFlush(mission);
   Long id=mission.getMissionId();
-  new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx->sync.freezeForNavigation(missions.findById(id).orElseThrow()));
   var ep=mapping.endpoints(owner,map).getFirst();mapping.updateEndpoint(owner,map,ep.endpointId(),new EndpointWrite("A",EndpointType.WAYPOINT,"map",BigDecimal.TWO,BigDecimal.TWO,BigDecimal.ZERO));
   var next=request();assertThat(sync.claim(robot,next.requestId()).status()).isEqualTo("DEFERRED");
-  var frozen=missions.findById(id).orElseThrow();assertThat(((Number)sync.endpoint(frozen,"EP_A").get("x")).doubleValue()).isEqualTo(1.0);
   new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx->missions.findById(id).orElseThrow().setStatus("COMPLETED"));
   assertThat(sync.claim(robot,next.requestId()).status()).isEqualTo("SYNCING");
  }

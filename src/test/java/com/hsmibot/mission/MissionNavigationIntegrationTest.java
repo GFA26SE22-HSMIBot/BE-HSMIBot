@@ -51,7 +51,6 @@ class MissionNavigationIntegrationTest {
  @Autowired MqttInbound inbound; @Autowired MqttCancelPublisher cancels; @Autowired MqttContract contract;
  @Autowired MqttSettings settings; @Autowired RobotTelemetryService status; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
- @MockitoBean NavigationLease lease; // owns no PostgreSQL advisory session in this offline suite
  @MockitoBean MqttWire wire;
  @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
  @MockitoBean com.hsmibot.mapping.service.MapStorage configurationStorage;
@@ -77,9 +76,6 @@ class MissionNavigationIntegrationTest {
   settings.setTelemetryPersistSeconds(1);settings.setTelemetryHistorySeconds(10);settings.setTelemetryOnlineSeconds(5);
   when(wire.ready()).thenReturn(true);
   when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-  var requested=configurations.request(owner,house,robot);
-  var claim=configurations.claim(robot,requested.requestId());
-  configurations.acknowledge(robot,claim.requestId(),new com.hsmibot.configsync.api.ConfigurationSyncDtos.Ack(robot,claim.requestId(),claim.configVersion(),claim.configVersion(),"APPLIED",claim.snapshotSha256(),null));
  }
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
 
@@ -102,38 +98,38 @@ class MissionNavigationIntegrationTest {
   while(!condition.getAsBoolean()){if(System.nanoTime()>deadline)fail("condition not reached");Thread.sleep(20);}
  }
 
- @Test void startResolvesEndpointPoseCapsSpeedAndArmsLeaseAfterCommit(){
+ @Test void startResolvesEndpointPoseFromTheDatabaseAndCapsSpeed(){
   var id=started();var c=command(id);
-  verify(lease).start(id,c.getCommandId(),30);
   var input=json.readTree(c.getPayload());
   assertThat(input.path("x").asDouble()).isEqualTo(1.4);assertThat(input.path("y").asDouble()).isEqualTo(2.0);
   assertThat(input.path("yaw").asDouble()).isEqualTo(0.5);assertThat(input.path("timeout_seconds").asInt()).isEqualTo(30);
   assertThat(input.path("max_speed").asDouble()).isEqualTo(0.2);assertThat(input.path("frame_id").asText()).isEqualTo("map");
-  assertThat(mqtt.prepare(c.getCommandId())).as("WAIT outbox never publishes navigation").isNull();
+  assertThat(mqtt.prepare(id)).as("navigation goes out with the WORKFLOW message like every Robot step").isNotNull();
  }
- @Test void renewalsRepublishTheIdenticalFrozenV2CommandWithOneSecondExpiry(){
+ @Test void theWorkflowMessageCarriesTheV2CommandOnceWithOneSecondExpiry(){
   var id=started();var c=command(id);
-  var first=mqtt.prepareNavigation(c.getCommandId());var second=mqtt.prepareNavigation(c.getCommandId());
-  assertThat(second).isEqualTo(first);assertThat(first.expirySeconds()).isEqualTo(1);
-  var body=json.readTree(first.payload());
+  var first=mqtt.prepare(id);assertThat(mqtt.prepare(id)).as("no renewal stream").isNull();
+  assertThat(first.expirySeconds()).isEqualTo(1);
+  var message=json.readTree(first.payload());
+  assertThat(message.path("type").asText()).isEqualTo("WORKFLOW");assertThat(message.path("commands").size()).isEqualTo(1);
+  var body=message.path("commands").get(0);
   assertThat(body.path("schemaVersion").asInt()).isEqualTo(2);assertThat(body.path("missionId").asLong()).isEqualTo(id);
   assertThat(body.path("stepType").asText()).isEqualTo("NAVIGATE");assertThat(body.path("action").asText()).isEqualTo("MOVE_TO_POINT");
   assertThat(body.path("input").path("x").asDouble()).isEqualTo(1.4);assertThat(body.has("workflowRunId")).isFalse();
-  assertThat(reload(c.getCommandId()).getAttempts()).isEqualTo(2);
+  assertThat(reload(c.getCommandId()).getAttempts()).isEqualTo(1);
  }
  @Test void genuineSuccessCompletesAndWaitShapedSuccessIsRejected(){
-  var id=started();var c=command(id);mqtt.prepareNavigation(c.getCommandId());
+  var id=started();var c=command(id);mqtt.prepare(id);
   var waitShaped=new String(result(id,c,true,null)).replace("\"action\":\"MOVE_TO_POINT\"","\"duration_seconds\":1").getBytes();
   assertThatThrownBy(()->inbound.accept(settings.results(),waitShaped,false,1,wire)).isInstanceOf(com.hsmibot.common.api.ApiException.class);
   inbound.accept(settings.results(),result(id,c,true,null),false,1,wire);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
   verify(wire).publish(eq(settings.resultAcks()),contains("ACCEPTED"),anyLong());
-  assertThat(mqtt.prepareNavigation(c.getCommandId())).isNull();
+  assertThat(mqtt.prepare(id)).isNull();
  }
- @Test void dispatchedCancelStopsLeasePublishesCancelAfterCommitAndRobotCancelEndsCancelled(){
-  var id=started();var c=command(id);mqtt.prepareNavigation(c.getCommandId());
+ @Test void dispatchedCancelPublishesCancelAfterCommitAndRobotCancelEndsCancelled(){
+  var id=started();var c=command(id);mqtt.prepare(id);
   execution.cancel(owner,id,"operator stop");
-  verify(lease).stopMission(id);
   assertThat(missionStatus(id)).isEqualTo("CANCEL_REQUESTED");
   assertThat(cancels.pending(c.getCommandId())).isTrue();
   cancels.drain();
@@ -152,16 +148,16 @@ class MissionNavigationIntegrationTest {
   cancels.drain();verify(wire,never()).publish(eq(settings.cancels()),anyString(),anyLong());
  }
  @Test void canceledErrorWithoutBackendCancelAndOtherFailuresStayFailed(){
-  var id=started();var c=command(id);mqtt.prepareNavigation(c.getCommandId());
+  var id=started();var c=command(id);mqtt.prepare(id);
   inbound.accept(settings.results(),result(id,c,false,MqttContract.CANCELED_BY_BACKEND),false,1,wire);
   assertThat(missionStatus(id)).isEqualTo("FAILED");
  }
- @Test void leaseFenceRetainsOccupancyUntilGenuineRobotResult(){
-  var id=started();var c=command(id);mqtt.prepareNavigation(c.getCommandId());
-  mqtt.fenceNavigation(c.getCommandId());
+ @Test void anExpiredSentNavigationRetainsOccupancyUntilGenuineRobotResult(){
+  var id=started();var c=command(id);mqtt.prepare(id);
+  new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(c.getCommandId()).orElseThrow().setExpiresAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusSeconds(1)));
+  assertThat(mqtt.prepare(id)).isNull();
   assertThat(missionStatus(id)).isEqualTo("RECONCILING");
-  assertThat(mqtt.prepareNavigation(c.getCommandId())).isNull();
-  inbound.accept(settings.results(),result(id,c,false,"BACKEND_EXECUTION_LEASE_LOST"),false,1,wire);
+  inbound.accept(settings.results(),result(id,c,false,"NAVIGATION_EXECUTION_TIMEOUT"),false,1,wire);
   assertThat(missionStatus(id)).isEqualTo("FAILED");
  }
  @Test void navigationRequiresReviewedAuthorityAndAnActiveEndpoint(){
@@ -169,11 +165,9 @@ class MissionNavigationIntegrationTest {
   var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","PATROL",0,"MANUAL",null,null,workflow)).id();
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
   settings.setNavigationEnabled(true);
-  new TransactionTemplate(manager).executeWithoutResult(tx->{var e=endpoints.findById(endpoint).orElseThrow();e.setStatus("INACTIVE");e.getMap().setConfigurationVersion(2);});
-  var requested=configurations.request(owner,house,robot);var claim=configurations.claim(robot,requested.requestId());
-  configurations.acknowledge(robot,claim.requestId(),new com.hsmibot.configsync.api.ConfigurationSyncDtos.Ack(robot,claim.requestId(),claim.configVersion(),claim.configVersion(),"APPLIED",claim.snapshotSha256(),null));
+  new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findById(endpoint).orElseThrow().setStatus("INACTIVE"));
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Endpoint");
-  verify(lease,never()).start(anyLong(),anyLong(),anyInt());
+  assertThat(commands.forMission(id)).isEmpty();
   settings.setNavigationAuthorityUntil(Instant.now().minusSeconds(1));
   assertThat(settings.navigationAuthorized()).isFalse();
  }

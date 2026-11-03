@@ -1,0 +1,112 @@
+package com.hsmibot.mission.execution;
+
+import com.hsmibot.mapping.entity.Endpoint;
+import com.hsmibot.mapping.repository.MapRepository;
+import com.hsmibot.mapping.repository.ZoneRepository;
+import com.hsmibot.mapping.service.ZoneEndpointResolver;
+import com.hsmibot.media.entity.Media;
+import com.hsmibot.media.repository.MediaRepository;
+import com.hsmibot.mission.entity.Mission;
+import com.hsmibot.mission.entity.MissionStep;
+import com.hsmibot.mission.repository.MissionEventRepository;
+import com.hsmibot.workflow.dto.WorkflowDtos.StepView;
+import com.hsmibot.workflow.mqtt.MqttContract;
+import com.hsmibot.workflow.mqtt.NavigationPayload;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
+import java.time.*;
+import java.util.*;
+import static com.hsmibot.house.service.HouseAccess.error;
+
+/**
+ * Robot drives to the Zone's Endpoints in order and back to the first one (a single Endpoint is visited once); the Zone
+ * shape never reaches the Robot. At every Endpoint it samples the environment once and watches for a person; a person is
+ * captured as one BEST_SHOT JPEG, uploaded to the Media reserved here for that Endpoint, and the patrol goes on.
+ * Waypoints are the Endpoints assigned to the Zone, in their patrol order (ZoneEndpointResolver), resolved from the
+ * database when the batch is created, like MOVE_TO_POINT.
+ */
+@Component @RequiredArgsConstructor
+public class PatrolZoneHandler implements RobotStepHandler {
+    private static final Set<String> KEYS=Set.of("schemaVersion","zoneKey","maxSpeed","sensors");
+    private static final List<String> ALL_SENSORS=List.of("SMOKE","TEMPERATURE","HUMIDITY","AIR_QUALITY");
+    /** Keeps the COMMAND and its STEP_RESULT inside the 4096-byte MQTT envelope. */
+    public static final int MAX_ENDPOINTS=MqttContract.PATROL_MAX_STOPS;
+    static final int PERSON_TIMEOUT_SECONDS=3, PERSON_MAX_AGE_SECONDS=2, CAPTURE_SECONDS=3;
+    static final double PERSON_MIN_CONFIDENCE=0.6;
+    /** One stop on the Robot: one environment sample (5 s), the person watch (+2 s), the capture and its bounded upload. */
+    static final int STOP_SECONDS=5+PERSON_TIMEOUT_SECONDS+2+CAPTURE_SECONDS+AnalyzeVisionHandler.EVIDENCE_UPLOAD_SECONDS;
+    private final JsonMapper json;
+    private final MapRepository maps;
+    private final ZoneRepository zones;
+    private final ZoneEndpointResolver route;
+    private final MissionEventRepository events;
+    private final MediaRepository media;
+    private final Clock clock;
+    public String type(){return "NAVIGATE";}
+    public String action(){return "PATROL_ZONE";}
+    @Override public boolean navigation(){return true;}
+    public List<String> validate(StepView step,List<StepView> sequence){
+        var problems=StepChecks.common(step);var c=StepChecks.config(step);StepChecks.allowed(c,KEYS,problems);
+        StepChecks.text(c,"zoneKey",255,true,problems);
+        if(c.get("maxSpeed")!=null&&!(c.get("maxSpeed") instanceof Number n&&Double.isFinite(n.doubleValue())&&n.doubleValue()>0))problems.add("maxSpeed phải là số dương.");
+        if(c.containsKey("sensors")&&!(c.get("sensors") instanceof List<?> sensors&&!sensors.isEmpty()&&sensors.size()<=4
+                &&sensors.stream().allMatch(s->s instanceof String v&&MqttContract.SENSORS.contains(v))&&new HashSet<>(sensors).size()==sensors.size()))
+            problems.add("sensors phải là danh sách không trùng gồm SMOKE, TEMPERATURE, HUMIDITY, AIR_QUALITY.");
+        int timeout=timeout(step);
+        if(timeout<1||timeout>120)problems.add("PATROL_ZONE cần timeoutSeconds 1..120 cho mỗi chặng.");
+        return problems;
+    }
+    public Command command(Mission mission,StepView step){return command(step,route(mission,step),List.of());}
+    /** Reserves one Mission Event and one PENDING Media per Endpoint, bound to this step (idempotent). */
+    public Command prepare(Mission mission,MissionStep missionStep,StepView step){
+        var stops=route(mission,step);String key="mission-step:"+missionStep.getMissionStepId()+":patrol";
+        var now=LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);
+        var event=events.findByIdempotencyKey(key).orElseGet(()->events.save(StepChecks.event(missionStep,"PATROL_ZONE_EVIDENCE","INFO",
+            "Ảnh tuần tra Zone","Ảnh Robot chụp tại các Endpoint có người khi tuần tra Zone "+StepChecks.config(step).get("zoneKey")+".",key,now)));
+        var reserved=new ArrayList<>(media.findByMissionEventMissionEventId(event.getMissionEventId()));
+        for(int i=reserved.size();i<stops.size();i++){
+            var m=new Media();m.setMissionEvent(event);m.setMediaType("IMAGE");m.setFileName("patrol-"+(i+1)+".jpg");
+            m.setMimeType("image/jpeg");m.setUploadStatus("PENDING");m.setUploadAttempt(0);m.setCreatedAt(now);
+            // Captured automatically on a detection, like person evidence: retention may delete it.
+            m.setMediaSource(com.hsmibot.media.service.MediaRetentionPolicy.ROBOT_EVENT);
+            reserved.add(media.save(m));
+        }
+        return command(step,stops,reserved.stream().map(Media::getMediaId).sorted().limit(stops.size()).toList());
+    }
+    private List<Endpoint> route(Mission m,StepView step){
+        if(!(StepChecks.config(step).get("zoneKey") instanceof String key)||key.isBlank())throw error(409,"WORKFLOW_ZONE_NOT_FOUND","zoneKey là bắt buộc.");
+        var map=maps.findByHouseHouseId(m.getRobot().getHouse().getHouseId()).filter(x->"READY".equals(x.getStatus()))
+            .orElseThrow(()->error(409,"ROBOT_MAP_UNAVAILABLE","Nhà cần Map READY."));
+        var zone=zones.findByMapMapIdAndZoneKey(map.getMapId(),key).filter(z->"ACTIVE".equals(z.getStatus()))
+            .orElseThrow(()->error(409,"WORKFLOW_ZONE_NOT_FOUND","Zone không ACTIVE trên Map của House."));
+        var stops=route.endpoints(zone);
+        if(stops.isEmpty())throw error(409,"PATROL_ZONE_NO_ENDPOINTS","Zone '"+key+"' chưa được gán Endpoint ACTIVE nào.");
+        if(stops.size()>MAX_ENDPOINTS)throw error(409,"PATROL_ZONE_TOO_MANY_ENDPOINTS","Zone '"+key+"' có hơn "+MAX_ENDPOINTS+" Endpoint.");
+        if(stops.stream().anyMatch(e->!"map".equals(e.getFrameId())))throw error(409,"NAVIGATION_FRAME_UNSUPPORTED","Endpoint phải thuộc frame map.");
+        return stops;
+    }
+    private Command command(StepView step,List<Endpoint> stops,List<Long> mediaIds){
+        int timeout=timeout(step);
+        if(timeout<1||timeout>120)throw error(409,"NAVIGATION_TIMEOUT_UNSUPPORTED","PATROL_ZONE cần timeoutSeconds 1..120 cho mỗi chặng.");
+        var c=StepChecks.config(step);double speed=c.get("maxSpeed") instanceof Number n?n.doubleValue():0.1;
+        var input=json.createObjectNode();var waypoints=input.putArray("waypoints");
+        for(int i=0;i<stops.size();i++){
+            var e=stops.get(i);double yaw=e.getOrientation().doubleValue();
+            var pose=json.createObjectNode().put("x",e.getPositionX().doubleValue()).put("y",e.getPositionY().doubleValue())
+                .put("yaw",Math.atan2(Math.sin(yaw),Math.cos(yaw)));
+            try{NavigationPayload.validate(pose.deepCopy().put("timeout_seconds",timeout));}
+            catch(com.hsmibot.common.api.ApiException bad){throw error(409,"NAVIGATION_TARGET_INVALID","Tọa độ Endpoint vượt giới hạn điều hướng.");}
+            if(i<mediaIds.size())pose.put("media_id",mediaIds.get(i));
+            waypoints.add(pose);
+        }
+        input.put("leg_timeout_seconds",timeout).put("max_speed",Math.min(speed,0.2)).put("frame_id","map"); // the Robot enforces 0.2 m/s
+        var sensors=input.putArray("sensors");(c.get("sensors") instanceof List<?> l?l:ALL_SENSORS).forEach(s->sensors.add((String)s));
+        input.putObject("person").put("timeout_seconds",PERSON_TIMEOUT_SECONDS).put("min_confidence",PERSON_MIN_CONFIDENCE)
+            .put("max_age_seconds",PERSON_MAX_AGE_SECONDS).put("capture_seconds",CAPTURE_SECONDS);
+        // Same budget as the Robot: every leg (plus the leg back to the first Endpoint) and every stop; expiry adds transit margin.
+        int legs=stops.size()+(stops.size()>1?1:0), seconds=legs*timeout+stops.size()*STOP_SECONDS;
+        return new Command(input.toString(),seconds,seconds+15L,true);
+    }
+    private static int timeout(StepView step){return step.timeoutSeconds()==null?120:step.timeoutSeconds();}
+}

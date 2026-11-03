@@ -87,14 +87,16 @@ KNOWN/UNKNOWN/UNVERIFIED unless pinned; see [media-retention.md](media-retention
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `FACE_AI_URL` | empty | Internal origin of the Python service, e.g. `http://hsmibot-face:8090`. Empty → UNVERIFIED `AI_NOT_CONFIGURED` |
+| `FACE_AI_URL` | empty | Internal origin of the AI service, e.g. `http://face-ai:8100`. Empty → UNVERIFIED `AI_NOT_CONFIGURED` |
+| `FACE_AI_TOKEN` | empty | Bearer token shared with the AI service |
 | `FACE_AI_CONNECT_TIMEOUT_MS` / `FACE_AI_READ_TIMEOUT_MS` | 2000 / 20000 | Per request |
-| `FACE_ANALYSIS_ENABLED` | true | Poller switch |
+| `FACE_ANALYSIS_ENABLED` | true | Poller switch. When `false`, a Mission with an `onDetect` step is refused at start (409 `FACE_ANALYSIS_DISABLED`, stays QUEUED, no Robot command) and dispatch re-checks it, so evidence never waits for an idle worker. Plain PERSON_DETECTION is unaffected |
 | `FACE_KNOWN_MIN_SIMILARITY` | 0.45 | **Uncalibrated** |
 | `FACE_KNOWN_MIN_MARGIN` | 0.08 | **Uncalibrated** |
 | `FACE_UNKNOWN_MAX_SIMILARITY` | 0.25 | **Uncalibrated** |
 
-Python service (`ai-service/face_service.py`): stdlib single-threaded HTTP server, one request at a time;
+The AI service (`AI-service-HSMIBot`) exposes `/v1/faces/analyze`; the Backend sends raw JPEG/PNG/WebP bytes and receives
+SCRFD detections plus quality-gated `w600k_mbf` embeddings. Identity matching remains in this Java service;
 `--model-dir` (`scrfd_500m.onnx`, `w600k_mbf.onnx`), `--det-size 640`, `--min-face-px 40`, `--min-sharpness 20`, `--threads ≤ 2`;
 body ≤ 8 MiB, ≤ 25 MP; binds 127.0.0.1 by default. Logs never contain images or embeddings.
 

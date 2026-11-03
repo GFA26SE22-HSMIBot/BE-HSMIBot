@@ -1,0 +1,55 @@
+name: CI
+
+# Pull requests into main are built and tested here. Deployment happens only in
+# deploy-vps.yml, after the pull request is merged.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || inputs.revision || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+      - name: Shell syntax and lint
+        run: |
+          for script in deploy/deploy-vps.sh deploy/verify-backend-mqtt.sh deploy/tests/deploy-scripts-test.sh; do bash -n "$script"; done
+          shellcheck deploy/deploy-vps.sh deploy/verify-backend-mqtt.sh deploy/tests/deploy-scripts-test.sh
+      - name: Offline deploy script tests
+        run: bash deploy/tests/deploy-scripts-test.sh
+      - name: Offline deployment failure paths
+        run: python3 -B -m unittest discover -s deploy/tests -p 'test_*.py' -v
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build and test
+        run: |
+          chmod +x mvnw
+          ./mvnw -B test

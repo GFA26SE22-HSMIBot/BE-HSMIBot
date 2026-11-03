@@ -28,15 +28,88 @@ public class WorkflowService {
  private final HouseAccess access; private final WorkflowRepository workflows; private final WorkflowTaskRepository tasks;
  private final TaskStepRepository steps; private final MapRepository maps; private final EndpointRepository endpoints;
  private final ZoneRepository zones; private final JsonMapper json; private final Clock clock; private final JdbcTemplate jdbc;
+ private final com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints;
  public WorkflowService(HouseAccess access,WorkflowRepository workflows,WorkflowTaskRepository tasks,
    TaskStepRepository steps,MapRepository maps,EndpointRepository endpoints,ZoneRepository zones,
-   JsonMapper json,Clock clock,JdbcTemplate jdbc,StepCapabilityRegistry capabilities,com.hsmibot.mission.execution.StepHandlerRegistry handlers){this.capabilities=capabilities;this.handlers=handlers;this.access=access;this.workflows=workflows;this.tasks=tasks;this.steps=steps;
+   JsonMapper json,Clock clock,JdbcTemplate jdbc,StepCapabilityRegistry capabilities,com.hsmibot.mission.execution.StepHandlerRegistry handlers,
+   com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints){this.zoneEndpoints=zoneEndpoints;this.capabilities=capabilities;this.handlers=handlers;this.access=access;this.workflows=workflows;this.tasks=tasks;this.steps=steps;
    this.maps=maps;this.endpoints=endpoints;this.zones=zones;this.json=json;this.clock=clock;this.jdbc=jdbc;}
 
  @Transactional public WorkflowView create(Long accountId,Long houseId,WorkflowWrite body){
    var owner=access.owner(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
    w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setStatus(WorkflowStatus.DRAFT);w.setCreatedBy(owner.getAccount());
    w.setCreatedAt(now);write(w,body);return view(workflows.saveAndFlush(w),true);
+ }
+ @Transactional public WorkflowView createComposite(Long accountId,Long houseId,WorkflowCompositeWrite body){
+   var owner=access.owner(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
+   w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setStatus(WorkflowStatus.DRAFT);w.setCreatedBy(owner.getAccount());
+   w.setCreatedAt(now);w.setWorkflowName(body.name());w.setDescription(body.description());w.setWorkflowType(body.workflowType());
+   w.setTemplate(Boolean.TRUE.equals(body.template()));
+   w.setVariableContract(normalize(read(body.variableContract()),32768,"variableContract"));
+   w=workflows.saveAndFlush(w);
+   var taskList=new ArrayList<CompositeTaskWrite>();
+   if(body.tasks()!=null&&!body.tasks().isEmpty()) taskList.addAll(body.tasks());
+   else if(body.steps()!=null&&!body.steps().isEmpty()) taskList.add(new CompositeTaskWrite("Lộ trình thực hiện","SEQUENCE","",true,DefinitionStatus.ENABLED,body.steps()));
+   int taskSeq=1;
+   for(var tw:taskList){
+     var t=new WorkflowTask();t.setWorkflow(w);
+     t.setTaskName(tw.name()!=null&&!tw.name().isBlank()?tw.name():"Công việc "+taskSeq);
+     t.setTaskType(tw.taskType()!=null&&!tw.taskType().isBlank()?tw.taskType():"SEQUENCE");
+     t.setDescription(tw.description());t.setSequenceNo(taskSeq++);
+     t.setRequired(tw.required()==null||tw.required());
+     t.setStatus(tw.status()!=null?tw.status():DefinitionStatus.ENABLED);
+     t.setCreatedAt(now);t=tasks.saveAndFlush(t);
+     if(tw.steps()!=null){
+       int stepSeq=1;
+       for(var sw:tw.steps()){
+         var s=new TaskStep();s.setWorkflowTask(t);
+         s.setSequenceNo(stepSeq++);s.setCreatedAt(now);
+         write(s,sw);steps.saveAndFlush(s);
+       }
+     }
+   }
+   if(Boolean.TRUE.equals(body.activateNow())){
+     return activate(accountId,houseId,w.getWorkflowId());
+   }
+   return view(w,true);
+ }
+ @Transactional public WorkflowView updateComposite(Long accountId,Long houseId,Long workflowId,WorkflowCompositeWrite body){
+   access.owner(accountId,houseId);var now=now();var w=editable(houseId,workflowId);
+   w.setWorkflowName(body.name());w.setDescription(body.description());w.setWorkflowType(body.workflowType());
+   if(body.variableContract()!=null) w.setVariableContract(normalize(read(body.variableContract()),32768,"variableContract"));
+   w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now);w=workflows.saveAndFlush(w);
+   var existingTasks=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(workflowId);
+   for(var et:existingTasks){
+     steps.deleteAll(steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(et.getWorkflowTaskId()));
+   }
+   steps.flush();
+   tasks.deleteAll(existingTasks);
+   tasks.flush();
+   var taskList=new ArrayList<CompositeTaskWrite>();
+   if(body.tasks()!=null&&!body.tasks().isEmpty()) taskList.addAll(body.tasks());
+   else if(body.steps()!=null&&!body.steps().isEmpty()) taskList.add(new CompositeTaskWrite("Lộ trình thực hiện","SEQUENCE","",true,DefinitionStatus.ENABLED,body.steps()));
+   int taskSeq=1;
+   for(var tw:taskList){
+     var t=new WorkflowTask();t.setWorkflow(w);
+     t.setTaskName(tw.name()!=null&&!tw.name().isBlank()?tw.name():"Công việc "+taskSeq);
+     t.setTaskType(tw.taskType()!=null&&!tw.taskType().isBlank()?tw.taskType():"SEQUENCE");
+     t.setDescription(tw.description());t.setSequenceNo(taskSeq++);
+     t.setRequired(tw.required()==null||tw.required());
+     t.setStatus(tw.status()!=null?tw.status():DefinitionStatus.ENABLED);
+     t.setCreatedAt(now);t=tasks.saveAndFlush(t);
+     if(tw.steps()!=null){
+       int stepSeq=1;
+       for(var sw:tw.steps()){
+         var s=new TaskStep();s.setWorkflowTask(t);
+         s.setSequenceNo(stepSeq++);s.setCreatedAt(now);
+         write(s,sw);steps.saveAndFlush(s);
+       }
+     }
+   }
+   if(Boolean.TRUE.equals(body.activateNow())){
+     return activate(accountId,houseId,w.getWorkflowId());
+   }
+   return view(w,true);
  }
  @Transactional(readOnly=true) public PageView<WorkflowView> list(Long accountId,Long houseId,WorkflowStatus status,int page,int size){
    var member=access.member(accountId,houseId);var pageable=HouseAccess.page(page,size);
@@ -108,7 +181,7 @@ public class WorkflowService {
  }
  @Transactional public WorkflowView deactivate(Long accountId,Long houseId,Long workflowId){access.owner(accountId,houseId);var w=workflows.lock(houseId,workflowId).orElseThrow(()->notFound());if(w.getStatus()!=WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ ACTIVE được vô hiệu hóa.");w.setStatus(WorkflowStatus.INACTIVE);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
  @Transactional public WorkflowView archive(Long accountId,Long houseId,Long workflowId){access.owner(accountId,houseId);var w=workflows.lock(houseId,workflowId).orElseThrow(()->notFound());if(w.getStatus()!=WorkflowStatus.INACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ INACTIVE được lưu trữ.");w.setStatus(WorkflowStatus.ARCHIVED);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
- public Capabilities capabilities(){return new Capabilities(Map.of("stepType","NAVIGATE","actions",List.of("MOVE_TO_POINT","PATROL_ZONE","DOCK"),"pathPatterns",List.of("ZIGZAG","WALL_FOLLOWING"),"maxSpeedMps",0.20),List.copyOf(TYPES),List.copyOf(SOURCES),List.copyOf(SCOPES),"1",capabilities.catalog());}
+ public Capabilities capabilities(){return new Capabilities(Map.of("stepType","NAVIGATE","actions",List.of("MOVE_TO_POINT","PATROL_ZONE","DOCK"),"maxSpeedMps",0.20),List.copyOf(TYPES),List.copyOf(SOURCES),List.copyOf(SCOPES),"1",capabilities.catalog());}
 
  private ValidationView validation(Workflow w){var issues=new ArrayList<ValidationIssue>();RobotMap map=maps.findByHouseHouseId(w.getHouse().getHouseId()).orElse(null);if(map==null||!"READY".equals(map.getStatus()))issues.add(issue("map","WORKFLOW_MAP_NOT_FOUND","Nhà cần có Map READY."));
    var ts=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(w.getWorkflowId());if(ts.stream().noneMatch(t->t.getStatus()==DefinitionStatus.ENABLED))issues.add(issue("tasks","WORKFLOW_VALIDATION_FAILED","Workflow cần ít nhất một Task ENABLED."));checkSequence(ts.stream().map(WorkflowTask::getSequenceNo).toList(),"tasks",issues);
@@ -120,7 +193,7 @@ public class WorkflowService {
  /** NAVIGATE is checked against the House Map here; every other action is validated by its installed execution handler. */
  private void validateStep(TaskStep s,RobotMap map,List<StepView> sequence,List<ValidationIssue> issues){String path="steps."+s.getTaskStepId();if(!"NAVIGATE".equals(s.getStepType())){var handler=handlers.find(s.getStepType(),s.getAction());if(handler.isEmpty()){issues.add(issue(path+".action","WORKFLOW_ACTION_NOT_EXECUTABLE","Chưa có handler thực thi "+s.getStepType()+"/"+s.getAction()+"."));return;}for(var problem:handler.get().validate(step(s),sequence))issues.add(issue(path,"WORKFLOW_STATIC_CONFIG_INVALID",problem));return;}var c=read(s.getStaticConfig());number(c,"maxSpeed",0.0,0.20,path,issues,false);String a=s.getAction();
    if("MOVE_TO_POINT".equals(a)){String key=text(c,"endpointKey");if(key==null)issues.add(issue(path+".staticConfig.endpointKey","WORKFLOW_STATIC_CONFIG_INVALID","endpointKey là bắt buộc."));else if(map!=null&&endpoints.findByMapMapIdAndEndpointKey(map.getMapId(),key).filter(e->"ACTIVE".equals(e.getStatus())).isEmpty())issues.add(issue(path,"WORKFLOW_ENDPOINT_NOT_FOUND","Endpoint không tồn tại trên Map của House."));allow(c,Set.of("schemaVersion","endpointKey","maxSpeed"),path,issues);
-   }else if("PATROL_ZONE".equals(a)){String key=text(c,"zoneKey"),pattern=text(c,"pathPattern");if(key==null)issues.add(issue(path,"WORKFLOW_STATIC_CONFIG_INVALID","zoneKey là bắt buộc."));var zone=map==null||key==null?Optional.<com.hsmibot.mapping.entity.Zone>empty():zones.findByMapMapIdAndZoneKey(map.getMapId(),key).filter(z->"ACTIVE".equals(z.getStatus()));if(zone.isEmpty())issues.add(issue(path,"WORKFLOW_ZONE_NOT_FOUND","Zone không tồn tại trên Map của House."));if(!Set.of("ZIGZAG","WALL_FOLLOWING").contains(pattern))issues.add(issue(path,"WORKFLOW_STATIC_CONFIG_INVALID","pathPattern không hợp lệ."));if("WALL_FOLLOWING".equals(pattern)&&zone.isPresent()&&!zone.get().isWallFollowingEnabled())issues.add(issue(path,"WORKFLOW_ZONE_NOT_SUPPORTED","Zone không hỗ trợ WALL_FOLLOWING."));range(c,"coverageRequired",0,100,path,issues,false);allow(c,Set.of("schemaVersion","zoneKey","pathPattern","coverageRequired","maxSpeed"),path,issues);
+   }else if("PATROL_ZONE".equals(a)){String key=text(c,"zoneKey");var zone=map==null||key==null?Optional.<com.hsmibot.mapping.entity.Zone>empty():zones.findByMapMapIdAndZoneKey(map.getMapId(),key).filter(z->"ACTIVE".equals(z.getStatus()));if(key!=null&&zone.isEmpty())issues.add(issue(path,"WORKFLOW_ZONE_NOT_FOUND","Zone không tồn tại trên Map của House."));else if(zone.isPresent()){int count=zoneEndpoints.endpoints(zone.get()).size();if(count==0)issues.add(issue(path,"PATROL_ZONE_NO_ENDPOINTS","Zone chưa được gán Endpoint ACTIVE nào."));else if(count>com.hsmibot.mission.execution.PatrolZoneHandler.MAX_ENDPOINTS)issues.add(issue(path,"PATROL_ZONE_TOO_MANY_ENDPOINTS","Zone có hơn "+com.hsmibot.mission.execution.PatrolZoneHandler.MAX_ENDPOINTS+" Endpoint."));}handlers.find(s.getStepType(),a).ifPresent(h->h.validate(step(s),sequence).forEach(problem->issues.add(issue(path,"WORKFLOW_STATIC_CONFIG_INVALID",problem))));
    }else if("DOCK".equals(a)){String key=text(c,"dockEndpointKey");if(key==null)issues.add(issue(path,"WORKFLOW_STATIC_CONFIG_INVALID","dockEndpointKey là bắt buộc."));else if(map!=null&&endpoints.findByMapMapIdAndEndpointKey(map.getMapId(),key).filter(e->"ACTIVE".equals(e.getStatus())).isEmpty())issues.add(issue(path,"WORKFLOW_ENDPOINT_NOT_FOUND","Dock endpoint không tồn tại trên Map của House."));allow(c,Set.of("schemaVersion","dockEndpointKey","maxSpeed"),path,issues);
    }else issues.add(issue(path+".action","WORKFLOW_STATIC_CONFIG_INVALID","Action NAVIGATE không được hỗ trợ."));
    if(!(c.get("schemaVersion") instanceof Number n)||n.intValue()!=1)issues.add(issue(path+".staticConfig.schemaVersion","WORKFLOW_STATIC_CONFIG_INVALID","schemaVersion phải bằng 1."));

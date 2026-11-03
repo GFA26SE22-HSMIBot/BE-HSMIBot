@@ -48,8 +48,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Offline E2E of DETECT_PERSON + onDetect: Backend command -> mock Robot BEST_SHOT upload -> STEP_RESULT evidence ->
  * Backend face recognition (mock AI service, real gallery/decision/workflow code) -> CHECK_IF -> PUSH_ALERT.
  */
+// Analysis is enabled (onDetect requires it); poll-ms of a day leaves only the immediate first poll, which fixture()
+// waits out, so the tests drive the worker themselves.
 @SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false",
-    "app.robot.gateway.shared-secret=evidence-test-key","app.face.analysis.enabled=false"})
+    "app.robot.gateway.shared-secret=evidence-test-key","app.face.analysis.enabled=true","app.face.analysis.poll-ms=86400000"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
 class MissionPersonEvidenceIntegrationTest {
  @Autowired AccountRepository accounts; @Autowired HouseRepository houses; @Autowired HouseMemberRepository members;
@@ -61,18 +63,22 @@ class MissionPersonEvidenceIntegrationTest {
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired MqttCancelPublisher cancels; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager; @Autowired FaceEvidenceAnalysisWorker worker;
- @MockitoBean NavigationLease lease;
  @MockitoBean MqttWire wire;
  @MockitoBean SupabaseMediaStorage storage;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
  @MockitoBean FaceAiClient ai;
+ @Autowired @org.springframework.beans.factory.annotation.Qualifier("faceAnalysisScheduler") org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler poller;
  static final String FP1="0123456789abcdef01234567", FP2="fedcba9876543210fedcba98";
  static final Map<String,Object> ON_DETECT=Map.of("captureEvidence",true,"captureMode","BEST_SHOT","durationSeconds",4,"maxImages",3,"upload",true);
  final Map<String,byte[]> stored=new ConcurrentHashMap<>();
  String fingerprint=FP1;
  Long owner,house,robot,profile,galleryImage;
 
+ /** The poller's single thread finishes its first poll before this no-op runs; the next poll is a day away. */
+ void awaitFirstPoll(){try{poller.getScheduledExecutor().submit(()->{}).get(30,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){throw new IllegalStateException(e);}}
+
  @BeforeEach void fixture(){
+  awaitFirstPoll();
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
@@ -113,6 +119,10 @@ class MissionPersonEvidenceIntegrationTest {
  static Spec detect(){return vision(Map.of("schemaVersion",1,"mode","PERSON_DETECTION","minConfidence",0.5,"onDetect",ON_DETECT));}
  static Spec strangerCheck(){return new Spec("Người lạ?","CONDITION","CHECK_IF",Map.of("schemaVersion",1,"leftOperand","recognition_status","operator","EQ","rightOperand","UNKNOWN","onTrue","Báo người lạ","onFalse","END"),120);}
  static Spec strangerAlert(){return new Spec("Báo người lạ","NOTIFY","PUSH_ALERT",Map.of("schemaVersion",1,"alertType","UNKNOWN_PERSON","severity","HIGH","message","Robot thấy người lạ.","recipientScope","HOUSE_MEMBERS"),120);}
+ // Patrol with an inline branch: CONTINUE runs the steps right after the CHECK_IF, onFalse skips to where the patrol goes on.
+ static Spec strangerBranch(){return new Spec("Người lạ?","CONDITION","CHECK_IF",Map.of("schemaVersion",1,"leftOperand","recognition_status","operator","EQ","rightOperand","UNKNOWN","onTrue","CONTINUE","onFalse","Tuần tra tiếp"),120);}
+ static Spec warn(){return new Spec("Cảnh báo bằng loa","EXECUTE_ACTION","PLAY_AUDIO",Map.of("schemaVersion",1,"mode","TTS","content","Bạn đang ở khu vực được giám sát."),30);}
+ static Spec patrolOn(){return new Spec("Tuần tra tiếp","CONDITION","WAIT",Map.of("schemaVersion",1,"durationSeconds",1),30);}
 
  Long mission(Spec... specs){
   var workflowId=new TransactionTemplate(manager).execute(tx->{
@@ -128,7 +138,9 @@ class MissionPersonEvidenceIntegrationTest {
  }
  Long started(Spec... specs){var id=mission(specs);execution.start(owner,id);return id;}
  GatewayCommand command(Long id){return commands.forMission(id).getLast();}
- JsonNode input(GatewayCommand c){var p=mqtt.prepare(c.getCommandId());assertThat(p).isNotNull();return json.readTree(p.payload()).path("input");}
+ JsonNode input(GatewayCommand c){var p=mqtt.prepare(commands.missionId(c.getCommandId()).orElseThrow());assertThat(p).isNotNull();
+  for(var cmd:json.readTree(p.payload()).path("commands"))if(cmd.path("commandId").asLong()==c.getCommandId())return cmd.path("input");
+  throw new AssertionError("Command thiếu trong WORKFLOW");}
  Long stepId(GatewayCommand c){return new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());}
  void upload(long mediaId,byte kind,int size) throws Exception {
   var bytes=new byte[size];bytes[0]=kind;
@@ -237,6 +249,46 @@ class MissionPersonEvidenceIntegrationTest {
   retained(ids[0],"UNKNOWN",14);
   assertThat(step(id,"Báo người lạ").status()).isEqualTo("COMPLETED");assertThat(alerts.count()).isEqualTo(alertsBefore+1);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
+ }
+
+ /** The batch the Robot is running ends at the CHECK_IF; the branch and the rest of the patrol follow as the next WORKFLOW message. */
+ List<GatewayCommand> nextBatch(Long id,int sentBefore){
+  var all=commands.forMission(id);var batch=all.subList(sentBefore,all.size());
+  var message=json.readTree(mqtt.prepare(id).payload());
+  assertThat(message.path("type").asText()).isEqualTo("WORKFLOW");
+  assertThat(message.path("commands")).extracting(n->n.path("commandId").asLong()).containsExactlyElementsOf(batch.stream().map(GatewayCommand::getCommandId).toList());
+  return batch;
+ }
+ @Test void aStrangerRunsTheBranchThenThePatrolGoesOn() throws Exception {
+  long alertsBefore=alerts.count();
+  var id=started(detect(),strangerBranch(),warn(),strangerAlert(),patrolOn());
+  assertThat(commands.forMission(id)).as("the Robot first runs up to the CHECK_IF").hasSize(1);
+  var c=command(id);var ids=ids(input(c));
+  upload(ids[0],(byte)'S',40000);
+  receive(result(id,c,withEvidence("USABLE_FACE",new long[]{ids[0]},40000),null));
+  assertThat(worker.analyze(stepId(c))).isTrue();
+  assertThat(step(id,"Người lạ?").status()).isEqualTo("COMPLETED");
+  var batch=nextBatch(id,1);
+  assertThat(batch).extracting(GatewayCommand::getAction).containsExactly("PLAY_AUDIO","WAIT");
+  assertThat(receive(result(id,batch.get(0),json.createObjectNode().put("action","PLAY_AUDIO").put("mode","TTS").put("backend","ESPEAK_NG_ALSA"),null))).contains("ACCEPTED");
+  assertThat(step(id,"Báo người lạ").status()).isEqualTo("COMPLETED");assertThat(alerts.count()).isEqualTo(alertsBefore+1);
+  assertThat(missionStatus(id)).as("back on the patrol").isEqualTo("RUNNING");
+  assertThat(receive(result(id,batch.get(1),json.createObjectNode().put("duration_seconds",1),null))).contains("ACCEPTED");
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");
+  assertThat(execution.detail(owner,id).steps()).extracting(MissionExecutionService.StepDetail::status).containsOnly("COMPLETED");
+ }
+ @Test void aKnownPersonSkipsTheBranchAndThePatrolGoesOn() throws Exception {
+  long alertsBefore=alerts.count();
+  var id=started(detect(),strangerBranch(),warn(),strangerAlert(),patrolOn());
+  var c=command(id);var ids=ids(input(c));
+  upload(ids[0],(byte)'a',40000);
+  receive(result(id,c,withEvidence("USABLE_FACE",new long[]{ids[0]},40000),null));
+  assertThat(worker.analyze(stepId(c))).isTrue();
+  var batch=nextBatch(id,1);
+  assertThat(batch).extracting(GatewayCommand::getAction).containsExactly("WAIT");
+  assertThat(step(id,"Cảnh báo bằng loa").status()).isEqualTo("SKIPPED");assertThat(step(id,"Báo người lạ").status()).isEqualTo("SKIPPED");
+  receive(result(id,batch.getFirst(),json.createObjectNode().put("duration_seconds",1),null));
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");assertThat(alerts.count()).isEqualTo(alertsBefore);
  }
 
  @Test void unverifiedEvidenceNeverAlertsAsAStranger() throws Exception {

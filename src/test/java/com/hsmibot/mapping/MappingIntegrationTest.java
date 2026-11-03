@@ -123,11 +123,30 @@ class MappingIntegrationTest {
    imported();var a=service.addZone(owner,mapId(hid),zone("A",rectangle(0,0,1,1),false));
    var b=service.addZone(owner,mapId(hid),zone("B",rectangle(2,0,1,1),false));
    fails(()->service.updateZone(owner,mapId(hid),b.zoneId(),new ZoneWrite("B","map",false,rectangle(0.5,0,1,1))),"ZONE_OVERLAP");
-   assertThat(service.updateZone(owner,mapId(hid),a.zoneId(),new ZoneWrite("Tên mới","map",false,rectangle(0,0,1,1))).zoneKey()).isEqualTo("A");
+   assertThat(service.updateZone(owner,mapId(hid),a.zoneId(),new ZoneWrite("Tên mới","map",false,rectangle(0,0,1,1))).zoneKey()).isEqualTo("ZONE_0001");
+ }
+ @Test void serverIssuesSequentialKeysAndDoesNotReuseDeletedNumbers() {
+   imported();var map=mapId(hid);
+   var first=service.addZone(owner,map,zone("ignored",rectangle(0,0,1,1),false));
+   var second=service.addZone(owner,map,zone("also-ignored",rectangle(2,0,1,1),false));
+   assertThat(List.of(first.zoneKey(),second.zoneKey())).containsExactly("ZONE_0001","ZONE_0002");
+   service.deleteZone(owner,map,second.zoneId());
+   assertThat(service.addZone(owner,map,zone("next",rectangle(2,0,1,1),false)).zoneKey()).isEqualTo("ZONE_0003");
+   var door=service.addEndpoint(owner,map,new EndpointCreate("CLIENT","Cửa","map",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO));
+   var dock=service.addEndpoint(owner,map,new EndpointCreate("CLIENT","Sạc","map",BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ZERO));
+   assertThat(List.of(door.endpointKey(),dock.endpointKey())).containsExactly("EP_0001","EP_0002");
+   service.deleteEndpoint(owner,map,dock.endpointId());
+   assertThat(service.addEndpoint(owner,map,new EndpointCreate("CLIENT","Mới","map",BigDecimal.ONE,BigDecimal.ZERO,BigDecimal.ZERO)).endpointKey()).isEqualTo("EP_0003");
+   assertThat(service.endpoints(owner,map).stream().map(EndpointView::endpointKey)).contains("EP_START");
+ }
+ @Test void importedNumberedKeyConsumesThatSequenceNumber() {
+   var yamlEps=file("endpointsYamlFile","map_id: map_test\nendpoints:\n  EP_0002: {x: 0, y: 0, yaw: 0, frame_id: map, endpoint_type: WAYPOINT}\n");
+   service.importMap(owner,hid,"Map test",pgm(),yaml(),yamlEps,zs());
+   assertThat(service.addEndpoint(owner,mapId(hid),new EndpointCreate("CLIENT","Tiếp","map",BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ZERO)).endpointKey()).isEqualTo("EP_0003");
  }
  @Test void endpointValidationAndKeys() {
    imported();var initial=service.endpoints(owner,mapId(hid)).getFirst();
-   fails(()->service.addEndpoint(owner,mapId(hid),new EndpointCreate("EP_START","Test","map",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO)),"DUPLICATE_KEY");
+   assertThat(service.addEndpoint(owner,mapId(hid),new EndpointCreate("EP_START","Test","map",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO)).endpointKey()).isEqualTo("EP_0001");
    fails(()->service.addEndpoint(owner,mapId(hid),new EndpointCreate("OUT","Test","map",BigDecimal.valueOf(100),BigDecimal.ZERO,BigDecimal.ZERO)),"COORDINATE_OUT_OF_BOUNDS");
    fails(()->service.updateEndpoint(owner,mapId(hid),initial.endpointId(),new EndpointWrite("Name","odom",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO)),"INVALID_MAP_METADATA");
    assertThat(service.updateEndpoint(owner,mapId(hid),initial.endpointId(),new EndpointWrite("Name","map",BigDecimal.ZERO,BigDecimal.ZERO,BigDecimal.ZERO)).endpointKey()).isEqualTo("EP_START");
@@ -143,6 +162,42 @@ class MappingIntegrationTest {
    fails(()->service.deleteEndpoint(owner,mapId(hid),a.endpointId()),"RESOURCE_IN_USE");
    service.deleteGroup(owner,mapId(hid),g.groupId());assertThat(service.endpoint(owner,mapId(hid),a.endpointId()).endpointId()).isEqualTo(a.endpointId());
    service.deleteEndpoint(owner,mapId(hid),a.endpointId());
+ }
+ @Test void zoneEndpointsKeepTheirPatrolOrderBelongToOneZoneAndAreReleasedWithTheZone() throws Exception {
+   imported();var map=mapId(hid);var a=service.endpoints(owner,map).getFirst();
+   var b=service.addEndpoint(owner,map,new EndpointCreate("B","B","map",BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ZERO));
+   var c=service.addEndpoint(owner,map,new EndpointCreate("C","C","map",BigDecimal.ONE,BigDecimal.ZERO,BigDecimal.ZERO));
+   var first=service.addZone(owner,map,zone("FIRST",rectangle(0,0,1,1),false));
+   var second=service.addZone(owner,map,zone("SECOND",rectangle(2,0,1,1),false));
+   assertThat(service.zoneEndpoints(owner,map,first.zoneId())).isEmpty();
+   // The Zone's shape is not checked: A lies outside FIRST.
+   var set=service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(c.endpointId(),a.endpointId())));
+   assertThat(set).extracting(EndpointView::endpointId).containsExactly(c.endpointId(),a.endpointId());
+   assertThat(set).extracting(EndpointView::zoneSequenceNo).containsExactly(1,2);
+   assertThat(service.endpoint(owner,map,a.endpointId()).zoneId()).isEqualTo(first.zoneId());
+   // A new list replaces the old order; a left-out Endpoint leaves the Zone.
+   service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(a.endpointId(),b.endpointId())));
+   assertThat(service.zoneEndpoints(owner,map,first.zoneId())).extracting(EndpointView::endpointId).containsExactly(a.endpointId(),b.endpointId());
+   assertThat(service.endpoint(owner,map,c.endpointId())).satisfies(v->{assertThat(v.zoneId()).isNull();assertThat(v.zoneSequenceNo()).isNull();});
+   fails(()->service.setZoneEndpoints(owner,map,second.zoneId(),new ZoneEndpoints(List.of(c.endpointId(),b.endpointId()))),"ENDPOINT_ZONE_CONFLICT");
+   assertThat(service.zoneEndpoints(owner,map,second.zoneId())).as("nothing changed").isEmpty();
+   fails(()->service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(a.endpointId(),a.endpointId()))),"INVALID_REQUEST");
+   fails(()->service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(Long.MAX_VALUE))),"ENDPOINT_NOT_FOUND");
+   fails(()->service.setZoneEndpoints(member,map,first.zoneId(),new ZoneEndpoints(List.of())),"HOUSE_OWNER_REQUIRED");
+   assertThat(service.zoneEndpoints(member,map,first.zoneId())).hasSize(2);
+   service.deleteZone(owner,map,first.zoneId());
+   assertThat(service.endpoint(owner,map,a.endpointId()).zoneId()).as("the Endpoints stay on the Map").isNull();
+   mvc.perform(put("/api/maps/"+map+"/zones/"+second.zoneId()+"/endpoints").header("Authorization","Bearer "+jwt.issue(owner))
+       .contentType("application/json").content("{\"endpointIds\":["+b.endpointId()+","+a.endpointId()+"]}"))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.data[1].endpointId").value(a.endpointId())).andExpect(jsonPath("$.data[1].zoneSequenceNo").value(2));
+   var seventeen=java.util.stream.LongStream.rangeClosed(1,17).mapToObj(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+   mvc.perform(put("/api/maps/"+map+"/zones/"+second.zoneId()+"/endpoints").header("Authorization","Bearer "+jwt.issue(owner))
+       .contentType("application/json").content("{\"endpointIds\":["+seventeen+"]}"))
+     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+   mvc.perform(get("/api/maps/"+map+"/zones/"+second.zoneId()+"/endpoints").header("Authorization","Bearer "+jwt.issue(member)))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2));
+   assertThat(service.setZoneEndpoints(owner,map,second.zoneId(),new ZoneEndpoints(List.of()))).isEmpty();
+   assertThat(service.endpoint(owner,map,b.endpointId()).zoneId()).isNull();
  }
  @Test void foreignHouseIdsCannotBeUsedInConfiguration(){
    imported();var other=houses.create(outsider,new HouseWrite("Khác",null,null)).house().houseId();

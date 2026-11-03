@@ -62,6 +62,8 @@ public class MqttContract {
         String action = out.path("action").asText();
         boolean valid = switch (action) {
             case "MOVE_TO_POINT" -> out.size() == 1;
+            case "PATROL_ZONE" -> out.propertyNames().equals(Set.of("action","person_detected","stops"))
+                    && out.path("person_detected").isBoolean() && patrolStops(out.path("stops"), out.path("person_detected").asBoolean());
             case "READ_ENVIRONMENT" -> out.propertyNames().equals(Set.of("action","sensors","sample_count","smoke","temperature","humidity","air_quality_raw"))
                     && sensors(out.path("sensors")) && integer(out.path("sample_count"), 1, 601, false)
                     && integer(out.path("smoke"), 0, 65535, true) && number(out.path("temperature"), -50, 150, true)
@@ -113,6 +115,26 @@ public class MqttContract {
                     || !number(m.path("face_score"), 0, 1, true)) return false;
         return true;
     }
+    public static final int PATROL_MAX_STOPS = 16;
+    private static final Set<String> PATROL_STOP = Set.of("smoke","temperature","humidity","air_quality_raw","person_count","media_id");
+    /**
+     * One entry per patrol waypoint, in order: its environment sample and person check (null where the Robot could not
+     * read them) and the uploaded image, which exists only where a person was seen.
+     */
+    private static boolean patrolStops(JsonNode stops, boolean detected) {
+        if (!stops.isArray() || stops.isEmpty() || stops.size() > PATROL_MAX_STOPS) return false;
+        boolean seen = false;
+        for (var s : stops) {
+            if (!s.isObject() || !s.propertyNames().equals(PATROL_STOP)
+                    || !integer(s.path("smoke"), 0, 65535, true) || !number(s.path("temperature"), -50, 150, true)
+                    || !number(s.path("humidity"), 0, 100, true) || !integer(s.path("air_quality_raw"), 0, 65535, true)
+                    || !integer(s.path("person_count"), 0, 1000, true) || !integer(s.path("media_id"), 1, Long.MAX_VALUE, true)) return false;
+            boolean person = s.path("person_count").isIntegralNumber() && s.path("person_count").asLong() > 0;
+            if (!s.path("media_id").isNull() && !person) return false;
+            seen |= person;
+        }
+        return seen == detected;
+    }
     public static final Set<String> SENSORS = Set.of("SMOKE","TEMPERATURE","HUMIDITY","AIR_QUALITY");
     public static final Set<String> VISION_MODES = Set.of("PERSON_DETECTION","FACE_DETECTION","FACE_RECOGNITION","MOTION");
     public static final Set<String> IMAGE_MIME = Set.of("image/jpeg");
@@ -149,6 +171,14 @@ public class MqttContract {
         return "SENSE_AND_DETECT".equals(c.getMissionStep().getStepType()) && "ANALYZE_VISION".equals(c.getAction())
                 && captureInput(c).path("on_detect").isObject();
     }
+    /** Every Media reserved for this command: its capture, its person evidence or one image per patrol waypoint. */
+    public java.util.List<Long> reservedMedia(GatewayCommand c) {
+        var input = captureInput(c); var ids = new java.util.ArrayList<Long>();
+        if (input.path("media_id").isIntegralNumber()) ids.add(input.path("media_id").asLong());
+        input.path("on_detect").path("media_ids").forEach(id -> ids.add(id.asLong()));
+        for (var w : input.path("waypoints")) if (w.path("media_id").isIntegralNumber()) ids.add(w.path("media_id").asLong());
+        return ids;
+    }
     public JsonNode captureInput(GatewayCommand c) {
         var stored = json.readTree(c.getPayload());
         return stored.has("type") ? stored.path("input") : stored;
@@ -176,6 +206,14 @@ public class MqttContract {
     }
     public String resultAck(GatewayCommand c) {
         return identity(c, "RESULT_ACK").put("status", "ACCEPTED").toString();
+    }
+    /** The whole Robot part of a Mission in one message: each element is the unchanged per-step COMMAND, in order. */
+    public String workflow(com.hsmibot.mission.entity.Mission m, java.util.List<GatewayCommand> commands) {
+        var n = json.createObjectNode().put("schemaVersion", 2).put("type", "WORKFLOW").put("robotId", ROBOT)
+                .put("missionId", m.getMissionId());
+        var list = n.putArray("commands");
+        for (var c : commands) list.add(json.readTree(command(c)));
+        return n.toString();
     }
     /** Exactly the common identity: a CANCEL can only stop the identified execution. */
     public String cancel(GatewayCommand c) {

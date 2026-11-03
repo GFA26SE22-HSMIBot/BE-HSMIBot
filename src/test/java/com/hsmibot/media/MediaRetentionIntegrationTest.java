@@ -48,8 +48,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Evidence retention offline (H2, mocked Storage/AI): only automatically captured Robot evidence expires; user
  * captures, face registration, pinned and unknown-origin media are kept; Storage failures keep metadata.
  */
+// Analysis is enabled (onDetect requires it); poll-ms of a day leaves only the immediate first poll, which fixture()
+// waits out, so the tests drive the worker themselves.
 @SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false",
-    "app.robot.gateway.shared-secret=retention-test-key","app.face.analysis.enabled=false"})
+    "app.robot.gateway.shared-secret=retention-test-key","app.face.analysis.enabled=true","app.face.analysis.poll-ms=86400000"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
 class MediaRetentionIntegrationTest {
  @Autowired AccountRepository accounts; @Autowired HouseRepository houses; @Autowired HouseMemberRepository members;
@@ -60,15 +62,19 @@ class MediaRetentionIntegrationTest {
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager; @Autowired FaceEvidenceAnalysisWorker worker;
  @Autowired MediaRetentionCleanup cleanup;
- @MockitoBean NavigationLease lease;
  @MockitoBean MqttWire wire;
  @MockitoBean SupabaseMediaStorage storage;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
  @MockitoBean FaceAiClient ai;
+ @Autowired @org.springframework.beans.factory.annotation.Qualifier("faceAnalysisScheduler") org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler poller;
  Long owner,memberAccount,house,robot;
  static final String FP="0123456789abcdef01234567";
 
+ /** The poller's single thread finishes its first poll before this no-op runs; the next poll is a day away. */
+ void awaitFirstPoll(){try{poller.getScheduledExecutor().submit(()->{}).get(30,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){throw new IllegalStateException(e);}}
+
  @BeforeEach void fixture(){
+  awaitFirstPoll();
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=account("owner");owner=a.getAccountId();var b=account("member");memberAccount=b.getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Retention house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
@@ -103,7 +109,9 @@ class MediaRetentionIntegrationTest {
   execution.start(owner,id);return id;
  }
  GatewayCommand command(Long id){return commands.forMission(id).getLast();}
- JsonNode input(GatewayCommand c){return json.readTree(mqtt.prepare(c.getCommandId()).payload()).path("input");}
+ JsonNode input(GatewayCommand c){var p=mqtt.prepare(commands.missionId(c.getCommandId()).orElseThrow());assertThat(p).isNotNull();
+  for(var cmd:json.readTree(p.payload()).path("commands"))if(cmd.path("commandId").asLong()==c.getCommandId())return cmd.path("input");
+  throw new AssertionError("Command thiếu trong WORKFLOW");}
  Long stepId(GatewayCommand c){return new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());}
  void upload(long mediaId,int size) throws Exception {
   mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,mediaId)

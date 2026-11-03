@@ -1,6 +1,7 @@
 package com.hsmibot.face.recognition;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -14,8 +15,8 @@ import java.time.Duration;
 import java.util.*;
 
 /**
- * Internal client of the CPU-only Python face service (ai-service/): SCRFD detection, five-point alignment and
- * MobileFaceNet embeddings. The service holds no gallery and makes no identity decision; matching happens here.
+ * Internal client of the AI Face service: SCRFD detection, alignment and w600k_mbf embeddings. The service holds no
+ * gallery and makes no identity decision; matching happens here.
  */
 @Component
 public class FaceAiClient {
@@ -28,16 +29,25 @@ public class FaceAiClient {
         public UnavailableException(String code) { super(code); }
     }
     private final String baseUrl;
+    private final String token;
     private final JsonMapper json;
     private final RestClient client;
 
+    /** Backward-compatible constructor used by unit tests and non-Spring callers. */
+    public FaceAiClient(String baseUrl, int connectMs, int readMs, JsonMapper json) {
+        this(baseUrl, "", connectMs, readMs, json);
+    }
+
+    @Autowired
     public FaceAiClient(@Value("${app.face.ai.url:}") String baseUrl,
+                        @Value("${app.face.ai.token:}") String token,
                         @Value("${app.face.ai.connect-timeout-ms:2000}") int connectMs,
                         @Value("${app.face.ai.read-timeout-ms:20000}") int readMs, JsonMapper json) {
         var url = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
         if (!url.isEmpty() && !url.matches("https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?"))
             throw new IllegalStateException("FACE_AI_URL must be an http(s) origin without path or credentials");
         this.baseUrl = url;
+        this.token = token == null ? "" : token.trim();
         this.json = json;
         var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectMs)).build());
         factory.setReadTimeout(Duration.ofMillis(readMs));
@@ -51,8 +61,10 @@ public class FaceAiClient {
         if (image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES) throw new UnavailableException("EVIDENCE_UNREADABLE");
         byte[] body;
         try {
-            body = client.post().uri(baseUrl + "/v1/faces/analyze").contentType(MediaType.parseMediaType(contentType))
-                    .body(image).retrieve().body(byte[].class);
+            var request = client.post().uri(baseUrl + "/v1/faces/analyze")
+                    .contentType(MediaType.parseMediaType(contentType));
+            if (!token.isEmpty()) request.header("Authorization", "Bearer " + token);
+            body = request.body(image).retrieve().body(byte[].class);
         } catch (RuntimeException e) {
             throw new UnavailableException("AI_UNAVAILABLE");
         }

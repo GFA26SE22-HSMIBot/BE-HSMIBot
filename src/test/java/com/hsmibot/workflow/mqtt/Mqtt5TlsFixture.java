@@ -24,6 +24,10 @@ final class Mqtt5TlsFixture implements AutoCloseable {
     private int messageId=100;
     final java.util.List<String> trace=new java.util.concurrent.CopyOnWriteArrayList<>();
     final BlockingQueue<Published> published=new LinkedBlockingQueue<>();
+    /** SUBACK reason code for every requested topic: 1 grants QoS 1, 0x87 is "Not authorized". */
+    volatile int subackReasonCode=1;
+    /** When set, the SUBACK is held until the test counts this down. */
+    volatile CountDownLatch subackGate;
 
     Mqtt5TlsFixture(Path directory) throws Exception {
         Path store=directory.resolve("fixture.p12");
@@ -55,7 +59,9 @@ final class Mqtt5TlsFixture implements AutoCloseable {
                 else if(kind==8){
                     var in=new DataInputStream(new ByteArrayInputStream(p.body()));int id=in.readUnsignedShort();skipProperties(in);
                     var ack=new ByteArrayOutputStream();var out=new DataOutputStream(ack);out.writeShort(id);out.writeByte(0);
-                    while(in.available()>0){in.readUTF();in.readUnsignedByte();out.writeByte(1);} send(0x90,ack.toByteArray());
+                    while(in.available()>0){in.readUTF();in.readUnsignedByte();out.writeByte(subackReasonCode);}
+                    trace.add("subscribe");var gate=subackGate;if(gate!=null&&!gate.await(10,TimeUnit.SECONDS))throw new IOException("SUBACK gate timeout");
+                    send(0x90,ack.toByteArray());trace.add("suback");
                 }else if(kind==3){
                     var in=new DataInputStream(new ByteArrayInputStream(p.body()));String topic=in.readUTF();int id=in.readUnsignedShort();skipProperties(in);
                     published.put(new Published(topic,new String(in.readAllBytes(),StandardCharsets.UTF_8)));

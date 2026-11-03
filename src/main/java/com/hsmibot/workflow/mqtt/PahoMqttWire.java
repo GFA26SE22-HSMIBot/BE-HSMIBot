@@ -98,8 +98,10 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
             client.subscribe(subscriptions,null,new MqttActionListener() {
                 @Override public void onSuccess(IMqttToken token) {
                     subscribed=commandSubscriptionsGranted(token.getGrantedQos());
-                    if (!subscribed) log.error("MQTT subscription denied or QoS 1 unavailable");
-                    else if (token.getGrantedQos()[2]>=0x80) log.warn("MQTT telemetry subscription denied; robot status unavailable");
+                    if (!subscribed) { log.error("MQTT subscription denied or QoS 1 unavailable"); return; }
+                    // deploy/verify-backend-mqtt.sh waits for this exact line after every deployment.
+                    log.info("MQTT command subscriptions granted");
+                    if (token.getGrantedQos()[2]>=0x80) log.warn("MQTT telemetry subscription denied; robot status unavailable");
                 }
                 @Override public void onFailure(IMqttToken token,Throwable error) { subscribed=false; log.error("MQTT subscription failed"); }
             },null);

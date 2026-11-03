@@ -10,6 +10,9 @@ RUN chmod +x mvnw \
 
 FROM eclipse-temurin:21-jre-jammy
 
+ARG GIT_SHA=development
+LABEL org.opencontainers.image.revision=$GIT_SHA
+
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=20 -Djava.security.egd=file:/dev/./urandom"
 WORKDIR /app
 

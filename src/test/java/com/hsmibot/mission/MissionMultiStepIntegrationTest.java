@@ -52,7 +52,7 @@ class MissionMultiStepIntegrationTest {
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
- @MockitoBean NavigationLease lease; // owns no PostgreSQL advisory session in this offline suite
+ @Autowired MqttCancelPublisher cancels;
  @MockitoBean MqttWire wire;
  @MockitoBean com.hsmibot.media.service.SupabaseMediaStorage storage;
  @Autowired com.hsmibot.media.service.MediaUploadService uploads;
@@ -85,9 +85,6 @@ class MissionMultiStepIntegrationTest {
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
   when(wire.ready()).thenReturn(true);
   when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-  var requested=configurations.request(owner,house,robot);
-  var claim=configurations.claim(robot,requested.requestId());
-  configurations.acknowledge(robot,claim.requestId(),new com.hsmibot.configsync.api.ConfigurationSyncDtos.Ack(robot,claim.requestId(),claim.configVersion(),claim.configVersion(),"APPLIED",claim.snapshotSha256(),null));
  }
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
 
@@ -114,8 +111,14 @@ class MissionMultiStepIntegrationTest {
  String missionStatus(Long id){return service.get(owner,id).status();}
  Map<Long,String> taskStatus(Long id){var r=new LinkedHashMap<Long,String>();for(var t:execution.detail(owner,id).tasks())r.put(t.id(),t.status());return r;}
  void robotResult(Long id,GatewayCommand c,boolean success,String error){deliver(c);report(id,c,success,error);}
+ /** The first delivery publishes the Mission's WORKFLOW message; later commands of that batch were sent with it. */
  void deliver(GatewayCommand c){
-  if("MOVE_TO_POINT".equals(c.getAction()))assertThat(mqtt.prepareNavigation(c.getCommandId())).isNotNull();else assertThat(mqtt.prepare(c.getCommandId())).isNotNull();
+  if("QUEUED".equals(commands.findById(c.getCommandId()).orElseThrow().getStatus()))assertThat(mqtt.prepare(commands.missionId(c.getCommandId()).orElseThrow())).isNotNull();
+ }
+ /** The COMMAND exactly as it travels inside the WORKFLOW message. */
+ tools.jackson.databind.JsonNode publish(GatewayCommand c){
+  deliver(c);
+  return new TransactionTemplate(manager).execute(tx->json.readTree(contract.command(commands.findById(c.getCommandId()).orElseThrow())));
  }
  void report(Long id,GatewayCommand c,boolean success,String error){
   boolean nav="MOVE_TO_POINT".equals(c.getAction());
@@ -144,13 +147,18 @@ class MissionMultiStepIntegrationTest {
   assertThat(taskStatus(id).values()).containsOnly("COMPLETED");
   assertThat(json.readTree(detail.context()).path("steps").size()).isEqualTo(2);
  }
- @Test void robotStepsRunOneAtATimeWithBackendStepsInBetween(){
+ @Test void robotStepsAreSentTogetherOnceAndBackendStepsRunInOrder(){
   var id=started(waitStep("Chờ 1"),log("Ghi giữa"),waitStep("Chờ 2"));
-  assertThat(sent(id)).hasSize(1);assertThat(stepStatus(id)).containsExactly(entry("Chờ 1","QUEUED"),entry("Ghi giữa","PENDING"),entry("Chờ 2","PENDING"));
-  robotResult(id,last(id),true,null);
-  assertThat(sent(id)).hasSize(2);assertThat(missionStatus(id)).isEqualTo("RUNNING");
-  assertThat(stepStatus(id)).containsExactly(entry("Chờ 1","COMPLETED"),entry("Ghi giữa","COMPLETED"),entry("Chờ 2","QUEUED"));
-  robotResult(id,last(id),true,null);
+  assertThat(sent(id)).hasSize(2);assertThat(stepStatus(id)).containsExactly(entry("Chờ 1","QUEUED"),entry("Ghi giữa","PENDING"),entry("Chờ 2","QUEUED"));
+  var publication=mqtt.prepare(id);assertThat(publication.expirySeconds()).isEqualTo(1);
+  var message=json.readTree(publication.payload());
+  assertThat(message.path("type").asText()).isEqualTo("WORKFLOW");assertThat(message.path("missionId").asLong()).isEqualTo(id);
+  assertThat(message.path("commands")).extracting(n->n.path("commandId").asLong()).containsExactly(sent(id).get(0).getCommandId(),sent(id).get(1).getCommandId());
+  assertThat(mqtt.prepare(id)).as("nothing is resent inside the retry window").isNull();
+  var first=sent(id).getFirst();report(id,first,true,null);
+  assertThat(missionStatus(id)).isEqualTo("RUNNING");
+  assertThat(stepStatus(id)).containsExactly(entry("Chờ 1","COMPLETED"),entry("Ghi giữa","COMPLETED"),entry("Chờ 2","DISPATCHED"));
+  report(id,last(id),true,null);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");assertThat(stepStatus(id).values()).containsOnly("COMPLETED");
   assertThat(sent(id)).extracting(GatewayCommand::getStatus).containsOnly("ACKED");
   assertThat(json.readTree(execution.detail(owner,id).context()).path("steps").size()).isEqualTo(3);
@@ -188,12 +196,42 @@ class MissionMultiStepIntegrationTest {
   assertThat(checked.status()).isEqualTo("FAILED");assertThat(checked.errorMessage()).startsWith("CONDITION_OPERAND_NOT_FOUND");
   assertThat(stepStatus(id).get("Báo cháy")).isEqualTo("SKIPPED");
  }
- @Test void aRequiredRobotFailureStopsTheMissionAndNothingElseIsDispatched(){
+ @Test void aRequiredRobotFailureStopsTheMissionAndCancelsTheQueuedRobotSteps(){
   var id=started(waitStep("Chờ"),alert("Báo cháy"),waitStep("Chờ 2"));
-  robotResult(id,last(id),false,"WAIT_FAILED");
-  assertThat(missionStatus(id)).isEqualTo("FAILED");assertThat(sent(id)).hasSize(1);
+  var first=sent(id).getFirst();var second=last(id);
+  robotResult(id,first,false,"WAIT_FAILED");
+  assertThat(missionStatus(id)).isEqualTo("FAILED");assertThat(sent(id)).hasSize(2);
   assertThat(stepStatus(id)).containsExactly(entry("Chờ","FAILED"),entry("Báo cháy","SKIPPED"),entry("Chờ 2","SKIPPED"));
   assertThat(alerts.findAll().stream().filter(a->a.getHouse()!=null&&a.getHouse().getHouseId().equals(house))).isEmpty();
+  assertThat(cancels.pending(second.getCommandId())).as("the Robot still holds the queued step").isTrue();
+  assertThat(cancels.pending(first.getCommandId())).isFalse();
+  // The Robot's report for the queued step is acknowledged without reopening the Mission.
+  report(id,second,false,"PREVIOUS_STEP_FAILED");
+  assertThat(missionStatus(id)).isEqualTo("FAILED");assertThat(stepStatus(id).get("Chờ 2")).isEqualTo("SKIPPED");
+  assertThat(commands.findById(second.getCommandId()).orElseThrow().getStatus()).isEqualTo("ACKED");
+ }
+ @Test void aQueuedCommandExpiringAfterTheMissionEndedNeverReopensIt(){
+  var id=started(waitStep("Chờ"),waitStep("Chờ 2"));
+  var first=sent(id).getFirst();var second=last(id);
+  robotResult(id,first,false,"WAIT_FAILED");
+  new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(second.getCommandId()).orElseThrow().setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));
+  assertThat(mqtt.prepare(id)).isNull();
+  assertThat(missionStatus(id)).isEqualTo("FAILED");
+  assertThat(commands.findById(second.getCommandId()).orElseThrow().getStatus()).isEqualTo("EXPIRED");
+ }
+ @Test void mediaReservedForStepsThatNeverRunIsReleased(){
+  var snapshot=Map.<String,Object>of("schemaVersion",1,"mode","SNAPSHOT");
+  var id=started(waitStep("Chờ"),step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",snapshot));
+  var capture=last(id);long mediaId=contract.captureMediaId(capture);
+  robotResult(id,sent(id).getFirst(),false,"WAIT_FAILED");
+  assertThat(media.findById(mediaId).orElseThrow().getUploadStatus()).isEqualTo("PENDING");
+  report(id,capture,false,"PREVIOUS_STEP_FAILED");
+  assertThat(media.findById(mediaId).orElseThrow().getUploadStatus()).isEqualTo("FAILED");
+  var unsent=started(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",snapshot));
+  long unsentMedia=contract.captureMediaId(last(unsent));
+  execution.cancel(owner,unsent,null);
+  assertThat(missionStatus(unsent)).isEqualTo("CANCELLED");
+  assertThat(media.findById(unsentMedia).orElseThrow().getUploadStatus()).isEqualTo("FAILED");
  }
  @Test void aFailureInsideANonRequiredTaskSkipsItsRemainderAndTheMissionContinues(){
   var id=started(inTask(waitStep("Chờ tùy chọn"),1,false),inTask(log("Trong task tùy chọn"),1,false),inTask(log("Task bắt buộc"),2,true));
@@ -202,12 +240,41 @@ class MissionMultiStepIntegrationTest {
   assertThat(stepStatus(id)).containsExactly(entry("Chờ tùy chọn","FAILED"),entry("Trong task tùy chọn","SKIPPED"),entry("Task bắt buộc","COMPLETED"));
   assertThat(taskStatus(id).values()).containsExactly("FAILED","COMPLETED");
  }
- @Test void cancelDuringAnEarlierRobotStepNeverDispatchesTheNextStep(){
+ void removeDoor(){
+  new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findAll().stream().filter(e->"EP_DOOR".equals(e.getEndpointKey())&&e.getMap().getHouse().getHouseId().equals(house))
+   .forEach(e->e.setStatus("INACTIVE")));
+ }
+ String error(Long id,String name){return execution.detail(owner,id).steps().stream().filter(s->name.equals(name(s))).findFirst().orElseThrow().errorMessage();}
+ /** The batch after a CHECK_IF is built inside the Robot-result transaction; a step that can no longer be prepared must not lose that result. */
+ @Test void aRobotStepThatCanNoLongerBePreparedAfterACheckIfFailsWithoutLosingTheRobotResult(){
+  var id=started(waitStep("Chờ"),check("Kiểm tra","duration_seconds","EQ",1,"CONTINUE","END"),move("Tới cửa"),waitStep("Không chạy"));
+  assertThat(sent(id)).as("the first batch stops before the CHECK_IF").hasSize(1);
+  removeDoor(); // validated at start, gone by the time the CHECK_IF branch is sent
+  robotResult(id,last(id),true,null); // still committed and ACCEPTED
+  assertThat(missionStatus(id)).isEqualTo("FAILED");assertThat(sent(id)).hasSize(1);
+  assertThat(stepStatus(id)).containsExactly(entry("Chờ","COMPLETED"),entry("Kiểm tra","COMPLETED"),entry("Tới cửa","FAILED"),entry("Không chạy","SKIPPED"));
+  assertThat(error(id,"Tới cửa")).contains("Endpoint");
+ }
+ @Test void aLaterStepThatCanNoLongerBePreparedEndsTheBatchAndFailsOnlyWhenReached(){
+  var id=started(waitStep("Chờ"),check("Kiểm tra","duration_seconds","EQ",1,"CONTINUE","END"),waitStep("Chụp"),
+   inTask(move("Tới cửa"),2,false),inTask(waitStep("Tuần tra tiếp"),3,true));
+  removeDoor();
+  robotResult(id,last(id),true,null);
+  assertThat(sent(id)).extracting(GatewayCommand::getAction).as("the earlier step of the branch still goes to the Robot").containsExactly("WAIT","WAIT");
+  assertThat(stepStatus(id)).containsEntry("Chụp","QUEUED").containsEntry("Tới cửa","PENDING");
+  robotResult(id,last(id),true,null);
+  assertThat(stepStatus(id)).containsEntry("Tới cửa","FAILED").containsEntry("Tuần tra tiếp","QUEUED");
+  assertThat(missionStatus(id)).as("the failed Task is optional").isEqualTo("RUNNING");
+  robotResult(id,last(id),true,null);
+  assertThat(missionStatus(id)).isEqualTo("COMPLETED");assertThat(taskStatus(id).values()).containsExactly("COMPLETED","FAILED","COMPLETED");
+ }
+ @Test void cancelDuringAnEarlierRobotStepCancelsTheQueuedOnes(){
   var id=started(waitStep("Chờ 1"),waitStep("Chờ 2"));
-  var first=last(id);deliver(first);
+  var first=sent(id).getFirst();deliver(first);
   execution.cancel(owner,id,"dừng");assertThat(missionStatus(id)).isEqualTo("CANCEL_REQUESTED");
+  assertThat(sent(id)).allMatch(c->cancels.pending(c.getCommandId()));
   report(id,first,true,null);
-  assertThat(missionStatus(id)).isEqualTo("CANCELLED");assertThat(sent(id)).hasSize(1);
+  assertThat(missionStatus(id)).isEqualTo("CANCELLED");assertThat(sent(id)).hasSize(2);
   assertThat(stepStatus(id)).containsExactly(entry("Chờ 1","COMPLETED"),entry("Chờ 2","CANCELLED"));
  }
  @Test void startValidatesEveryStepBeforeAnythingRuns(){
@@ -227,39 +294,42 @@ class MissionMultiStepIntegrationTest {
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("MQTT");
   assertThat(missionStatus(id)).isEqualTo("QUEUED");
  }
- @Test void aNavigationAfterARobotResultIsArmedAfterCommitOnTheLeaseScheduler(){
+ @Test void navigationStepsTravelInTheWorkflowMessageWithoutALease(){
   var id=started(move("Tới cửa"),log("Đến nơi"),move("Quay lại"));
-  var first=last(id);verify(lease).start(id,first.getCommandId(),30);
-  robotResult(id,first,true,null);
-  var second=last(id);assertThat(second.getCommandId()).isNotEqualTo(first.getCommandId());
-  // Poll recorded invocations: verify(timeout) holds the mock and would delay the scheduler thread's call.
-  await(()->invoked("start",id,second.getCommandId()));
-  var calls=mockingDetails(lease).getInvocations().stream().map(i->i.getMethod().getName()).toList();
-  assertThat(calls.lastIndexOf("stopMission")).as("previous lease released before arming").isLessThan(calls.lastIndexOf("start"));
-  verify(lease).start(id,second.getCommandId(),30);
-  assertThat(stepStatus(id)).containsExactly(entry("Tới cửa","COMPLETED"),entry("Đến nơi","COMPLETED"),entry("Quay lại","QUEUED"));
-  robotResult(id,second,true,null);
+  assertThat(sent(id)).hasSize(2);
+  var message=json.readTree(mqtt.prepare(id).payload());
+  for(var command:message.path("commands")){
+   assertThat(command.path("action").asText()).isEqualTo("MOVE_TO_POINT");
+   assertThat(command.path("input").toString()).isEqualTo("{\"x\":1.4,\"y\":2.0,\"yaw\":0.5,\"timeout_seconds\":30,\"frame_id\":\"map\",\"max_speed\":0.1}");
+  }
+  var first=sent(id).getFirst();var second=last(id);
+  assertThat(second.getExpiresAt()).as("the queued step waits for the first").isAfter(first.getExpiresAt());
+  // After COMMAND_ACK nothing is resent, even once the retry window has passed.
+  for(var c:sent(id)){
+   Long stepId=new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());
+   var ack=json.createObjectNode().put("schemaVersion",2).put("type","COMMAND_ACK").put("robotId","hsmibot").put("commandId",c.getCommandId())
+    .put("missionId",id).put("missionStepId",stepId).put("status","RECEIVED");
+   assertThat(mqtt.receive(contract.parse(ack.toString().getBytes(),"COMMAND_ACK"))).isNull();
+  }
+  new TransactionTemplate(manager).executeWithoutResult(tx->commands.forMission(id).forEach(c->c.setDeliveredAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1))));
+  assertThat(mqtt.prepare(id)).isNull();
+  assertThat(sent(id)).extracting(GatewayCommand::getStatus).containsOnly("RECEIVED");
+  report(id,first,true,null);
+  assertThat(stepStatus(id)).containsExactly(entry("Tới cửa","COMPLETED"),entry("Đến nơi","COMPLETED"),entry("Quay lại","DISPATCHED"));
+  report(id,second,true,null);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
  }
- @Test void aNavigationThatCannotBeArmedFailsWithoutEverBeingPublished(){
-  var id=started(move("Tới cửa"),move("Quay lại"));
-  var first=last(id);
-  doThrow(new com.hsmibot.common.api.ApiException(org.springframework.http.HttpStatus.CONFLICT,"NAVIGATION_NOT_ARMED","busy"))
-   .when(lease).start(eq(id),longThat(c->!c.equals(first.getCommandId())),anyInt());
-  robotResult(id,first,true,null);
-  var second=last(id);
-  await(()->"FAILED".equals(missionStatus(id)));
-  assertThat(commands.findById(second.getCommandId()).orElseThrow().getStatus()).isEqualTo("CANCELED");
-  assertThat(commands.findById(second.getCommandId()).orElseThrow().getAttempts()).isZero();
-  assertThat(execution.detail(owner,id).steps().get(1).errorMessage()).isEqualTo("NAVIGATION_NOT_ARMED");
- }
- @Test void expiredAuthorityAtTheNextNavigationFailsThatStepInsteadOfDispatching(){
-  var id=started(move("Tới cửa"),move("Quay lại"));
-  var first=last(id);deliver(first);
+ @Test void navigationStillNeedsTheReviewedAuthorityWindowAtStart(){
   settings.setNavigationAuthorityUntil(Instant.now().minusSeconds(1));
-  report(id,first,true,null);
-  assertThat(missionStatus(id)).isEqualTo("FAILED");assertThat(sent(id)).hasSize(1);
-  assertThat(execution.detail(owner,id).steps().get(1).errorMessage()).contains("Điều hướng MQTT");
+  var id=mission(move("Tới cửa"));
+  assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
+  assertThat(missionStatus(id)).isEqualTo("QUEUED");assertThat(sent(id)).isEmpty();
+ }
+ @Test void navigationDoesNotNeedSyncNowAndUsesTheCurrentEndpoint(){
+  new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findAll().stream().filter(e->"EP_DOOR".equals(e.getEndpointKey())&&e.getMap().getHouse().getHouseId().equals(house))
+   .forEach(e->e.setPositionX(new BigDecimal("2.5"))));
+  var id=started(move("Tới cửa"));
+  assertThat(json.readTree(mqtt.prepare(id).payload()).path("commands").get(0).path("input").path("x").asDouble()).isEqualTo(2.5);
  }
  @Test void aSeededNavigationRetryCountIsIgnoredLikeBeforeButWaitStillRequiresZero(){
   var nav=workflow(move("Tới cửa"));var wait=workflow(waitStep("Chờ"));
@@ -267,16 +337,16 @@ class MissionMultiStepIntegrationTest {
    .filter(d->List.of(nav,wait).contains(d.getWorkflowTask().getWorkflow().getWorkflowId())).forEach(d->d.setRetryCount(1)));
   var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","PATROL",0,"MANUAL",null,null,nav)).id();
   execution.start(owner,id);
-  assertThat(missionStatus(id)).isEqualTo("RUNNING");verify(lease).start(eq(id),anyLong(),eq(30));
+  assertThat(missionStatus(id)).isEqualTo("RUNNING");assertThat(sent(id)).hasSize(1);
   execution.cancel(owner,id,null);
   var waiting=service.create(owner,house,new MissionDtos.Create(robot,"Wait","PATROL",0,"MANUAL",null,null,wait)).id();
   assertThatThrownBy(()->execution.start(owner,waiting)).hasMessageContaining("retry");
  }
- @Test void aNeverArmedNavigationCommandExpiresUnpublishedThroughTheOutbox(){
+ @Test void anUnsentCommandThatExpiresCancelsTheMissionThroughTheOutbox(){
   var id=started(log("Ghi"),move("Tới cửa"));
   var c=last(id);
   new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(c.getCommandId()).orElseThrow().setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));
-  assertThat(mqtt.prepare(c.getCommandId())).isNull();
+  assertThat(mqtt.prepare(id)).isNull();
   assertThat(missionStatus(id)).isEqualTo("CANCELLED");
   assertThat(commands.findById(c.getCommandId()).orElseThrow().getStatus()).isEqualTo("EXPIRED");
  }
@@ -286,19 +356,15 @@ class MissionMultiStepIntegrationTest {
   var executable=new TreeMap<String,Boolean>();var owners=new HashMap<String,String>();
   for(var type:body)for(var action:type.path("actions")){executable.put(action.path("action").asText(),action.path("executable").asBoolean());owners.put(action.path("action").asText(),action.path("owner").asText());}
   assertThat(executable).hasSize(12);
-  assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
+  assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","PATROL_ZONE","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
    "READ_ENVIRONMENT","ANALYZE_VISION","PLAY_AUDIO","CAPTURE_MEDIA");
-  assertThat(owners).containsEntry("CHECK_IF","BACKEND").containsEntry("WAIT","ROBOT").containsEntry("PUSH_ALERT","BACKEND").containsEntry("MOVE_TO_POINT","ROBOT");
+  assertThat(owners).containsEntry("CHECK_IF","BACKEND").containsEntry("WAIT","ROBOT").containsEntry("PUSH_ALERT","BACKEND").containsEntry("MOVE_TO_POINT","ROBOT").containsEntry("PATROL_ZONE","ROBOT");
  }
 
- boolean invoked(String method,Object... args){
-  return mockingDetails(lease).getInvocations().stream().anyMatch(i->i.getMethod().getName().equals(method)&&Arrays.asList(i.getArguments()).subList(0,args.length).equals(Arrays.asList(args)));
- }
  static Spec environment(String name){return step(name,"SENSE_AND_DETECT","READ_ENVIRONMENT",Map.of("schemaVersion",1,"sensors",List.of("SMOKE","TEMPERATURE"),"durationSeconds",5,"sampleIntervalMs",500));}
  /** Delivers the robot command through the WAIT outbox and answers it with the given success output. */
  tools.jackson.databind.JsonNode sense(Long id,GatewayCommand c,tools.jackson.databind.node.ObjectNode output){
-  var publication=mqtt.prepare(c.getCommandId());assertThat(publication).isNotNull();
-  var sent=json.readTree(publication.payload());
+  var sent=publish(c);
   var stepId=new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());
   var n=json.createObjectNode().put("schemaVersion",2).put("type","STEP_RESULT").put("robotId","hsmibot").put("commandId",c.getCommandId())
    .put("missionId",id).put("missionStepId",stepId).put("status","SUCCEEDED");n.set("output",output);n.putNull("error");
@@ -322,8 +388,7 @@ class MissionMultiStepIntegrationTest {
  }
  @Test void visionCommandClampsItsWaitAndRejectsAnotherActionsOutput(){
   var id=started(step("Có người?","SENSE_AND_DETECT","ANALYZE_VISION",Map.of("schemaVersion",1,"mode","PERSON_DETECTION","minConfidence",0.5)));
-  var c=last(id);var publication=mqtt.prepare(c.getCommandId());
-  var input=json.readTree(publication.payload()).path("input");
+  var c=last(id);var input=publish(c).path("input");
   assertThat(input.path("timeout_seconds").asInt()).as("Step timeout 120 s is clamped").isEqualTo(30);
   assertThat(input.path("min_confidence").asDouble()).isEqualTo(0.5);assertThat(input.has("max_age_seconds")).isFalse();
   var stepId=new TransactionTemplate(manager).execute(tx->commands.findById(c.getCommandId()).orElseThrow().getMissionStep().getMissionStepId());
@@ -359,7 +424,7 @@ class MissionMultiStepIntegrationTest {
  }
  @Test void captureSnapshotReservesStepMediaAndCompletesOnlyForThatMedia() throws Exception {
   var id=started(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("schemaVersion",1,"mode","SNAPSHOT")));
-  var c=last(id);var input=json.readTree(mqtt.prepare(c.getCommandId()).payload()).path("input");
+  var c=last(id);var input=publish(c).path("input");
   long mediaId=input.path("media_id").asLong();
   assertThat(input.path("mode").asText()).isEqualTo("SNAPSHOT");assertThat(input.has("duration_seconds")).isFalse();
   new TransactionTemplate(manager).executeWithoutResult(tx->{
@@ -413,11 +478,15 @@ class MissionMultiStepIntegrationTest {
    assertThatThrownBy(()->execution.start(owner,m)).as(bad.toString()).hasMessageContaining("Quay");execution.cancel(owner,m,null);
   }
  }
- @Test void startValidationReservesNoMediaForStepsThatHaveNotRun(){
+ @Test void mediaIsReservedOnceWhenTheWorkflowIsSent(){
   long before=media.count();
+  var rejected=mission(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("schemaVersion",1,"mode","SNAPSHOT")),step("Còi","EXECUTE_ACTION","PLAY_AUDIO",Map.of("schemaVersion",1,"mode","SIREN")));
+  assertThatThrownBy(()->execution.start(owner,rejected)).hasMessageContaining("Còi");
+  assertThat(media.count()).as("a rejected start reserves nothing").isEqualTo(before);
+  execution.cancel(owner,rejected,null);
   var id=started(environment("Đọc khói"),step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("schemaVersion",1,"mode","SNAPSHOT")));
-  assertThat(media.count()).as("only dispatch reserves media").isEqualTo(before);
-  sense(id,last(id),readings(10));
+  assertThat(media.count()).isEqualTo(before+1);
+  sense(id,sent(id).getFirst(),readings(10));
   assertThat(media.count()).isEqualTo(before+1);
  }
  @Test void captureUploadFailureCommitsAndTheSameMediaCanBeRetried() throws Exception {

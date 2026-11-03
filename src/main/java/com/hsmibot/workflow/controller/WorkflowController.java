@@ -32,12 +32,17 @@ public class WorkflowController {
  @PostMapping @Operation(operationId="createWorkflow",summary="Tạo Workflow DRAFT")
  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Đã tạo",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"workflowId\":1,\"versionNo\":1,\"status\":\"DRAFT\"}}")))
  public ResponseEntity<ApiResponse<WorkflowView>> create(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@Valid @RequestBody WorkflowWrite body){return ResponseEntity.status(201).body(ApiResponse.of(service.create(id(jwt),houseId,body)));}
+ @PostMapping("/composite") @Operation(operationId="createCompositeWorkflow",summary="Tạo Workflow trọn gói (kèm Tasks và Steps)")
+ @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Đã tạo Workflow trọn gói",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"workflowId\":1,\"versionNo\":1,\"status\":\"DRAFT\",\"tasks\":[]}}")))
+ public ResponseEntity<ApiResponse<WorkflowView>> createComposite(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@Valid @RequestBody WorkflowCompositeWrite body){return ResponseEntity.status(201).body(ApiResponse.of(service.createComposite(id(jwt),houseId,body)));}
  @GetMapping @Operation(operationId="listHouseWorkflows",summary="Danh sách Workflow")
  public ApiResponse<PageView<WorkflowView>> list(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@RequestParam(required=false) WorkflowStatus status,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size){return ApiResponse.of(service.list(id(jwt),houseId,status,page,size));}
  @GetMapping("/{workflowId}") @Operation(operationId="getWorkflowDefinition",summary="Xem toàn bộ Workflow")
  public ApiResponse<WorkflowView> get(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@PathVariable Long workflowId){return ApiResponse.of(service.get(id(jwt),houseId,workflowId));}
  @PutMapping("/{workflowId}") @Operation(operationId="updateWorkflow",summary="Sửa Workflow DRAFT")
  public ApiResponse<WorkflowView> update(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@PathVariable Long workflowId,@Valid @RequestBody WorkflowWrite body){return ApiResponse.of(service.update(id(jwt),houseId,workflowId,body));}
+ @PutMapping("/{workflowId}/composite") @Operation(operationId="updateCompositeWorkflow",summary="Sửa Workflow trọn gói (kèm Tasks và Steps)")
+ public ApiResponse<WorkflowView> updateComposite(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@PathVariable Long workflowId,@Valid @RequestBody WorkflowCompositeWrite body){return ApiResponse.of(service.updateComposite(id(jwt),houseId,workflowId,body));}
  @DeleteMapping("/{workflowId}") @Operation(operationId="deleteWorkflow",summary="Xóa Workflow DRAFT")
  public ApiResponse<Deleted> delete(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@PathVariable Long workflowId){return ApiResponse.of(service.delete(id(jwt),houseId,workflowId));}
  @PostMapping("/{workflowId}/versions") @Operation(operationId="createWorkflowVersion",summary="Tạo version mới")
