@@ -10,11 +10,28 @@ concurrency:
   group: deploy-be-production
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  checks:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    uses: ./.github/workflows/ci.yml
+    with:
+      revision: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+
+  rollout-gate:
+    needs: checks
+    if: vars.BE_VPS_DEPLOY_ENABLED != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    steps:
+      - run: echo 'DEPLOY_NOT_RUN rollout gate closed; production is untouched. See deploy/README.md.'
+
+  deploy:
+    needs: checks
+    if: vars.BE_VPS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Configure SSH
         shell: bash
@@ -29,18 +46,29 @@ jobs:
           printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 644 "$HOME/.ssh/known_hosts"
 
-      # deploy-vps.sh fails (non-zero over SSH) unless deploy/verify-backend-mqtt.sh proves the
-      # DNS pin, TCP to the broker and granted MQTT subscriptions inside the new container.
-      - name: Pull, build, restart backend and verify MQTT
+      - name: Deploy exact checked release
         shell: bash
         env:
+          DEPLOY_SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT }}
           VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           ssh -i "$HOME/.ssh/hsmibot_vps" \
             -p "${VPS_PORT:-6266}" \
-            -o BatchMode=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
             "$VPS_USER@$VPS_HOST" \
-            'cd /opt/hsmibot && bash deploy/deploy-vps.sh'
+            bash -s -- "$DEPLOY_SHA" <<'REMOTE'
+          set -Eeuo pipefail
+          target="$1"
+          [[ "$target" =~ ^[0-9a-f]{40}$ ]]
+          cd /opt/hsmibot
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$target" origin/main
+          entry_dir="$(mktemp -d)"
+          trap 'rm -rf "$entry_dir"' EXIT
+          git archive "$target" deploy | tar -x -C "$entry_dir"
+          DEPLOY_GIT_SHA="$target" bash "$entry_dir/deploy/deploy-vps.sh"
+          REMOTE
