@@ -1,0 +1,61 @@
+package com.hsmibot.robot.api;
+
+import com.hsmibot.common.api.ApiError;
+import com.hsmibot.common.api.ApiResponse;
+import com.hsmibot.robot.service.TeleopService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import org.springframework.messaging.handler.annotation.DestinationVariable;
+import org.springframework.messaging.handler.annotation.MessageMapping;
+import org.springframework.messaging.handler.annotation.Payload;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.bind.annotation.*;
+
+import java.security.Principal;
+import java.util.Map;
+
+@RestController
+@Tag(name = "Robot", description = "Điều khiển Robot và Teleop thời gian thực")
+@SecurityRequirement(name = "bearerAuth")
+public class TeleopController {
+    private final TeleopService teleopService;
+
+    public TeleopController(TeleopService teleopService) {
+        this.teleopService = teleopService;
+    }
+
+    @Operation(operationId = "postTeleop", summary = "Lái Robot bằng phím điều hướng hoặc D-Pad")
+    @io.swagger.v3.oas.annotations.responses.ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Lệnh vận tốc đã được tiếp nhận và phát qua MQTT", content = @Content(schema = @Schema(implementation = ApiResponse.class), examples = @ExampleObject(value = "{\"data\":{\"accepted\":true,\"linearX\":0.15,\"angularZ\":0.0}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Vận tốc vượt quá giới hạn an toàn", content = @Content(schema = @Schema(implementation = ApiError.class))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Chưa đăng nhập", content = @Content(schema = @Schema(implementation = ApiError.class))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Không có quyền truy cập nhà", content = @Content(schema = @Schema(implementation = ApiError.class)))
+    })
+    @PostMapping(value = "/api/houses/{houseId}/teleop", produces = "application/json")
+    public ApiResponse<Map<String, Object>> postTeleop(
+            @Parameter(description = "ID House", required = true, example = "1") @PathVariable Long houseId,
+            @Valid @RequestBody TeleopRequest request,
+            @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        long accountId = Long.parseLong(jwt.getSubject());
+        teleopService.dispatchTeleop(accountId, houseId, request);
+        return ApiResponse.of(Map.of("accepted", true, "linearX", request.linearX(), "angularZ", request.angularZ()));
+    }
+
+    @MessageMapping("/houses/{houseId}/teleop")
+    public void websocketTeleop(@DestinationVariable Long houseId,
+                                @Payload TeleopRequest request,
+                                Principal principal) {
+        if (principal instanceof JwtAuthenticationToken jwt) {
+            long accountId = Long.parseLong(jwt.getToken().getSubject());
+            teleopService.dispatchTeleop(accountId, houseId, request);
+        }
+    }
+}
