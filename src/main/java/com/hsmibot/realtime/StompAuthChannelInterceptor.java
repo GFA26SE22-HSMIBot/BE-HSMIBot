@@ -34,7 +34,8 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
             return message;
         }
         if (command == StompCommand.SEND) {
-            throw denied("CLIENT_SEND_DENIED", "Realtime chỉ nhận từ Backend; lệnh nghiệp vụ đi REST.");
+            authorizeSend(accessor);
+            return message;
         }
         if (command == StompCommand.SUBSCRIBE) {
             authorizeSubscribe(accessor);
@@ -55,6 +56,29 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
         } catch (RuntimeException e) {
             throw denied("UNAUTHORIZED", "Vui lòng đăng nhập lại.");
         }
+    }
+
+    private static final java.util.regex.Pattern TELEOP_DEST = java.util.regex.Pattern.compile("^/app/houses/(\\d+)/teleop.*$");
+
+    private void authorizeSend(StompHeaderAccessor accessor) {
+        Principal user = accessor.getUser();
+        if (!(user instanceof JwtAuthenticationToken jwt) || jwt.getToken() == null) {
+            throw denied("UNAUTHORIZED", "Vui lòng đăng nhập lại.");
+        }
+        String dest = accessor.getDestination();
+        if (dest != null) {
+            var matcher = TELEOP_DEST.matcher(dest);
+            if (matcher.matches()) {
+                long houseId = Long.parseLong(matcher.group(1));
+                try {
+                    access.member(Long.parseLong(jwt.getToken().getSubject()), houseId);
+                    return;
+                } catch (RuntimeException e) {
+                    throw denied("FORBIDDEN", "Bạn không có quyền điều khiển Robot trong nhà này.");
+                }
+            }
+        }
+        throw denied("CLIENT_SEND_DENIED", "Realtime chỉ nhận từ Backend; lệnh nghiệp vụ đi REST.");
     }
 
     private void authorizeSubscribe(StompHeaderAccessor accessor) {
