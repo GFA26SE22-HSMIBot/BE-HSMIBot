@@ -943,7 +943,8 @@ Mã lỗi Robot có thể gửi: `CONFIG_INVALID`, `SCHEMA_UNSUPPORTED`, `MAP_MI
 
 - Endpoint: WebSocket thuần `/ws` (không SockJS), origin theo cấu hình allowed origins của auth. Heartbeat 10 s / 10 s.
 - `CONNECT` phải có header `Authorization: Bearer <JWT>` (hoặc `access-token: <JWT>`); thiếu/sai → `UNAUTHORIZED`.
-- `SUBSCRIBE` chỉ cho `/topic/houses/{houseId}/robot`, `/topic/houses/{houseId}/missions`, `/topic/houses/{houseId}/alerts`, và người dùng phải là thành viên House (`FORBIDDEN` nếu không). Client **không được SEND** (`CLIENT_SEND_DENIED`): lệnh nghiệp vụ vẫn đi REST.
+- `SUBSCRIBE` chỉ cho `/topic/houses/{houseId}/robot`, `/topic/houses/{houseId}/missions`, `/topic/houses/{houseId}/alerts`, và người dùng phải là thành viên House (`FORBIDDEN` nếu không).
+- `SEND` qua WebSocket/STOMP: Mở riêng đích `/app/houses/{houseId}/teleop` cho lệnh lái Teleop thời gian thực (FE gửi `{ linearX, angularZ, robotId? }`). Backend xác thực quyền thành viên qua JWT CONNECT và forward tức thời ra MQTT `hsmibot/v2/robots/hsmibot/teleop`. Mọi đích SEND khác vẫn chặn bằng `CLIENT_SEND_DENIED`. Lệnh REST tương đương: `POST /api/houses/{houseId}/teleop`.
 - Payload `RealtimeEvent{eventId, eventType, timestamp, houseId, missionId, robotId, data}`. Sự kiện Mission/Alert được gửi **sau commit**.
 
 | Kênh | `eventType` | `data` |
@@ -977,6 +978,7 @@ Prefix `P = hsmibot/v2/robots/hsmibot`.
 | `P/step-results` | Robot | BE | 1 | — | `STEP_RESULT` | Kết quả step |
 | `P/result-acks` | BE | Robot | 1 | 86400 s | `RESULT_ACK` | BE đã commit kết quả |
 | `P/cancels` | BE | Robot | 1 | 10 s | `CANCEL` | Hủy step |
+| `P/teleop` | BE | Robot | 0 hoặc 1 | 1 s | `TELEOP` | Lệnh lái di chuyển tức thời (vận tốc dài tiến/lùi và vận tốc góc xoay) |
 | `P/telemetry` | Robot (principal telemetry) | BE | 0 (BE subscribe QoS 0) | 5 s | `TELEMETRY` | Trạng thái hiển thị |
 | `P/config-sync/requests` | BE | Robot (FULL) | 1 | 30 s | `CONFIG_SYNC_REQUEST` | Chuông báo Sync Now |
 
@@ -1216,8 +1218,9 @@ IDs, key và tọa độ dưới đây là minh họa.
 | P0-8 | BE giới hạn lô `WORKFLOW` ≤ 32 command / 32 KB như Robot (hoặc tách lô) | BE | I4 |
 | P0-9 | ~~Lỗi khi tạo lô sau `CHECK_IF` phải fail step/Mission rõ ràng thay vì bỏ `STEP_RESULT` không ACK~~ — **xong** (branch `fix/check-if-dispatch`) | BE | E6 |
 | P0-10 | ~~Chặn `onDetect` khi `FACE_ANALYSIS_ENABLED=false`~~ — **xong** (PR #42) | BE | — |
-| P0-11 | ~~Quan hệ Zone–Endpoint có thứ tự (bảng + API)~~ — **xong ở BE** (PR #45); FE còn J17; áp V51–V53 trên production (K14) | BE (+ FE J17) | K17 |
-| P0-12 | Editor `PATROL_ZONE` theo contract mới | FE | J16 |
+| P0-11 | ~~Quan hệ Zone–Endpoint có thứ tự (bảng + API + UI)~~ — **xong ở BE & FE** (UI gán/sắp xếp thứ tự Endpoint cho Zone trên SLAM Studio hoàn thiện; PR #45) | BE + FE | K17, J17 |
+| P0-12 | ~~Editor `PATROL_ZONE` theo contract mới và Cron Engine tự động dispatch~~ — **xong** (BE bật Cron Engine, tự khắc phục lỗi và tính lại kỳ chạy tiếp theo) | BE + FE | J16 |
+| P0-13 | ~~WebSocket Teleop Bridge (Web → BE WebSocket/STOMP → MQTT → ROS2 `/controller/cmd_vel`)~~ — **xong** (hỗ trợ phím WASD / D-Pad trên Web, giới hạn an toàn 0.20 m/s & 0.50 rad/s kèm watchdog 500ms) | FE + BE + Robot | I2, I3 |
 
 ### P1 — Nên hoàn thiện
 
