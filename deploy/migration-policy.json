@@ -22,5 +22,11 @@
     "backward_compatible": true,
     "compatible_from": ["50", "51", "52", "53"],
     "reason": "New safety_evaluation table only. Running images do not read or write it, and no existing column or constraint changes."
+  },
+  "V55__map_key_sequences.sql": {
+    "sha256": "8892b058570ad7cea2b6afdc1685476207671c0cfbc5d63bb2f5b12d4e1e6e50",
+    "backward_compatible": true,
+    "compatible_from": ["50", "51", "52", "53", "54"],
+    "reason": "Two new map counters with NOT NULL DEFAULT 1. Running images do not read or write them, and existing map inserts still succeed through the default."
   }
 }
