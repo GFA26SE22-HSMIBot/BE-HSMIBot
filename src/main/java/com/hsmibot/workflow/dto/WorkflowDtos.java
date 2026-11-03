@@ -17,6 +17,28 @@ public final class WorkflowDtos {
    @NotNull @Schema(description="Contract JSON object, tối đa 32 KiB") Map<String,Object> variableContract) {
    public WorkflowWrite { name=trim(name); workflowType=trim(workflowType); }
  }
+ @Schema(name="WorkflowCompositeTaskRequest")
+ public record CompositeTaskWrite(
+   @NotBlank @Size(max=255) String name,
+   @Size(max=64) String taskType,
+   @Size(max=2000) String description,
+   Boolean required,
+   DefinitionStatus status,
+   List<StepWrite> steps) {
+   public CompositeTaskWrite { name=trim(name); taskType=trim(taskType); }
+ }
+ @Schema(name="WorkflowCompositeRequest")
+ public record WorkflowCompositeWrite(
+   @NotBlank @Size(max=255) @Schema(example="Tuần tra ban đêm") String name,
+   @Size(max=2000) String description,
+   @NotBlank @Size(max=64) @Schema(example="PATROL") String workflowType,
+   Boolean template,
+   Boolean activateNow,
+   Map<String,Object> variableContract,
+   List<CompositeTaskWrite> tasks,
+   List<StepWrite> steps) {
+   public WorkflowCompositeWrite { name=trim(name); workflowType=trim(workflowType); }
+ }
  @Schema(name="WorkflowTaskRequest")
  public record TaskWrite(
    @NotBlank @Size(max=255) String name,
