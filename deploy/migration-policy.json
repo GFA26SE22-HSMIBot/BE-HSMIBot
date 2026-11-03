@@ -16,5 +16,11 @@
     "backward_compatible": true,
     "compatible_from": ["50", "51"],
     "reason": "Old pre-V52 writers leave both new Zone fields null; ordered relation writers supply both."
+  },
+  "V54__safety_evaluation.sql": {
+    "sha256": "86a99b67930df9cafedce8f85542612dbae0e4c8e58c013f2e7c43a43d0913e3",
+    "backward_compatible": true,
+    "compatible_from": ["50", "51", "52", "53"],
+    "reason": "New safety_evaluation table only. Running images do not read or write it, and no existing column or constraint changes."
   }
 }
