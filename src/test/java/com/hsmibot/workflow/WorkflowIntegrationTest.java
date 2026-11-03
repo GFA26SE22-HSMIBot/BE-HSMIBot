@@ -144,14 +144,43 @@ class WorkflowIntegrationTest {
     }
 
     @Test
-    void wallFollowingRequiresAnEnabledZoneCapability() {
-        var workflow = service.create(ownerId, houseId, workflow("Theo tường"));
-        var task = service.addTask(ownerId, houseId, workflow.workflowId(), task("Zone"));
-        service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(), step("PATROL_ZONE",
+    void patrolZoneNeedsEndpointsInsideTheZoneAndNoLongerTakesAPathPattern() {
+        var empty = new Zone();
+        empty.setMap(maps.findByHouseHouseId(houseId).orElseThrow());
+        empty.setZoneKey("ZONE_EMPTY");
+        empty.setZoneName("Zone trống");
+        empty.setFrameId("map");
+        empty.setStatus("ACTIVE");
+        empty.setBoundaryData("[{\"x\":6,\"y\":6},{\"x\":9,\"y\":6},{\"x\":9,\"y\":9},{\"x\":6,\"y\":9}]");
+        empty.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        zones.saveAndFlush(empty);
+        // EP_START lies inside ZONE_A's polygon, but only an assigned Endpoint is patrolled.
+        var unassigned = service.create(ownerId, houseId, workflow("Tuần tra chưa gán"));
+        var unassignedTask = service.addTask(ownerId, houseId, unassigned.workflowId(), task("Zone A"));
+        service.addStep(ownerId, houseId, unassigned.workflowId(), unassignedTask.taskId(), step("PATROL_ZONE", Map.of("schemaVersion", 1, "zoneKey", "ZONE_A")));
+        assertThat(service.validate(ownerId, houseId, unassigned.workflowId()).issues()).extracting(i -> i.code()).containsExactly("PATROL_ZONE_NO_ENDPOINTS");
+        var mapId = maps.findByHouseHouseId(houseId).orElseThrow().getMapId();
+        var start = endpoints.findByMapMapIdAndEndpointKey(mapId, "EP_START").orElseThrow();
+        start.setZoneId(zones.findByMapMapIdAndZoneKey(mapId, "ZONE_A").orElseThrow().getZoneId());
+        start.setZoneSequenceNo(1);
+        endpoints.saveAndFlush(start);
+        var invalid = service.create(ownerId, houseId, workflow("Tuần tra sai"));
+        var task = service.addTask(ownerId, houseId, invalid.workflowId(), task("Zone"));
+        service.addStep(ownerId, houseId, invalid.workflowId(), task.taskId(), step("PATROL_ZONE",
             Map.of("schemaVersion", 1, "zoneKey", "ZONE_A", "pathPattern", "WALL_FOLLOWING", "coverageRequired", 0)));
+        service.addStep(ownerId, houseId, invalid.workflowId(), task.taskId(), step("PATROL_ZONE", Map.of("schemaVersion", 1, "zoneKey", "ZONE_EMPTY")));
+        service.addStep(ownerId, houseId, invalid.workflowId(), task.taskId(), step("PATROL_ZONE", Map.of("schemaVersion", 1, "zoneKey", "ZONE_MISSING")));
 
-        assertThat(service.validate(ownerId, houseId, workflow.workflowId()).issues())
-            .extracting(i -> i.code()).contains("WORKFLOW_ZONE_NOT_SUPPORTED");
+        var issues = service.validate(ownerId, houseId, invalid.workflowId()).issues();
+        assertThat(issues).extracting(i -> i.code()).contains("WORKFLOW_ZONE_NOT_FOUND", "PATROL_ZONE_NO_ENDPOINTS");
+        assertThat(issues).extracting(i -> i.message()).contains("Field pathPattern không được hỗ trợ.", "Field coverageRequired không được hỗ trợ.");
+
+        var valid = service.create(ownerId, houseId, workflow("Tuần tra Zone A"));
+        var patrol = service.addTask(ownerId, houseId, valid.workflowId(), task("Zone A"));
+        service.addStep(ownerId, houseId, valid.workflowId(), patrol.taskId(), step("PATROL_ZONE",
+            Map.of("schemaVersion", 1, "zoneKey", "ZONE_A", "maxSpeed", 0.15, "sensors", List.of("SMOKE", "TEMPERATURE"))));
+        assertThat(service.validate(ownerId, houseId, valid.workflowId()).issues()).isEmpty();
+        assertThat(service.activate(ownerId, houseId, valid.workflowId()).status()).isEqualTo(WorkflowStatus.ACTIVE);
     }
 
     private com.hsmibot.workflow.dto.WorkflowDtos.WorkflowView validDraft() {

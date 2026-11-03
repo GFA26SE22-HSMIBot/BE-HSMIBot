@@ -212,12 +212,9 @@ public class MissionExecutionService {
    else if(c.getAttempts()>0&&Set.of("DELIVERED","RECEIVED").contains(c.getStatus()))cancels.afterCommit(c.getCommandId(),contract.cancel(c));
   }
  }
- /** Media reserved for a Robot step that will never run (capture or person evidence) can never become AVAILABLE. */
+ /** Media reserved for a Robot step that will never run (capture, person evidence or patrol images) can never become AVAILABLE. */
  public void releaseReservedMedia(GatewayCommand c){
-  var input=contract.captureInput(c);var ids=new ArrayList<Long>();
-  if(input.path("media_id").isIntegralNumber())ids.add(input.path("media_id").asLong());
-  input.path("on_detect").path("media_ids").forEach(id->ids.add(id.asLong()));
-  for(var id:ids)media.lockById(id).filter(x->!"AVAILABLE".equals(x.getUploadStatus())).ifPresent(x->{x.setUploadStatus("FAILED");x.setUploadError("Step did not run");});
+  for(var id:contract.reservedMedia(c))media.lockById(id).filter(x->!"AVAILABLE".equals(x.getUploadStatus())).ifPresent(x->{x.setUploadStatus("FAILED");x.setUploadError("Step did not run");});
  }
  public void unsupportedControl(Long accountId,Long id){control(accountId,lock(id));throw error(409,"MISSION_PAUSE_UNSUPPORTED","Chưa hỗ trợ pause/resume Robot.");}
  /** Genuine Robot terminal evidence for the step's command; a RUNNING Mission continues with its next step. */
