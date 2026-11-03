@@ -36,7 +36,7 @@ IMAGE_CONFIG = {"Env": ["PATH=/opt/java/openjdk/bin:/usr/bin", "JAVA_TOOL_OPTION
 
 def container(identifier="old", image="hsmibot-be:previous", labels=None):
     return {"Id": identifier, "Name": "/hsmibot-be", "RestartCount": 0, "Image": "sha256:" + identifier,
-            "State": {"Running": True, "Restarting": False, "StartedAt": "2026-11-03T00:00:00Z"},
+            "State": {"Status": "running", "Running": True, "Restarting": False, "StartedAt": "2026-11-03T00:00:00Z"},
             "Config": {"Image": image, "Hostname": identifier[:12], "Entrypoint": ["java", "-jar", "/app/app.jar"],
                        "Env": [*IMAGE_CONFIG["Env"], "MAIL_PASSWORD=" + SECRET, "MQTT_ENABLED=true"],
                        "WorkingDir": "/app", "User": "hsmibot",
@@ -63,6 +63,7 @@ class FakeDeployment(deploy.Deployment):
         self.compatible = compatible
         self.secrets = [SECRET]
         self.containers = {"old": container()}
+        self.images = {}
         self.history = [{"installed_rank": 1, "version": "53", "checksum": 10, "success": True}]
         self.runtime = {"active_executions": 0, "pending_commands": 0, "enabled_schedules": 0,
                         "awaiting_analysis": 0, "sync_requests": []}
@@ -110,15 +111,46 @@ class FakeDeployment(deploy.Deployment):
         elif op == "stop":
             if self.failure == "stop_candidate" and args[-1] == "new":
                 raise deploy.DeployError("cannot stop candidate")
-            self.containers[args[-1]]["State"]["Running"] = False
+            self.containers[args[-1]]["State"].update(Running=False, Status="exited")
         elif op == "start":
-            self.containers[args[-1]]["State"]["Running"] = True
-            if sum(c["State"]["Running"] for c in self.containers.values()) > 1:
+            self.containers[args[-1]]["State"].update(Running=True, Status="running")
+            if sum(c["State"]["Running"] for c in self.containers.values() if c["Config"]["Image"].startswith("hsmibot-be:")) > 1:
                 raise AssertionError("DUPLICATE MQTT CONSUMERS")
+        elif op == "ps":
+            return "\n".join(self.containers)
+        elif op == "rm":
+            return self.fake_remove(self.containers, args[-1], lambda c: c["State"]["Running"])
+        elif args[:2] == ("image", "ls"):
+            return "\n".join(self.images)
+        elif args[:2] == ("image", "inspect"):
+            if args[-1] not in self.images:
+                raise deploy.DeployError("No such image")
+            return json.dumps([self.images[args[-1]]])
+        elif args[:2] == ("image", "rm"):
+            return self.fake_remove(self.images, args[-1], lambda i: len(i["RepoTags"]) > 1 or any(
+                c["Image"] == args[-1] for c in self.containers.values()))
         elif op == "rename":
             self.containers[args[1]]["Name"] = "/" + args[2]
         elif op == "logs":
             return "fake startup error password=" + SECRET + " Bearer hidden-token-value"
+        return ""
+
+    def fake_remove(self, objects, identifier, refused):
+        # Docker without --force: a running container, or an image in use or with several tags, is refused.
+        if self.failure == "lock_probe":
+            with (self.state_dir / "deploy.lock").open("a") as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.lock_held_during_cleanup = False
+                except BlockingIOError:
+                    self.lock_held_during_cleanup = True
+        if self.failure == "cleanup":
+            raise deploy.DeployError("Command failed: docker exit=1")
+        if self.failure == "vanish":
+            objects.pop(identifier, None)  # deleted by someone else just before our call
+        if identifier not in objects or refused(objects[identifier]):
+            raise deploy.DeployError("Command failed: docker exit=1")
+        del objects[identifier]
         return ""
 
     def pg(self, program, args=(), *, sql=None, output_file=None):
@@ -163,7 +195,7 @@ class FakeDeployment(deploy.Deployment):
         self.containers["new"] = container("new", self.image)
         self.containers["new"]["Config"] = {k: v for k, v in spec.items() if k not in ("HostConfig", "NetworkingConfig")}
         self.containers["new"]["HostConfig"] = copy.deepcopy(spec["HostConfig"])
-        self.containers["new"]["State"]["Running"] = False
+        self.containers["new"]["State"].update(Running=False, Status="created")
         return "new"
 
     def health(self, identifier, image, *, legacy=False, fresh=True):
@@ -380,6 +412,294 @@ class LifecycleTests(unittest.TestCase):
                     patch.object(deploy, "Deployment", return_value=r), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(deploy.main(), 1)
         self.assertEqual(r.calls, [])
+
+
+REV1, REV2, REV3, REV4 = "1" * 40, "2" * 40, "3" * 40, "4" * 40
+
+
+def generation(identifier, stamp, revision):
+    """A Backend generation as cutover retires it: clone_spec labels, `.previous-<UTC>`, stopped, restart=no."""
+    c = container(identifier, "hsmibot-be:" + revision, labels={
+        "com.hsmibot.backend": "true", "com.hsmibot.readiness": "v1", "com.hsmibot.schema": "53",
+        "org.opencontainers.image.revision": revision})
+    c["Name"] = "/hsmibot-be.previous-" + stamp
+    c["State"].update(Running=False, Status="exited")
+    c["HostConfig"]["RestartPolicy"]["Name"] = "no"
+    return c
+
+
+def image(identifier, *tags, revision=None):
+    return {"Id": identifier, "RepoTags": list(tags),
+            "Config": {"Labels": {"org.opencontainers.image.revision": revision or tags[0].rpartition(":")[2]}}}
+
+
+class CleanupTests(unittest.TestCase):
+    """Automatic cleanup through the real execute()/cleanup() against the stateful fake Docker."""
+    FORBIDDEN = {"prune", "-f", "--force", "-v", "--volumes", "volume", "system"}
+
+    def runner(self, failure=None, compatible=True, **config):
+        root = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        r = FakeDeployment(root, failure, compatible)
+        r.c.update(config)
+        r.stamp = "20261103T120000Z"
+        r.containers.update(g1=generation("g1", "20261101T000000Z", REV1),
+                            g2=generation("g2", "20261102T000000Z", REV2))
+        r.images = {"sha256:old": image("sha256:old", "hsmibot-be:previous", revision="previous"),
+                    "sha256:new": image("sha256:new", r.image),
+                    "sha256:g1": image("sha256:g1", "hsmibot-be:" + REV1),
+                    "sha256:g2": image("sha256:g2", "hsmibot-be:" + REV2)}
+        return r
+
+    def run_deployment(self, r):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = r.execute()
+        self.assert_safe(r)
+        return code, out.getvalue()
+
+    def assert_safe(self, r):
+        for call in r.calls:
+            self.assertFalse(self.FORBIDDEN & set(call), call)
+
+    def clean_after_success(self, r):
+        """cleanup() alone, on the state a successful cutover leaves: `new` serves, `prev` is the rollback point."""
+        r.new_id, r.old = "new", r.inspect("prev")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r.cleanup()
+        self.assert_safe(r)
+        return out.getvalue()
+
+    def removals(self, r):
+        return [c for c in r.calls if c[0] == "rm" or c[:2] == ("image", "rm")]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_success_removes_obsolete_generations_and_their_images(self):
+        r = self.runner()
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("g1", r.containers)
+        self.assertNotIn("g2", r.containers)
+        self.assertEqual(set(r.images), {"sha256:old", "sha256:new"})
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2 removed_images=2", output)
+        self.assertLess(output.index("DEPLOY_SUCCESS"), output.index("BE_CLEANUP=PASS"))
+        self.assertEqual(json.loads((r.state_dir / "active.json").read_text())["outcome"], "success")
+
+    def test_current_production_container_and_image_preserved(self):
+        r = self.runner()
+        self.assertEqual(self.run_deployment(r)[0], 0)
+        current = r.containers["new"]
+        self.assertTrue(current["State"]["Running"])
+        self.assertEqual((current["Name"], current["Config"]["Image"]), ("/hsmibot-be", r.image))
+        self.assertIn(current["Image"], r.images)
+        self.assertNotIn(("rm", "new"), r.calls)
+
+    def test_immediate_rollback_container_and_image_preserved(self):
+        r = self.runner()
+        self.assertEqual(self.run_deployment(r)[0], 0)
+        previous = r.containers["old"]
+        self.assertEqual(previous["Name"], "/hsmibot-be.previous-" + r.stamp)
+        self.assertFalse(previous["State"]["Running"])
+        self.assertIn("sha256:old", r.images)
+        self.assertNotIn(("rm", "old"), r.calls)
+
+    def test_rollback_and_current_image_ids_are_kept_by_identity_whatever_their_tags(self):
+        # The previous generation carries every ownership mark, and an obsolete one shares its image ID
+        # under a second tag: identity alone keeps both the rollback container and that image.
+        r = self.runner()
+        r.containers = {"new": container("new", r.image), "prev": generation("prev", "20261102T000000Z", REV2),
+                        "g1": generation("g1", "20261101T000000Z", REV1), "g3": generation("g3", "20261031T000000Z", REV3)}
+        r.containers["g1"]["Image"] = "sha256:prev"
+        r.containers["g3"]["Image"] = "sha256:new"
+        r.images = {"sha256:prev": image("sha256:prev", "hsmibot-be:" + REV2, "hsmibot-be:" + REV1, revision=REV2),
+                    "sha256:new": image("sha256:new", r.image, "hsmibot-be:" + REV3, revision=SHA)}
+        out = self.clean_after_success(r)
+        self.assertEqual(set(r.containers), {"new", "prev"})
+        self.assertEqual(set(r.images), {"sha256:prev", "sha256:new"})
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2 removed_images=0", out)
+        self.assertIn("retained_image=hsmibot-be:" + REV1 + " reason=in_use_or_rollback", out)
+
+    def test_failed_deployment_does_not_clean_up(self):
+        for failure in ("build", "backup", "http", "mqtt", "auth", "rollback", "candidate_accepted_work", "busy_at_cutover"):
+            with self.subTest(failure=failure):
+                r = self.runner(failure)
+                code, output = self.run_deployment(r)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.removals(r), [])
+                self.assertTrue({"g1", "g2"} <= set(r.containers))
+                self.assertEqual(len(r.images), 4)
+                self.assertIn("BE_CLEANUP=SKIPPED reason=deployment_failed", output)
+                self.assertNotIn("BE_CLEANUP=PASS", output)
+
+    def test_preflight_only_and_preflight_failure_do_not_clean_up(self):
+        for failure, mode in ((None, "1"), ("preflight", "")):
+            with self.subTest(failure=failure), patch.dict(os.environ, {"DEPLOY_PREFLIGHT_ONLY": mode}):
+                r = self.runner(failure)
+                code, output = self.run_deployment(r)
+                self.assertEqual(self.removals(r), [])
+                self.assertEqual(len(r.containers), 3)
+                self.assertNotIn("BE_CLEANUP=PASS", output)
+                self.assertIn("BE_CLEANUP=SKIPPED reason=" + ("preflight_only" if mode else "deployment_failed"), output)
+
+    def test_migration_failure_does_not_clean_up(self):
+        for failure, compatible in (("migration", True), ("partial_migration", True), ("post_verify", True),
+                                    ("migration", False)):
+            with self.subTest(failure=failure, compatible=compatible):
+                r = self.runner(failure, compatible)
+                code, output = self.run_deployment(r)
+                self.assertEqual(code, 1)
+                self.assertIn("FLYWAY_MIGRATION=FAIL", output)
+                self.assertEqual(self.removals(r), [])
+                self.assertTrue({"g1", "g2"} <= set(r.containers))
+
+    def test_already_current_and_disabled_cleanup_remove_nothing(self):
+        r = self.runner()
+        r.already_current = True
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0)
+        self.assertIn("BE_CLEANUP=SKIPPED reason=already_current", output)
+        for value in (False, "false", None):
+            with self.subTest(cleanup_enabled=value):
+                r = self.runner(cleanup_enabled=value)
+                code, output = self.run_deployment(r)
+                self.assertEqual(code, 0, output)
+                self.assertIn("BE_CLEANUP=SKIPPED reason=disabled", output)
+                self.assertEqual(self.removals(r), [])
+                self.assertTrue({"g1", "g2"} <= set(r.containers))
+
+    def test_unrelated_containers_images_and_never_deployed_backend_images_preserved(self):
+        r = self.runner()
+        postgres = container("pg", "postgres:17-alpine", labels={})
+        postgres["Name"] = "/hsmibot-postgres"
+        broker = container("mosquitto", "eclipse-mosquitto:2", labels={})
+        broker["Name"] = "/mosquitto"
+        broker["State"].update(Running=False, Status="exited")
+        broker["HostConfig"]["RestartPolicy"]["Name"] = "no"
+        r.containers.update(pg=postgres, mosquitto=broker)
+        r.images.update({"sha256:pg": image("sha256:pg", "postgres:17-alpine", revision="x"),
+                         "sha256:mosquitto": image("sha256:mosquitto", "eclipse-mosquitto:2", revision="x"),
+                         "sha256:built": image("sha256:built", "hsmibot-be:" + REV3)})
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(set(r.containers), {"old", "new", "pg", "mosquitto"})
+        self.assertEqual(set(r.images), {"sha256:old", "sha256:new", "sha256:pg", "sha256:mosquitto", "sha256:built"})
+        self.assertNotIn("mosquitto", output)
+        self.assertNotIn("postgres", output)
+
+    def test_image_still_used_by_another_container_is_preserved(self):
+        r = self.runner()
+        debug = container("debug", "hsmibot-be:" + REV1, labels={})
+        debug["Name"], debug["Image"] = "/hsmibot-be-debug", "sha256:g1"
+        debug["State"].update(Running=False, Status="exited")
+        r.containers["debug"] = debug
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("g1", r.containers)
+        self.assertIn("debug", r.containers)
+        self.assertIn("sha256:g1", r.images)
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2 removed_images=1", output)
+        self.assertIn("retained=hsmibot-be-debug reason=not_a_retired_generation", output)
+        self.assertIn("retained_image=hsmibot-be:" + REV1 + " reason=in_use_or_rollback", output)
+
+    def test_cleanup_failure_keeps_the_successful_deployment_and_never_rolls_back(self):
+        r = self.runner("cleanup")
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        self.assertIn("BE_CLEANUP_WARNING reason=", output)
+        self.assertNotIn("ROLLBACK", output)
+        self.assertNotIn("BE_CLEANUP=PASS", output)
+        self.assertEqual(json.loads((r.state_dir / "active.json").read_text())["outcome"], "success")
+        self.assertTrue(r.containers["new"]["State"]["Running"])
+        self.assertNotIn(("start", "old"), r.calls)
+        self.assertTrue({"g1", "g2"} <= set(r.containers))
+        self.assertNotIn(SECRET, output)
+
+    def test_unverified_current_or_running_rollback_backend_fails_closed(self):
+        for change in ("current_stopped", "current_renamed", "current_other_image", "previous_running"):
+            with self.subTest(change=change):
+                r = self.runner()
+                r.containers = {"new": container("new", r.image), "prev": generation("prev", "20261102T000000Z", REV2),
+                                "g1": generation("g1", "20261101T000000Z", REV1)}
+                current, previous = r.containers["new"], r.containers["prev"]
+                {"current_stopped": lambda: current["State"].update(Running=False, Status="exited"),
+                 "current_renamed": lambda: current.update(Name="/hsmibot-be-debug"),
+                 "current_other_image": lambda: current["Config"].update(Image="hsmibot-be:" + REV3),
+                 "previous_running": lambda: previous["State"].update(Running=True, Status="running")}[change]()
+                with self.assertRaises(deploy.DeployError):
+                    self.clean_after_success(r)
+                self.assertEqual(self.removals(r), [])
+                self.assertIn("g1", r.containers)
+
+    def test_repeated_cleanup_is_idempotent(self):
+        r = self.runner()
+        self.assertEqual(self.run_deployment(r)[0], 0)
+        state = (copy.deepcopy(r.containers), copy.deepcopy(r.images))
+        r.calls.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r.cleanup()
+        self.assertIn("BE_CLEANUP=PASS removed_containers=0 removed_images=0", out.getvalue())
+        self.assertEqual(self.removals(r), [])
+        self.assertEqual((r.containers, r.images), state)
+
+    def test_objects_deleted_meanwhile_are_skipped_without_warning(self):
+        r = self.runner("vanish")
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("BE_CLEANUP=PASS removed_containers=0 removed_images=0", output)
+        self.assertNotIn("BE_CLEANUP_WARNING", output)
+        self.assertEqual(set(r.images), {"sha256:old", "sha256:new"})
+
+    def test_cleanup_runs_under_the_deployment_lock(self):
+        r = self.runner("lock_probe")
+        config = r.state_dir / "config.json"
+        config.write_text("{}")
+        with patch.dict(os.environ, {"DEPLOY_CONFIG": str(config), "DEPLOY_GIT_SHA": SHA}), \
+                patch.object(deploy, "Deployment", return_value=r), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(deploy.main(), 0, out.getvalue())
+        self.assertTrue(r.lock_held_during_cleanup)
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2", out.getvalue())
+
+    def test_only_managed_generations_are_eligible(self):
+        r = self.runner()
+        r.containers = {"new": container("new", r.image), "prev": generation("prev", "20261102T000000Z", REV2),
+                        "g1": generation("g1", "20261101T000000Z", REV1)}
+        decoys = {key: generation(key, "202610%02dT000000Z" % day, REV3) for day, key in enumerate(
+            ("manual", "staging", "running", "restarting", "created", "failed", "retagged", "future", "odd"), 1)}
+        decoys["manual"]["Config"]["Labels"] = {"org.opencontainers.image.revision": REV3}  # plain `docker run`
+        decoys["staging"]["Name"] = "/hsmibot-be-staging"
+        decoys["running"]["State"].update(Running=True, Status="running")
+        decoys["restarting"]["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
+        decoys["created"]["State"]["Status"] = "created"
+        decoys["failed"]["Name"] = "/hsmibot-be.failed-20261006T000000Z"
+        decoys["retagged"]["Config"]["Image"] = "hsmibot-be:latest"
+        decoys["future"]["Name"] = "/hsmibot-be.previous-29991231T000000Z"
+        decoys["odd"]["Name"] = "/hsmibot-be.previous-manual-copy"
+        r.containers.update(decoys)
+        # Retired generations whose images were retagged by hand: the containers go, the images stay.
+        r.containers["g4"] = generation("g4", "20261031T000000Z", REV4)
+        r.images["sha256:g1"]["RepoTags"].append("hsmibot-be:keep-me")
+        r.images["sha256:g4"] = image("sha256:g4", "hsmibot-be:" + REV4, revision="development")
+        output = self.clean_after_success(r)
+        self.assertEqual(set(r.containers), {"new", "prev", *decoys})
+        self.assertEqual(self.removals(r), [("rm", "g1"), ("rm", "g4")])
+        self.assertIn("BE_CLEANUP=PASS removed_containers=2 removed_images=0", output)
+        for revision in (REV1, REV4):
+            self.assertIn("retained_image=hsmibot-be:" + revision + " reason=unexpected_tags_or_revision", output)
+        for name, reason in (("hsmibot-be.previous-20261001T000000Z", "missing_deployment_labels"),
+                             ("hsmibot-be-staging", "not_a_retired_generation"),
+                             ("hsmibot-be.previous-20261003T000000Z", "not_stopped_by_deployment"),
+                             ("hsmibot-be.previous-20261004T000000Z", "not_stopped_by_deployment"),
+                             ("hsmibot-be.previous-20261005T000000Z", "not_stopped_by_deployment"),
+                             ("hsmibot-be.failed-20261006T000000Z", "not_a_retired_generation"),
+                             ("hsmibot-be.previous-20261007T000000Z", "image_not_a_deployed_revision"),
+                             ("hsmibot-be.previous-29991231T000000Z", "not_a_retired_generation"),
+                             ("hsmibot-be.previous-manual-copy", "not_a_retired_generation")):
+            self.assertIn("retained=" + name + " reason=" + reason, output)
 
 
 class ContractTests(unittest.TestCase):

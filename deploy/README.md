@@ -1,6 +1,6 @@
 # Backend CI/CD lên VPS
 
-Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate → Docker cutover → HTTP/MQTT health → Success hoặc rollback an toàn.
+Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate → Docker cutover → HTTP/MQTT health → Success hoặc rollback an toàn → (chỉ khi Success) dọn Docker cũ.
 
 ## 1. GitHub Actions
 
@@ -25,6 +25,7 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 | Cutover | Admission → stop container cũ (`--restart=no`) → đổi tên thành `hsmibot-be.previous-<UTC>` → tạo `hsmibot-be` mới | Lỗi trước khi stop: `old_retained`, Backend cũ vẫn chạy. Lỗi sau khi stop: rollback (dòng dưới) |
 | Health | Readiness, log khởi động, MQTT, ổn định 30 giây (chi tiết ngay dưới bảng) → `--restart=unless-stopped` → `DEPLOY_SUCCESS` | Rollback (dòng dưới) |
 | Rollback | Dừng container mới, lưu log đã che secret vào `state_dir/failure-*.log`, rồi khởi động lại container cũ | Trường hợp không đủ điều kiện: `ROLLBACK=NO-GO`, không container nào chạy |
+| Cleanup | Chỉ sau `DEPLOY_SUCCESS`: xóa các generation cũ hơn bản previous (§8) | `BE_CLEANUP_WARNING`; deploy vẫn thành công, không rollback |
 
 **Preflight** kiểm tra lần lượt:
 
@@ -126,5 +127,57 @@ Bước này cần phê duyệt production riêng.
 ## 7. Vận hành
 
 - **Retry** khi outcome cho phép: `gh workflow run deploy-vps.yml --ref main`.
-- **Dọn dẹp:** các container `hsmibot-be.previous-*` / `.failed-*`, image `hsmibot-be:<sha>` và thư mục `state_dir/releases/` tích tụ dần. Xóa thủ công những bản cũ, nhưng giữ bản `previous` mới nhất làm điểm rollback.
+- **Dọn dẹp thủ công** (cần phê duyệt production): những gì §8 không tự xóa, gồm `hsmibot-be.failed-*` (sau khi đã xem `failure-*.log`), container không có label deployment, image `hsmibot-be:<sha>` chưa từng deploy thành công, và thư mục `state_dir/releases/`. Luôn giữ bản `previous` mới nhất làm điểm rollback.
 - **Khôi phục DB** từ `auto-*.dump`: chỉ làm thủ công, sau khi có phê duyệt (`pg_restore` vào DB/project đích đã kiểm tra).
+
+## 8. Tự động dọn Docker sau `DEPLOY_SUCCESS`
+
+**Khi nào chạy:**
+
+- Chỉ chạy sau khi deploy thành công trọn vẹn: readiness, MQTT, 30 giây ổn định, journal đã ghi `success`.
+- Chạy trong cùng tiến trình nên giữ nguyên `flock` của deploy. Không có cron, daemon hay workflow riêng.
+- Không chạy khi `DEPLOY_PREFLIGHT_ONLY=1`, `already_current`, deploy lỗi ở bất kỳ bước nào (kể cả migration) hoặc khi rollback. Lúc đó log in `BE_CLEANUP=SKIPPED reason=...`.
+
+**Retention:**
+
+| Luôn giữ | Tự xóa |
+|---|---|
+| Container `hsmibot-be` đang chạy và image của nó (so theo image ID) | Container `hsmibot-be.previous-<UTC>` thuộc các generation cũ hơn bản previous |
+| Container previous ngay trước đó (điểm rollback) và image của nó, kể cả khi image ID có nhiều tag | Image `hsmibot-be:<sha>` của chính các container vừa xóa, nếu không còn container nào dùng |
+| Mọi image còn được container khác dùng (bất kể trạng thái) | |
+| Container và image không liên quan, mọi volume, mọi file backup PostgreSQL | |
+
+**Bằng chứng sở hữu.** Container chỉ bị xóa khi có **đủ** các điều kiện sau. Thiếu một điều kiện là giữ lại và in `BE_CLEANUP retained=<tên> reason=...`:
+
+- Không phải container hiện tại hay previous (so theo container ID).
+- Tên đúng `hsmibot-be.previous-<YYYYMMDDTHHMMSSZ>`, với thời điểm cũ hơn lần deploy này.
+- Có đủ label do `clone_spec` ghi lúc cutover: `com.hsmibot.backend=true`, `com.hsmibot.readiness=v1`, `com.hsmibot.schema=<version>`, `org.opencontainers.image.revision=<sha 40 ký tự>`. Image và `docker run` thủ công đều không có các label này.
+- `Config.Image` đúng bằng `hsmibot-be:<revision>`.
+- Trạng thái `exited` với `RestartPolicy=no`, tức là đã bị deploy dừng.
+
+Image chỉ bị xóa khi không phải image hiện tại hay previous, không còn container nào dùng, chỉ có đúng tag `hsmibot-be:<revision>` (hoặc không còn tag), và có label revision khớp. Nếu không, in `BE_CLEANUP retained_image=<tag> reason=...`.
+
+Hệ quả: `hsmibot-be.failed-*`, container staging/debug, container cũ tạo trước cơ chế này (không có label) và image chưa từng deploy đều **không bao giờ** bị tự xóa.
+
+**Bảo đảm an toàn:**
+
+- Chỉ dùng `docker rm <id>` và `docker image rm <id>`, không `-f` và không `-v`. Docker tự từ chối xóa container đang chạy, image còn được container dùng, hoặc image có nhiều tag.
+- Không dùng `prune`, không xóa volume.
+- Object đã bị xóa từ trước thì bỏ qua. Chạy lại cleanup không có tác dụng phụ (idempotent).
+- Mọi lỗi cleanup, kể cả không xác minh được container hiện tại hay previous, đều chỉ in `BE_CLEANUP_WARNING reason=...` rồi dừng. Deploy vẫn `DEPLOY_SUCCESS` (exit 0), journal vẫn `success`, không rollback. Lần deploy sau sẽ dọn tiếp.
+- Log chỉ in tên container, tag image và lý do, không in env hay secret.
+- Kết quả: `BE_CLEANUP=PASS removed_containers=N removed_images=N`.
+
+**Kiểm tra điểm rollback đang được giữ** (chỉ đọc):
+
+```sh
+docker ps -a --filter name=hsmibot-be \
+  --format 'table {{.Names}}\t{{.State}}\t{{.Image}}\t{{.Label "com.hsmibot.schema"}}'
+docker image ls hsmibot-be
+cat /var/lib/hsmibot-deploy/active.json   # previous_id = điểm rollback, candidate_id = bản đang chạy
+```
+
+**Tạm tắt cleanup** (ví dụ khi cần giữ lại các bản cũ để điều tra). Cần phê duyệt production:
+
+- Đặt `"cleanup_enabled": false` trong `/etc/hsmibot/deploy.json`. Lần deploy sau in `BE_CLEANUP=SKIPPED reason=disabled` và không xóa gì.
+- Bật lại: đặt `true` hoặc xóa key. Mọi giá trị khác `true` đều được coi là tắt.

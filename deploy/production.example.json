@@ -7,6 +7,7 @@
   "state_dir": "/var/lib/hsmibot-deploy",
   "backup_dir": "/var/backups/hsmibot",
   "backup_keep": 7,
+  "cleanup_enabled": true,
   "container": "hsmibot-be",
   "image": "hsmibot-be",
   "http_url": "http://127.0.0.1:8080/actuator/health/readiness",
