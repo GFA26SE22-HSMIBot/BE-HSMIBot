@@ -58,6 +58,8 @@ jobs:
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           ssh -i "$HOME/.ssh/hsmibot_vps" \
             -p "${VPS_PORT:-6266}" \
+            -o ServerAliveInterval=20 \
+            -o ServerAliveCountMax=15 \
             -o BatchMode=yes -o StrictHostKeyChecking=yes \
             "$VPS_USER@$VPS_HOST" \
             bash -s -- "$DEPLOY_SHA" <<'REMOTE'
