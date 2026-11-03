@@ -1,0 +1,3 @@
+# Test classpath only: tests never import a developer/production .env (see NoDotenvConfigDataLocationResolver).
+org.springframework.boot.context.config.ConfigDataLocationResolver=\
+com.hsmibot.support.NoDotenvConfigDataLocationResolver

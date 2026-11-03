@@ -69,7 +69,6 @@ GRANTED='2026-11-01T10:00:01.000Z  INFO 1 --- [MQTT Call: hsmibot-backend] c.h.w
 DENIED='2026-11-01T10:00:01.000Z ERROR 1 --- [MQTT Call: hsmibot-backend] c.h.workflow.mqtt.PahoMqttWire : MQTT subscription denied or QoS 1 unavailable'
 DISCONNECTED='2026-11-01T10:05:00.000Z  INFO 1 --- [MQTT Disc: hsmibot-backend] c.h.workflow.mqtt.PahoMqttWire : MQTT disconnected (141)'
 CONNECT_FAILED='2026-11-01T10:05:05.000Z  WARN 1 --- [scheduling-1] c.h.workflow.mqtt.PahoMqttWire : MQTT connect failed (UnknownHostException)'
-EXPECTED_RUN="docker run -d --name hsmibot-be --restart unless-stopped --env-file $WORK/env --add-host=$PIN -p 8080:8080 -v hsmibot_faces:/app/var/private-faces:z -v hsmibot_maps:/app/var/private-maps:z hsmibot-be:abc1234"
 
 healthy() {
   export FAKE_RUNNING=true FAKE_IMAGE=hsmibot-be:abc1234 FAKE_EXTRA_HOSTS="other.example:10.0.0.1\n$PIN\n"
@@ -98,7 +97,6 @@ file_has() { if grep -Fq -- "$3" "$2"; then ok "$1"; else echo "missing: $3" >"$
 file_lacks() { if ! grep -Fq -- "$3" "$2"; then ok "$1"; else echo "unexpected: $3" >"$WORK/out"; bad "$1"; fi; }
 
 verify() { EXPECTED_IMAGE=hsmibot-be:abc1234 bash "$ROOT/deploy/verify-backend-mqtt.sh"; }
-deploy() { APP_DIR="$ROOT" ENV_FILE="$WORK/env" DEPLOY_SKIP_PULL="$1" bash "$ROOT/deploy/deploy-vps.sh"; }
 
 # --- verify-backend-mqtt.sh ---
 healthy
@@ -138,25 +136,16 @@ healthy; printf '%s\n%s\n%s\n' "$GRANTED" "$DISCONNECTED" "$GRANTED" >"$FAKE_LOG
 check "verify: granted again after a reconnect passes" 0 "MQTT_HEALTH=PASS" verify
 healthy
 check "verify: invalid broker IP is rejected" 1 "MQTT_HEALTH=FAIL CONFIG=INVALID" env MQTT_BROKER_IP=not-an-ip bash "$ROOT/deploy/verify-backend-mqtt.sh"
-
-# --- deploy-vps.sh ---
+mkdir -p "$WORK/nopin" && cp "$ROOT/deploy/verify-backend-mqtt.sh" "$WORK/nopin/"
 healthy
-check "deploy: healthy MQTT deploys" 0 "Backend deployed: hsmibot-be:abc1234" deploy 1
-calls_have "deploy: docker run keeps every option and adds the DNS pin" "$EXPECTED_RUN"
-calls_have "deploy: old container is replaced" "docker rm -f hsmibot-be"
-calls_have "deploy: MQTT verification runs inside the new container" "docker exec hsmibot-be getent hosts hsmibot-vps.tailefcec3.ts.net"
-healthy; printf '%s\n%s\n' "$TCP_HEADER" "$V4_SYN_SENT" >"$FAKE_TCP"
-check "deploy: MQTT failure fails the deployment" 1 "MQTT_HEALTH=FAIL MQTT_TCP=NOT_ESTABLISHED" deploy 1
-file_lacks "deploy: no success line after an MQTT failure" "$WORK/out" "Backend deployed:"
-healthy; FAKE_CURL_EXIT=7
-check "deploy: HTTP never ready fails before the MQTT check" 1 "Backend did not become ready" deploy 1
-calls_lack "deploy: no MQTT check when HTTP never became ready" "getent hosts"
-healthy; FAKE_GIT_DIRTY=1
-check "deploy: hand-edited VPS checkout is refused" 1 "Refusing to deploy" deploy 0
-calls_lack "deploy: refused checkout builds nothing" "docker build"
-healthy; rm -f "$WORK/env"
-check "deploy: missing env file fails" 1 "Missing environment file" deploy 1
-touch "$WORK/env"
+check "verify: missing deploy/mqtt-broker.conf is rejected" 1 "MQTT_HEALTH=FAIL CONFIG=INVALID" bash "$WORK/nopin/verify-backend-mqtt.sh"
+
+# Lifecycle/failure/rollback cases use the stateful fake in test_deployment.py.
+healthy
+printf '%s\n' "$CONNECT_FAILED password=fictitious-leak-sentinel token=fictitious-token" >"$FAKE_LOG"
+check "verify: authentication error fails" 1 "MQTT_HEALTH=FAIL" verify
+file_lacks "verify: broker exception text cannot expose credentials" "$WORK/out" "fictitious-leak-sentinel"
+file_lacks "verify: token text is omitted too" "$WORK/out" "fictitious-token"
 
 # --- workflow triggers (static) ---
 DEPLOY_YML="$ROOT/.github/workflows/deploy-vps.yml"
@@ -165,7 +154,10 @@ file_has "workflow: deploy runs on closed pull requests into main" "$DEPLOY_YML"
 file_has "workflow: deploy only when the pull request was merged" "$DEPLOY_YML" "github.event.pull_request.merged == true"
 file_has "workflow: deploys are serialized" "$DEPLOY_YML" "cancel-in-progress: false"
 file_lacks "workflow: deploy has no push trigger (no duplicate deploy)" "$DEPLOY_YML" "push:"
-file_has "workflow: deploy runs the Git-managed script" "$DEPLOY_YML" "bash deploy/deploy-vps.sh"
+# shellcheck disable=SC2016 # literal text searched in the workflow, not expanded here
+file_has "workflow: deploy runs the exact release script" "$DEPLOY_YML" 'DEPLOY_GIT_SHA="$target"'
+file_has "workflow: first rollout is explicitly gated" "$DEPLOY_YML" "BE_VPS_DEPLOY_ENABLED"
+file_has "workflow: deployment requires offline checks" "$DEPLOY_YML" "needs: checks"
 file_has "workflow: CI builds and tests pull requests" "$CI_YML" "./mvnw -B test"
 file_lacks "workflow: CI never runs on merge/close" "$CI_YML" "closed"
 file_lacks "workflow: CI uses no deployment secrets" "$CI_YML" "secrets."

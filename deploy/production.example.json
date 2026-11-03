@@ -1,0 +1,30 @@
+{
+  "enabled": false,
+  "environment": "production",
+  "expected_hostname": "REPLACE_WITH_VERIFIED_VPS_HOSTNAME",
+  "repo_dir": "/opt/hsmibot",
+  "env_file": "/opt/hsmibot/.env",
+  "state_dir": "/var/lib/hsmibot-deploy",
+  "backup_dir": "/var/backups/hsmibot",
+  "backup_keep": 7,
+  "container": "hsmibot-be",
+  "image": "hsmibot-be",
+  "http_url": "http://127.0.0.1:8080/actuator/health/readiness",
+  "bootstrap_old_image": "hsmibot-be:ba45991",
+  "bootstrap_old_schema": "53",
+  "bootstrap_http_url": "http://127.0.0.1:8080/swagger-ui/index.html",
+  "allowed_config_sync_requests": [],
+  "approved_incompatible_sha": null,
+  "minimum_free_bytes": 2147483648,
+  "startup_timeout": 120,
+  "stability_seconds": 30,
+  "postgres_image": "postgres:17-alpine",
+  "maven_image": "maven:3.9.11-eclipse-temurin-21",
+  "db": {
+    "url": "jdbc:postgresql://aws-0-REGION.pooler.supabase.com:5432/postgres?sslmode=require",
+    "user": "postgres.PROJECT_REF",
+    "password_env": "SUPABASE_DB_PASSWORD",
+    "expected_database": "postgres",
+    "schema": "public"
+  }
+}

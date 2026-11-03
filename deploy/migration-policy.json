@@ -1,0 +1,20 @@
+{
+  "V51__media_filesystem_storage.sql": {
+    "sha256": "505aa2b9f40d147004831ba1dbfbe6446910c0bfc34ec2d5b3f3608853e06bdb",
+    "backward_compatible": true,
+    "compatible_from": ["50"],
+    "reason": "Nullable media metadata, no old mapped fields removed or changed."
+  },
+  "V52__endpoint_zone_link.sql": {
+    "sha256": "9af7882d8b00894282fa01cc3f3cd9f34128b4e382fbcdb501e52bdc8b6649fa",
+    "backward_compatible": true,
+    "compatible_from": ["50", "51"],
+    "reason": "Nullable Zone link; old Endpoint writers keep null and do not address the new relationship."
+  },
+  "V53__endpoint_zone_order.sql": {
+    "sha256": "a83113b3e208f585c0e3ec37ef77c9d7bd9e23f8735054f4b993fca4411cd4c2",
+    "backward_compatible": true,
+    "compatible_from": ["50", "51"],
+    "reason": "Old pre-V52 writers leave both new Zone fields null; ordered relation writers supply both."
+  }
+}
