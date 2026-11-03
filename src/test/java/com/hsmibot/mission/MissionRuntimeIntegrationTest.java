@@ -84,5 +84,44 @@ class MissionRuntimeIntegrationTest {
   assertThat(occurrences).hasSize(1);assertThat(occurrences.getFirst().getStatus()).isEqualTo("TRIGGERED");
   assertThat(service.get(owner,occurrences.getFirst().getMissionId()).status()).isEqualTo("RUNNING");
  }
+ @Test void offlineRobotSkipsTheSlotWithoutAMission(){
+  new TransactionTemplate(manager).executeWithoutResult(tx->robots.findById(robot).orElseThrow().setStatus("OFFLINE"));
+  var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Offline",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));
+  new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(30)));
+  schedules.processDue();
+  var rows=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
+  assertThat(rows).hasSize(1);assertThat(rows.getFirst().getStatus()).isEqualTo("SKIPPED");assertThat(rows.getFirst().getErrorMessage()).isEqualTo("ROBOT_OFFLINE");assertThat(rows.getFirst().getMissionId()).isNull();
+ }
+ @Test void busyRobotSkipsTheSlot(){
+  create();
+  var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Busy",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));
+  new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1)));
+  schedules.processDue();
+  var rows=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
+  assertThat(rows).singleElement().extracting(com.hsmibot.schedule.entity.ScheduleExecution::getErrorMessage).isEqualTo("ROBOT_BUSY");
+  assertThat(rows.getFirst().getMissionId()).isNull();
+ }
+ @Test void slotInsideFiveMinutesStillRuns(){
+  var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Grace",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));
+  new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(4)));
+  schedules.processDue();
+  assertThat(scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId())).singleElement().extracting(com.hsmibot.schedule.entity.ScheduleExecution::getStatus).isEqualTo("TRIGGERED");
+ }
+ @Test void slotOlderThanFiveMinutesIsSkipped(){
+  var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Late",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));
+  new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(6)));
+  schedules.processDue();
+  var rows=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
+  assertThat(rows).singleElement().extracting(com.hsmibot.schedule.entity.ScheduleExecution::getErrorMessage).isEqualTo("MISFIRE_WINDOW_EXPIRED");
+  assertThat(scheduleRepository.findById(schedule.scheduleId()).orElseThrow().getNextRunAt()).isAfter(LocalDateTime.now(ZoneOffset.UTC));
+  assertThat(rows.getFirst().getMissionId()).isNull();
+ }
+ @Test void missedIntervalDaysEachGetOneSkippedRow(){
+  var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Backlog",null,workflow,"FIXED",robot,"INTERVAL",null,86400,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));
+  new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusDays(3).minusMinutes(6)));
+  schedules.processDue();
+  var rows=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
+  assertThat(rows).hasSize(4);assertThat(rows).allMatch(row->"SKIPPED".equals(row.getStatus())&&row.getMissionId()==null);
+ }
 
 }
