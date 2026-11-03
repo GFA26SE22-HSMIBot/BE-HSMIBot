@@ -6,7 +6,7 @@
 >
 > **Không có thao tác live nào được thực hiện** khi viết tài liệu này (không deploy, không gửi MQTT, không chạy Robot/Nav2, không migrate DB). Mọi kết luận "IMPLEMENTED" nghĩa là **có code**, không có nghĩa đã nghiệm thu trên phần cứng.
 >
-> **Quy trình làm việc chung:** tạo branch từ `main` mới nhất → test → PR vào `main`. Merge PR vào `main` của BE (`.github/workflows/deploy-vps.yml`) và FE-Web (`deploy-frontend.yml`) **tự deploy lên VPS**.
+> **Quy trình làm việc chung:** tạo branch từ `main` mới nhất → test → PR vào `main`. Merge PR vào `main` của FE-Web (`deploy-frontend.yml`) **tự deploy lên VPS**; BE (`.github/workflows/deploy-vps.yml`) chỉ tự deploy khi biến repository `BE_VPS_DEPLOY_ENABLED=true` (mặc định tắt, runbook `deploy/README.md`).
 
 ## Baseline đã audit
 
@@ -1123,7 +1123,7 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 | K11 | Robot status/telemetry | `RobotTelemetryService` | — |
 | K12 | Execution & StepResult | `MissionExecutionService` (`dispatchWorkflow`), `workflow/mqtt/*` (`MqttCommandService.prepare`, `MqttContract.workflow`) | **P0:** giới hạn lô `WORKFLOW` ≤ 32 command / 32 KB như Robot. (Lỗi `prepare()` khi tạo lô sau `CHECK_IF`: đã xử lý — fail step khi tới lượt, `STEP_RESULT` vẫn được ACK.) |
 | K13 | Step catalog | `StepTypeCatalogService` | P1: sửa field `MOVE_TO_POINT`/`DOCK` (`endpointKey`, `maxSpeed` ≤ 0.2, `dockEndpointKey`); `PATROL_ZONE` đã đúng |
-| K14 | Deploy | Auto-deploy khi merge PR (`deploy-vps.yml`, `deploy/deploy-vps.sh`, `deploy/verify-backend-mqtt.sh`) **không** chạy migration; Flyway chỉ chạy lúc khởi động khi `.env` VPS có `FLYWAY_ENABLED=true` (mặc định `false`) | **P0 (vận hành):** migration áp thủ công, có backup, **trước** khi merge (Hibernate `validate` chặn khởi động nếu thiếu cột; `deploy-vps.sh` xóa container cũ trước khi container mới healthy). Cần V51–V53 cho PR #45; cấu hình `MQTT_ROBOT_DATABASE_ID`, `ROBOT_GATEWAY_SHARED_SECRET`, ACL có topic config-sync (UNVERIFIED) |
+| K14 | Deploy | Merge PR → CI chạy lại → cổng `BE_VPS_DEPLOY_ENABLED` (mặc định tắt) → `deploy/deploy_backend.py` (runbook `deploy/README.md`). Các bước: preflight chỉ đọc (admission: không Mission chạy/command chờ/schedule bật) → build image → `pg_dump --schema=public` → Flyway migrate theo `deploy/migration-policy.json` → dừng container cũ, giữ lại để rollback, rồi tạo container mới → readiness `/actuator/health/readiness` (gồm DB) + MQTT `GRANTED`; pin DNS broker luôn đặt từ `deploy/mqtt-broker.conf`, `MQTT_URI` phải là `ssl://` tới đúng host/cổng đó. Lỗi sau cutover chỉ rollback khi migration tương thích; DB không bao giờ tự rollback. Flyway lúc khởi động app vẫn tắt (`FLYWAY_ENABLED=false`) | **P0 (vận hành):** cài đặt VPS một lần (`/etc/hsmibot/deploy.json`, `.env` 0600, chạy `DEPLOY_PREFLIGHT_ONLY=1`) cần phê duyệt riêng; trước khi bật cổng, migration vẫn áp thủ công có backup. Mỗi migration mới cần entry policy (CI kiểm tra). Production đã ở V53 (người dùng xác nhận 2026-11-03); cấu hình `MQTT_ROBOT_DATABASE_ID`, `ROBOT_GATEWAY_SHARED_SECRET`, ACL có topic config-sync (UNVERIFIED) |
 | K15 | KEEP_OUT/NO_STOP semantic | — | P1 **PROPOSED:** từ chối Endpoint enabled nằm trong `KEEP_OUT`/`NO_STOP` |
 | K16 | Realtime cho FE | `realtime/*` (`HouseRealtimePublisher`, `StompAuthChannelInterceptor`) | — |
 | K17 | Endpoint của Zone cho `PATROL_ZONE` | V52/V53, `Endpoint.zoneId/zoneSequenceNo`, `MappingService.setZoneEndpoints`, `ZoneEndpointResolver`, `PatrolZoneHandler` | Xong ở PR #45. **Vận hành:** V51–V53 phải được áp lên DB production **trước** khi deploy BE này (K14) |
@@ -1265,7 +1265,7 @@ Không thiết kế multi-robot/fleet: hiện một Robot wire ID `hsmibot` ↔ 
 - `src/main/java/com/hsmibot/common/api/{ApiResponse,ApiError,GlobalExceptionHandler}.java`
 - `src/main/java/com/hsmibot/realtime/{WebSocketBrokerConfig,StompAuthChannelInterceptor,StompDestinations,HouseRealtimePublisher,RealtimeEvent}.java` — STOMP realtime.
 - `src/main/resources/db/migration/V48__manual_robot_configuration_sync.sql`
-- `.github/workflows/{ci,deploy-vps}.yml`, `deploy/{deploy-vps,verify-backend-mqtt}.sh` — CI và auto-deploy.
+- `.github/workflows/{ci,deploy-vps}.yml`, `deploy/{deploy-vps,verify-backend-mqtt}.sh`, `deploy/deploy_backend.py`, `deploy/migration-policy.json`, `deploy/README.md` — CI và auto-deploy.
 
 **Robot (`HSMIBot`)**
 

@@ -13,9 +13,12 @@ set -Eeuo pipefail
 
 CONTAINER_NAME="${CONTAINER_NAME:-hsmibot-be}"
 EXPECTED_IMAGE="${EXPECTED_IMAGE:-}"
-MQTT_BROKER_HOST="${MQTT_BROKER_HOST:-hsmibot-vps.tailefcec3.ts.net}"
-MQTT_BROKER_IP="${MQTT_BROKER_IP:-100.118.254.28}"
-MQTT_BROKER_PORT="${MQTT_BROKER_PORT:-8883}"
+# Defaults come from the one reviewed pin file next to this script (read, never sourced).
+PIN_FILE="$(dirname "${BASH_SOURCE[0]}")/mqtt-broker.conf"
+pin_value() { { sed -n "s/^$1=//p" "$PIN_FILE" 2>/dev/null || true; } | tail -n 1; }
+MQTT_BROKER_HOST="${MQTT_BROKER_HOST:-$(pin_value MQTT_BROKER_HOST)}"
+MQTT_BROKER_IP="${MQTT_BROKER_IP:-$(pin_value MQTT_BROKER_IP)}"
+MQTT_BROKER_PORT="${MQTT_BROKER_PORT:-$(pin_value MQTT_BROKER_PORT)}"
 VERIFY_TIMEOUT_SECONDS="${MQTT_VERIFY_TIMEOUT_SECONDS:-120}"
 VERIFY_INTERVAL_SECONDS="${MQTT_VERIFY_INTERVAL_SECONDS:-3}"
 
@@ -30,13 +33,21 @@ fail() {
   echo "MQTT_HEALTH=FAIL $1" >&2
   shift
   for line in "$@"; do echo "  $line" >&2; done
-  echo "  Recent Backend MQTT log lines:" >&2
-  docker logs --tail 400 "$CONTAINER_NAME" 2>&1 | grep -E 'MQTT|Mqtt' | tail -n 10 | sed 's/^/    /' >&2 || true
+  # Do not echo arbitrary exception text: a broker may reflect a credential in it.
+  echo "  Recent Backend MQTT states (details omitted):" >&2
+  { docker logs --tail 400 "$CONTAINER_NAME" 2>&1 || true; } | awk '
+    /MQTT command subscriptions granted/ { print "    subscriptions granted"; next }
+    /MQTT disconnected/ { print "    disconnected"; next }
+    /MQTT subscription (denied|failed|deferred)/ { print "    subscription not granted"; next }
+    /MQTT connect failed/ { print "    connect/authentication failed" }
+  ' | tail -n 10 >&2 || true
   exit 1
 }
 
-if [[ ! "$MQTT_BROKER_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || [[ ! "$MQTT_BROKER_PORT" =~ ^[0-9]+$ ]]; then
-  fail CONFIG=INVALID "MQTT_BROKER_IP must be an IPv4 address and MQTT_BROKER_PORT a number."
+if [[ ! "$MQTT_BROKER_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || [[ ! "$MQTT_BROKER_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+    || [[ ! "$MQTT_BROKER_PORT" =~ ^[0-9]+$ ]]; then
+  fail CONFIG=INVALID "MQTT_BROKER_HOST must be a host name, MQTT_BROKER_IP an IPv4 address and MQTT_BROKER_PORT a number" \
+    "(defaults: $PIN_FILE)."
 fi
 
 # /proc/net/tcp prints IPv4 as little-endian hex; Java's dual-stack sockets show up in
@@ -81,7 +92,7 @@ say "container=RUNNING image=$actual_image"
 pin="${MQTT_BROKER_HOST}:${MQTT_BROKER_IP}"
 if ! docker inspect -f '{{range .HostConfig.ExtraHosts}}{{println .}}{{end}}' "$CONTAINER_NAME" | grep -Fxq "$pin"; then
   fail DNS_PIN=MISSING "HostConfig.ExtraHosts lacks $pin." \
-    "The container must be started with --add-host=$pin (deploy/deploy-vps.sh)."
+    "Every deployment sets it from deploy/mqtt-broker.conf (deploy/deploy_backend.py)."
 fi
 say "dns_pin=OK $pin"
 
@@ -116,3 +127,4 @@ done
 say "mqtt_tcp=ESTABLISHED $MQTT_BROKER_IP:$MQTT_BROKER_PORT"
 say "mqtt_subscriptions=GRANTED"
 echo "MQTT_HEALTH=PASS"
+echo "BACKEND_MQTT=PASS"
