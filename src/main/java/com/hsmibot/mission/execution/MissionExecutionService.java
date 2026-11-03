@@ -38,6 +38,7 @@ public class MissionExecutionService {
  private final com.hsmibot.workflow.mqtt.MqttContract contract;
  private final com.hsmibot.workflow.mqtt.MqttCancelPublisher cancels;
  private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
+ private final com.hsmibot.safety.service.SafetyEvaluationService safety;
  private final com.hsmibot.media.repository.MediaRepository media;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
@@ -223,7 +224,9 @@ public class MissionExecutionService {
   boolean canceled="FAILED".equals(wireStatus)&&com.hsmibot.workflow.mqtt.MqttContract.CANCELED_BY_BACKEND.equals(errorMessage)
    &&"CANCEL_REQUESTED".equals(m.getStatus());
   var status=canceled?"CANCELLED":"SUCCEEDED".equals(wireStatus)?"COMPLETED":"FAILED";
-  if(!settle(m,s,status,output,errorMessage)){finish(m,status,errorMessage);return;}
+  boolean cont=settle(m,s,status,output,errorMessage);
+  if(!canceled) safety.afterStep(s);
+  if(!cont){finish(m,status,errorMessage);return;}
   if("RUNNING".equals(m.getStatus())){advance(m);return;}
   // A final-step success still wins a cancel race; otherwise nothing further is dispatched.
   if(steps.ordered(m.getMissionId()).stream().allMatch(x->STEP_DONE.contains(x.getStatus())))finish(m,"COMPLETED",null);
@@ -257,7 +260,7 @@ public class MissionExecutionService {
   realtime.missionStatus(m);
   cancelOutstanding(m); // the Robot still holds the rest of the workflow
   for(var s:steps.ordered(m.getMissionId()))if(!STEP_DONE.contains(s.getStatus())){s.setStatus("CANCELLED".equals(status)?"CANCELLED":"SKIPPED");s.setCompletedAt(now());}
-  if("COMPLETED".equals(status)){settleTasks(m);return;}
+  if("COMPLETED".equals(status)){settleTasks(m);safety.onMissionCompleted(m);return;}
   for(var t:tasks.findByMissionMissionIdOrderBySequenceNo(m.getMissionId()))if(!STEP_DONE.contains(t.getStatus())){t.setStatus(status);t.setCompletedAt(now());}
  }
  @Transactional(readOnly=true) public com.hsmibot.mission.api.MissionDtos.View currentView(Long accountId,Long id){

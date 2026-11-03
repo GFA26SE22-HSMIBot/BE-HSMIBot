@@ -181,13 +181,15 @@ class HouseIntegrationTest {
    forbidden(()->houses.away(owner,hid,new AwayWrite(true,LocalTime.NOON,null,"Asia/Ho_Chi_Minh",false,false,false,false)),"INVALID_TIME_RANGE");
    var updated=houses.away(owner,hid,new AwayWrite(true,LocalTime.of(22,0),LocalTime.of(6,0),"Asia/Ho_Chi_Minh",false,true,false,true));
    assertThat(updated.configuration().startTime()).isEqualTo(LocalTime.of(22,0));
+   var previous=new java.util.LinkedHashMap<>(catalog.getMetrics());
    var b=new ThresholdWrite(BigDecimal.valueOf(45),BigDecimal.valueOf(60),"CELSIUS",true);
-   forbidden(()->houses.threshold(owner,hid,"SMOKE",b),"SENSOR_METRIC_NOT_CONFIGURED");
-   catalog.setMetrics(Map.of("TEST_TEMP",new SensorCatalog.Metric("CELSIUS","test-fixture",BigDecimal.ZERO,BigDecimal.valueOf(100))));
+   catalog.setMetrics(Map.of());
    try {
+     forbidden(()->houses.threshold(owner,hid,"SMOKE",b),"SENSOR_METRIC_NOT_CONFIGURED");
+     catalog.setMetrics(Map.of("TEST_TEMP",new SensorCatalog.Metric("CELSIUS","test-fixture",BigDecimal.ZERO,BigDecimal.valueOf(100))));
      assertThat(houses.threshold(owner,hid,"TEST_TEMP",b).configuration().criticalThreshold()).isEqualByComparingTo("60");
      forbidden(()->houses.threshold(owner,hid,"TEST_TEMP",new ThresholdWrite(BigDecimal.valueOf(60),BigDecimal.valueOf(45),"CELSIUS",true)),"INVALID_SENSOR_THRESHOLD");
-   } finally {catalog.setMetrics(Map.of());}
+   } finally {catalog.setMetrics(previous);}
  }
  @Test void concurrentAcceptOnlySucceedsOnce() throws Exception {
    var invite=invitations.create(owner,hid,inviteBody(null));var gate=new CountDownLatch(1);
