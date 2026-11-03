@@ -15,6 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 import org.yaml.snakeyaml.Yaml;
 import java.time.*;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.zip.*;
 import java.io.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,6 +23,8 @@ import static com.hsmibot.house.service.HouseAccess.error;
 
 @Service
 public class MappingService {
+ private static final Pattern ZONE_NUMBER=Pattern.compile("^ZONE_(\\d{1,9})$");
+ private static final Pattern ENDPOINT_NUMBER=Pattern.compile("^EP_(\\d{1,9})$");
  private final HouseAccess access;private final MapRepository maps;private final ZoneRepository zones;
  private final EndpointRepository endpoints;private final GroupRepository groups;private final GroupMemberRepository members;
  private final MapImportParser parser;private final MapGeometry geometry;private final MapStorage storage;
@@ -165,7 +168,9 @@ public class MappingService {
  }
  private Zone insertZone(RobotMap m,ZoneCreate b) {
    validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),null);
+   if(b.zoneKey()==null||b.zoneKey().isBlank())throw error(400,"INVALID_REQUEST","Key Zone là bắt buộc khi import.");
    if(zones.existsByMapMapIdAndZoneKey(m.getMapId(),b.zoneKey()))throw error(409,"DUPLICATE_KEY","Key Zone đã tồn tại.");
+   noteIssued(m,ZONE_NUMBER,b.zoneKey(),m.getNextZoneKeyNo(),m::setNextZoneKeyNo);
    var z=new Zone();z.setMap(m);z.setZoneKey(b.zoneKey());z.setZoneType(b.zoneType().name());z.setStatus("ACTIVE");z.setCreatedAt(now());
    write(z,new ZoneWrite(b.name(),b.frameId(),b.wallFollowingEnabled(),b.polygon()));return zones.saveAndFlush(z);
  }
@@ -174,13 +179,42 @@ public class MappingService {
  private void validateEndpoint(RobotMap m,EndpointWrite b){geometry.frame(m,b.frameId());geometry.bounds(m,new Point(b.x(),b.y()));geometry.number(b.yaw());}
  private Endpoint insertEndpoint(RobotMap m,EndpointCreate b){
    var body=new EndpointWrite(b.name(),b.frameId(),b.x(),b.y(),b.yaw());validateEndpoint(m,body);
+   if(b.endpointKey()==null||b.endpointKey().isBlank())throw error(400,"INVALID_REQUEST","Key Endpoint là bắt buộc khi import.");
    if(endpoints.existsByMapMapIdAndEndpointKey(m.getMapId(),b.endpointKey()))throw error(409,"DUPLICATE_KEY","Key Endpoint đã tồn tại.");
+   noteIssued(m,ENDPOINT_NUMBER,b.endpointKey(),m.getNextEndpointKeyNo(),m::setNextEndpointKeyNo);
    var e=new Endpoint();e.setMap(m);e.setEndpointKey(b.endpointKey());e.setEndpointType(b.endpointType().name());e.setStatus("ACTIVE");e.setCreatedAt(now());write(e,body);return endpoints.saveAndFlush(e);
+ }
+ /** API creates ignore a client key. The counter on the Map only moves forward, so a deleted number is not issued again. */
+ private String nextZoneKey(RobotMap m){
+   return allocate(m.getNextZoneKeyNo(),key->zones.existsByMapMapIdAndZoneKey(m.getMapId(),key),m::setNextZoneKeyNo,"ZONE_","Zone");
+ }
+ private String nextEndpointKey(RobotMap m){
+   return allocate(m.getNextEndpointKeyNo(),key->endpoints.existsByMapMapIdAndEndpointKey(m.getMapId(),key),m::setNextEndpointKeyNo,"EP_","Endpoint");
+ }
+ private String allocate(long cursor,java.util.function.Predicate<String> taken,java.util.function.LongConsumer store,String prefix,String label){
+   long n=Math.max(1,cursor);
+   for(int attempt=0;attempt<100_000;attempt++){
+     String key=prefix+String.format("%04d",n);
+     n++;
+     if(n<=0)throw error(409,"DUPLICATE_KEY","Hết số thứ tự "+label+".");
+     if(!taken.test(key)){store.accept(n);return key;}
+   }
+   throw error(409,"DUPLICATE_KEY","Hết số thứ tự "+label+".");
+ }
+ /** An imported ZONE_0007 / EP_0007 consumes that number so a later API create does not collide with it. */
+ private void noteIssued(RobotMap m,Pattern pattern,String key,long cursor,java.util.function.LongConsumer store){
+   var match=pattern.matcher(key);
+   if(!match.matches())return;
+   long issued=Long.parseLong(match.group(1));
+   if(issued>=cursor)store.accept(issued+1);
  }
  private void write(Endpoint e,EndpointWrite b){e.setEndpointName(b.name());if(b.endpointType()!=null)e.setEndpointType(b.endpointType().name());e.setFrameId(b.frameId());e.setPositionX(b.x());e.setPositionY(b.y());e.setOrientation(b.yaw());e.setUpdatedAt(now());}
  @Transactional public List<ZoneView> zones(Long id,Long mapId){var m=map(id,mapId,false);return zones.findByMapMapIdOrderByZoneId(m.getMapId()).stream().map(this::view).toList();}
  @Transactional public ZoneView zone(Long id,Long mapId,Long zid){return view(zone(map(id,mapId,false),zid));}
- @Transactional public ZoneView addZone(Long id,Long mapId,ZoneCreate b){var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=insertZone(m,b);configurations.changed(m,before);return view(z);}
+ @Transactional public ZoneView addZone(Long id,Long mapId,ZoneCreate b){
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);
+   var z=insertZone(m,new ZoneCreate(nextZoneKey(m),b.name(),b.zoneType(),b.frameId(),b.wallFollowingEnabled(),b.polygon()));
+   configurations.changed(m,before);return view(z);}
  @Transactional public ZoneView updateZone(Long id,Long mapId,Long zid,ZoneWrite b){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);zones.saveAndFlush(z);configurations.changed(m,before);return view(z);}
  @Transactional public Deleted deleteZone(Long id,Long mapId,Long zid){
@@ -213,7 +247,10 @@ public class MappingService {
  }
  @Transactional public List<EndpointView> endpoints(Long id,Long mapId){var m=map(id,mapId,false);return endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()).stream().map(this::view).toList();}
  @Transactional public EndpointView endpoint(Long id,Long mapId,Long eid){return view(endpoint(map(id,mapId,false),eid));}
- @Transactional public EndpointView addEndpoint(Long id,Long mapId,EndpointCreate b){var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=insertEndpoint(m,b);configurations.changed(m,before);return view(e);}
+ @Transactional public EndpointView addEndpoint(Long id,Long mapId,EndpointCreate b){
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);
+   var e=insertEndpoint(m,new EndpointCreate(nextEndpointKey(m),b.name(),b.endpointType(),b.frameId(),b.x(),b.y(),b.yaw()));
+   configurations.changed(m,before);return view(e);}
  @Transactional public EndpointView updateEndpoint(Long id,Long mapId,Long eid,EndpointWrite b){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);validateEndpoint(m,b);write(e,b);endpoints.saveAndFlush(e);configurations.changed(m,before);return view(e);}
  @Transactional public Deleted deleteEndpoint(Long id,Long mapId,Long eid){

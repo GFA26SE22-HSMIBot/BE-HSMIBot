@@ -8,7 +8,7 @@ import java.sql.*;
 import java.util.UUID;
 import static org.assertj.core.api.Assertions.*;
 
-/** V51–V54 on a fresh schema of the explicitly named test database (V47 seed data), dropped afterwards. */
+/** V51–V55 on a fresh schema of the explicitly named test database (V47 seed data), dropped afterwards. */
 @EnabledIfEnvironmentVariable(named = "PG_AUTH_TEST_URL", matches = ".+")
 class PostgresZoneEndpointMigrationIntegrationTest {
     private static String url() { return System.getenv("PG_AUTH_TEST_URL"); }
@@ -26,7 +26,7 @@ class PostgresZoneEndpointMigrationIntegrationTest {
                         .locations("filesystem:src/main/resources/db/migration").cleanDisabled(true).baselineOnMigrate(false).load();
                 flyway.migrate();
                 assertThat(flyway.validateWithResult().validationSuccessful).isTrue();
-                assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("54");
+                assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("55");
                 s.execute("SET search_path TO \"" + schema + "\"");
 
                 String living = "(SELECT zone_id FROM zone WHERE zone_key='LIVING_ROOM')";

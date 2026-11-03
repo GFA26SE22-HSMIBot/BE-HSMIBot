@@ -83,4 +83,12 @@ public class RobotMap extends AuditableEntity {
 
     @Column(name="configuration_version", nullable=false)
     private long configurationVersion = 1;
+
+    /** Next number for a server-issued {@code ZONE_0001} key. Never decreases. */
+    @Column(name="next_zone_key_no", nullable=false)
+    private long nextZoneKeyNo = 1;
+
+    /** Next number for a server-issued {@code EP_0001} key. Never decreases. */
+    @Column(name="next_endpoint_key_no", nullable=false)
+    private long nextEndpointKeyNo = 1;
 }
