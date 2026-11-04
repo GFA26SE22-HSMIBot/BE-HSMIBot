@@ -74,11 +74,11 @@ class MissionPatrolZoneIntegrationTest {
    endpoint(m,"EP_IN_EMPTY","7.0","7.0","0","ACTIVE",null,null);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
   });
-  settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
+  settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   when(wire.ready()).thenReturn(true);
   when(storage.upload(anyString(),anyString(),any())).thenAnswer(call->"https://storage.example.com/"+call.getArgument(0));
  }
- @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
+ @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Zone zone(RobotMap m,String key,String polygon){
   var z=new Zone();z.setMap(m);z.setZoneKey(key);z.setZoneName(key);z.setZoneType("KEEP_OUT");z.setFrameId("map");z.setStatus("ACTIVE");z.setWallFollowingEnabled(false);z.setBoundaryData(polygon);return zones.saveAndFlush(z);
@@ -229,7 +229,7 @@ class MissionPatrolZoneIntegrationTest {
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","pathPattern","ZIGZAG","coverageRequired",100))),"WORKFLOW_STATIC_CONFIG_INVALID");
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","sensors",List.of("SMOKE","SMOKE")))),"WORKFLOW_STATIC_CONFIG_INVALID");
   refused(mission(new Spec("Chặng quá dài","NAVIGATE","PATROL_ZONE",Map.of("schemaVersion",1,"zoneKey","ZONE_A"),121)),"WORKFLOW_STATIC_CONFIG_INVALID");
-  settings.setNavigationAuthorityUntil(null);
+  settings.setNavigationEnabled(false);
   refused(mission(patrol()),"NAVIGATION_DISABLED");
  }
 
