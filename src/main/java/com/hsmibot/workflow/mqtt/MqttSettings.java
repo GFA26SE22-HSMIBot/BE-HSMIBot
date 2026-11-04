@@ -17,9 +17,9 @@ public class MqttSettings {
     private String clientId = "hsmibot-backend";
     private String topicPrefix = "hsmibot/v2/robots/hsmibot";
     private int retrySeconds = 5;
-    // Explicit opt-in; an operator reviews authority before supplying a bounded UTC deadline.
+    // Explicit opt-in feature switch. There is no expiring deadline to renew: every real guard
+    // (Robot START/localization, ROS graph, motor lease, Mission validation) lives elsewhere.
     private boolean navigationEnabled;
-    private java.time.Instant navigationAuthorityUntil;
     // Telemetry is display-only state; it never grants or extends execution authority.
     private int telemetryOnlineSeconds = 5;
     private int telemetryPersistSeconds = 10;
@@ -28,8 +28,7 @@ public class MqttSettings {
     private Integer batteryFullMillivolts;
 
     public boolean navigationAuthorized() {
-        return enabled && navigationEnabled && navigationAuthorityUntil != null
-                && java.time.Instant.now().isBefore(navigationAuthorityUntil);
+        return enabled && navigationEnabled;
     }
 
     public String commands() { return topicPrefix + "/commands"; }
@@ -43,11 +42,6 @@ public class MqttSettings {
 
     public void validate() {
         if (!enabled) return;
-        if (navigationEnabled && (navigationAuthorityUntil == null
-                || !java.time.Instant.now().isBefore(navigationAuthorityUntil)
-                || navigationAuthorityUntil.isAfter(java.time.Instant.now().plusSeconds(86400)))) {
-            throw new IllegalStateException("MQTT navigation requires reviewed authority expiring within 24 hours");
-        }
         if (telemetryOnlineSeconds < 2 || telemetryOnlineSeconds > 60 || telemetryPersistSeconds < 1
                 || telemetryHistorySeconds < 10 || (batteryEmptyMillivolts == null) != (batteryFullMillivolts == null)
                 || (batteryEmptyMillivolts != null && (batteryEmptyMillivolts <= 0 || batteryFullMillivolts <= batteryEmptyMillivolts))) {

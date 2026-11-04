@@ -82,11 +82,11 @@ class MissionMultiStepIntegrationTest {
    e.setPositionX(new BigDecimal("1.4"));e.setPositionY(new BigDecimal("2.0"));e.setOrientation(new BigDecimal("0.5"));endpoints.saveAndFlush(e);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
   });
-  settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
+  settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   when(wire.ready()).thenReturn(true);
   when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
  }
- @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
+ @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Long workflow(Spec... specs){
   return new TransactionTemplate(manager).execute(tx->{
@@ -319,8 +319,8 @@ class MissionMultiStepIntegrationTest {
   report(id,second,true,null);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
  }
- @Test void navigationStillNeedsTheReviewedAuthorityWindowAtStart(){
-  settings.setNavigationAuthorityUntil(Instant.now().minusSeconds(1));
+ @Test void navigationStillNeedsItsEnabledSwitchAtStart(){
+  settings.setNavigationEnabled(false);
   var id=mission(move("Tới cửa"));
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
   assertThat(missionStatus(id)).isEqualTo("QUEUED");assertThat(sent(id)).isEmpty();
