@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -685,6 +686,21 @@ class CleanupTests(unittest.TestCase):
                     self.clean_after_success(r)
                 self.assertEqual(self.removals(r), [])
                 self.assertIn("g1", r.containers)
+
+    def test_successful_cleanup_reports_docker_disk_space_before_and_after(self):
+        r = self.runner()
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        before = int(re.search(r"BE_CLEANUP_STORAGE before_free_bytes=(\d+)", output).group(1))
+        after, reclaimed = re.search(r"BE_CLEANUP_STORAGE after_free_bytes=(\d+) reclaimed_bytes=(\d+)", output).groups()
+        self.assertGreater(before, 0)
+        self.assertEqual(int(reclaimed), max(0, int(after) - before))
+        self.assertLess(output.index("before_free_bytes"), output.index("after_free_bytes"))
+        self.assertLess(output.index("after_free_bytes"), output.index("BE_CLEANUP=PASS"))
+
+    def test_failed_deployment_reports_no_storage_numbers(self):
+        r = self.runner("build")
+        self.assertEqual(self.run_deployment(r)[1].count("BE_CLEANUP_STORAGE"), 0)
 
     def test_repeated_cleanup_is_idempotent(self):
         r = self.runner()
