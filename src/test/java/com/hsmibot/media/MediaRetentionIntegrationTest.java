@@ -158,7 +158,7 @@ class MediaRetentionIntegrationTest {
  long stored(long besideMediaId,String source){
   return new TransactionTemplate(manager).execute(tx->{
    var beside=media.findById(besideMediaId).orElseThrow();var m=new Media();m.setMissionEvent(beside.getMissionEvent());m.setMediaType("IMAGE");
-   m.setFileName("old.jpg");m.setMimeType("image/jpeg");m.setUploadStatus("AVAILABLE");m.setObjectKey("media/old/"+UUID.randomUUID()+".jpg");
+   m.setFileName("old.jpg");m.setMimeType("image/jpeg");m.setUploadStatus("AVAILABLE");m.setUploadAttempt(0);m.setObjectKey("media/old/"+UUID.randomUUID()+".jpg");
    m.setUploadedAt(LocalDateTime.now(ZoneOffset.UTC).minusDays(400));m.setCreatedAt(m.getUploadedAt());m.setMediaSource(source);
    return media.saveAndFlush(m).getMediaId();
   });

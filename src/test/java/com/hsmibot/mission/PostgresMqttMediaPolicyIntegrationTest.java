@@ -40,11 +40,26 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
     @DynamicPropertySource static void database(DynamicPropertyRegistry properties) {
         properties.add("spring.datasource.url", () -> System.getenv("ISOLATED_SCHEMA_TEST_URL"));
         properties.add("spring.datasource.username", () -> "lab");
-        properties.add("spring.datasource.password", () -> "");
+        properties.add("spring.datasource.password", () -> {
+            String password = System.getenv("ISOLATED_SCHEMA_TEST_PASSWORD");
+            if (password == null || password.isBlank()) {
+                throw new IllegalStateException("ISOLATED_SCHEMA_TEST_PASSWORD is missing in test JVM");
+            }
+            return password;
+        });
         properties.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
         properties.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
         properties.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
-        properties.add("spring.flyway.enabled", () -> false);
+        properties.add("spring.flyway.enabled", () -> true);
+        properties.add("spring.flyway.url", () -> System.getenv("ISOLATED_SCHEMA_TEST_URL"));
+        properties.add("spring.flyway.user", () -> "lab");
+        properties.add("spring.flyway.password", () -> {
+            String password = System.getenv("ISOLATED_SCHEMA_TEST_PASSWORD");
+            if (password == null || password.isBlank()) {
+                throw new IllegalStateException("ISOLATED_SCHEMA_TEST_PASSWORD is missing in test JVM");
+            }
+            return password;
+        });
         properties.add("spring.datasource.hikari.connection-init-sql", () -> "SET lock_timeout = '1000ms'");
         properties.add("app.media.quota-account", () -> "admission_test_only");
     }
@@ -945,7 +960,6 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
         try {
             new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(tx -> {
                 jdbc.execute("set local lock_timeout='5s'");
-                jdbc.execute("set local deadlock_timeout='100ms'");
                 jdbc.update("update media set upload_error=? where media_id=?", marker, first);
                 ready.countDown();
                 try { if (!proceed.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("barrier timeout"); }
