@@ -5,6 +5,8 @@ import com.hsmibot.alert.service.AlertService.ResourceNotFoundException;
 import com.hsmibot.media.api.*;
 import com.hsmibot.media.entity.Media;
 import com.hsmibot.media.repository.MediaRepository;
+import com.hsmibot.media.repository.MediaUploadIntentRepository;
+import com.hsmibot.media.repository.MediaStorageOperationRepository;
 import com.hsmibot.mission.entity.MissionEvent;
 import com.hsmibot.mission.repository.MissionEventRepository;
 import jakarta.validation.Valid;
@@ -24,8 +26,10 @@ public class MediaService {
     private final com.hsmibot.house.service.HousePolicyService policies;
     private final MediaStorage storage;
     private final MediaOperationLock operationLock;
+    private final MediaUploadIntentRepository intents;
+    private final MediaStorageOperationRepository operations;
     private final TransactionTemplate write;
-    public MediaService(MediaRepository media, AlertRepository alerts, MissionEventRepository events, com.hsmibot.house.service.HouseAccess access, com.hsmibot.house.service.HousePolicyService policies, MediaStorage storage, MediaOperationLock operationLock, PlatformTransactionManager manager) { this.media = media; this.alerts = alerts; this.events = events;this.access=access;this.policies=policies;this.storage=storage;this.operationLock=operationLock;this.write=new TransactionTemplate(manager); }
+    public MediaService(MediaRepository media, AlertRepository alerts, MissionEventRepository events, com.hsmibot.house.service.HouseAccess access, com.hsmibot.house.service.HousePolicyService policies, MediaStorage storage, MediaOperationLock operationLock, PlatformTransactionManager manager, MediaUploadIntentRepository intents, MediaStorageOperationRepository operations) { this.media = media; this.alerts = alerts; this.events = events;this.access=access;this.policies=policies;this.storage=storage;this.operationLock=operationLock;this.write=new TransactionTemplate(manager);this.intents=intents;this.operations=operations; }
     private Long house(Long eventId){return events.findById(eventId).orElseThrow(()->new ResourceNotFoundException("Mission event not found")).getMission().getRobot().getHouse().getHouseId();}
     private Long alertHouse(Long alertId){
         var a=alerts.findById(alertId).orElseThrow(()->new ResourceNotFoundException("Alert not found"));
@@ -65,6 +69,11 @@ public class MediaService {
         Media m=media.lockById(id).orElseThrow(()->new ResourceNotFoundException("Media not found"));
         Long hid=m.getMissionEvent()!=null?house(m.getMissionEvent().getMissionEventId()):alertHouse(m.getAlert().getAlertId());
         access.owner(accountId,hid);
+        var intent=intents.lockByMediaId(id).orElse(null);
+        if(intent!=null && !"FINALIZED".equals(intent.getStatus()))
+            throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_OPERATION_PENDING","Media đang được xử lý; chưa thể xóa.");
+        if(operations.lockByMediaId(id).stream().anyMatch(op -> !"FINALIZED".equals(op.getStatus()) && !"ABORTED".equals(op.getStatus())))
+            throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_OPERATION_PENDING","Media đang được xử lý; chưa thể xóa.");
         if ("DELETED".equals(m.getUploadStatus())) return;
         if ("AVAILABLE".equals(m.getUploadStatus()) && !"LOCAL_VPS".equals(m.getStorageProvider()))
             throw com.hsmibot.house.service.HouseAccess.error(410,"LEGACY_MEDIA_UNAVAILABLE","Media lịch sử chưa được chuyển sang VPS storage.");

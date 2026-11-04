@@ -87,7 +87,8 @@ class MediaUploadStatusTransitionTest {
         return new MediaService(media, mock(com.hsmibot.alert.repository.AlertRepository.class), events,
                 mock(com.hsmibot.house.service.HouseAccess.class),
                 mock(com.hsmibot.house.service.HousePolicyService.class), mock(MediaStorage.class),
-                new MediaOperationLock(), manager);
+                new MediaOperationLock(), manager, mock(com.hsmibot.media.repository.MediaUploadIntentRepository.class),
+                mock(com.hsmibot.media.repository.MediaStorageOperationRepository.class));
     }
 
     private static Media media(String status) {

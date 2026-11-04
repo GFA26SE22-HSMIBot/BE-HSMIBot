@@ -65,4 +65,28 @@ class MediaUploadFinalizerCleanupTest {
                 .isInstanceOf(org.springframework.transaction.TransactionSystemException.class);
         verify(storage,never()).cleanup(anyString());
     }
+
+    @Test void ownershipRevokedAfterPublishPreventsFinalizationAndCleanup() throws Exception {
+        prepare();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable ownershipGuard = () -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            if (calls.incrementAndGet() == 2) throw new IllegalStateException("ownership changed");
+        };
+        assertThatThrownBy(() -> finalizer.publishAndFinalize(1, operation, 1, token, "media/1", "image/jpeg", staged, now, ownershipGuard))
+                .isInstanceOf(IllegalStateException.class).hasMessage("ownership changed");
+        verify(storage).publish("media/1", "image/jpeg", staged);
+        verify(transitions, never()).finalizeUpload(anyLong(), any(), anyLong(), any(), any(), any());
+        verify(storage, never()).cleanup(anyString());
+    }
+
+    @Test void canonicalEvidenceMismatchPreventsFinalizationAndCleanup() throws Exception {
+        prepare();
+        when(storage.inspect("media/1", "image/jpeg"))
+                .thenReturn(new MediaStorage.StoredObject("media/1", "image/jpeg", 3, "b".repeat(64)));
+        assertThatThrownBy(this::run).isInstanceOf(IllegalStateException.class)
+                .hasMessage("Canonical object evidence does not match");
+        verify(transitions, never()).finalizeUpload(anyLong(), any(), anyLong(), any(), any(), any());
+        verify(storage, never()).cleanup(anyString());
+    }
 }

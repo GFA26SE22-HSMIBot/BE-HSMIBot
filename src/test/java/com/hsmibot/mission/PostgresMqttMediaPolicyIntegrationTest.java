@@ -33,6 +33,7 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
     @Autowired com.hsmibot.media.service.MediaUploadAdmission admission;
     @Autowired com.hsmibot.media.service.DurableMediaUploadService durableUpload;
     @Autowired com.hsmibot.media.repository.MediaStorageOperationTransitions transitions;
+    @Autowired javax.sql.DataSource testDataSource;
     @jakarta.persistence.PersistenceContext jakarta.persistence.EntityManager entityManager;
     @MockitoSpyBean MediaStorageOperationRepository operationRepository;
     @MockitoSpyBean com.hsmibot.workflow.mqtt.MqttContract contractSpy;
@@ -198,6 +199,301 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
             release.invoke(local);
             if(attempt!=null){jdbc.update("delete from media_quota_reservation where operation_id=?",attempt.operationId());jdbc.update("delete from media_storage_operation where operation_id=?",attempt.operationId());}
             jdbc.update("delete from media_quota_account where account_id='admission_test_only'");
+        }
+    }
+
+    @Test void preparedAndFinalizedRetriesRequireMatchingBytes(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        long mission=started(patrol()); long mediaId=ids(body(mission).path("input"))[0];
+        jdbc.update("insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at) values ('admission_test_only',200000000,0,0,now())");
+        var local=spy(new com.hsmibot.media.service.LocalMediaStorage(temp.resolve("media").toString(),"",26214400,200000000,0,false,3,"LOCAL_VPS"));
+        var init=com.hsmibot.media.service.LocalMediaStorage.class.getDeclaredMethod("initialize");init.setAccessible(true);init.invoke(local);
+        var release=com.hsmibot.media.service.LocalMediaStorage.class.getDeclaredMethod("releaseInstanceLock");release.setAccessible(true);
+        com.hsmibot.media.service.MediaUploadAdmission.Attempt attempt=null;
+        try {
+            attempt=admission.admit(robot,mediaId); var context=com.hsmibot.media.service.UploadAttemptContext.from(attempt);
+            var service=new com.hsmibot.media.service.DurableMediaUploadService(media,local,operationLock,transitions,
+                    new com.hsmibot.media.service.MediaUploadFinalizer(operationLock,local,transitions,manager),jdbc,manager,26214400);
+            var original=new org.springframework.mock.web.MockMultipartFile("file","p.jpg","image/jpeg",new byte[]{1,2,3});
+            var different=new org.springframework.mock.web.MockMultipartFile("file","p.jpg","image/jpeg",new byte[]{1,2,4});
+            doThrow(new java.io.IOException("injected publish failure")).doCallRealMethod().when(local).publish(anyString(),anyString(),any());
+            assertThatThrownBy(()->service.upload(robot,context,original)).isInstanceOf(java.io.IOException.class);
+            assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?",String.class,attempt.operationId())).isEqualTo("PREPARED");
+            assertThatThrownBy(()->service.upload(robot,context,different)).isInstanceOfSatisfying(ApiException.class,e->assertThat(e.code()).isEqualTo("MEDIA_ATTEMPT_CONTENT_MISMATCH"));
+            var stagingFile=temp.resolve("media/.staging").resolve(context.stagingToken()+".part");
+            java.nio.file.Files.write(stagingFile,new byte[]{3,2,1});
+            assertThatThrownBy(()->service.upload(robot,context,original)).isInstanceOfSatisfying(ApiException.class,e->assertThat(e.code()).isEqualTo("MEDIA_STAGING_MISMATCH"));
+            java.nio.file.Files.write(stagingFile,new byte[]{1,2,3});
+            assertThat(service.upload(robot,context,original).uploadStatus()).isEqualTo("AVAILABLE");
+            assertThat(service.upload(robot,context,original).uploadStatus()).isEqualTo("AVAILABLE");
+            assertThatThrownBy(()->service.upload(robot,context,different)).isInstanceOfSatisfying(ApiException.class,e->assertThat(e.code()).isEqualTo("MEDIA_ATTEMPT_CONTENT_MISMATCH"));
+            assertThat(jdbc.queryForObject("select published_bytes from media_quota_account where account_id='admission_test_only'",Long.class)).isEqualTo(3L);
+            try(var input=local.open(context.objectKey())){assertThat(input.readAllBytes()).containsExactly(1,2,3);}
+            verify(local,times(1)).stage(anyString(),any(),anyLong());
+            var canonical=temp.resolve("media/objects").resolve(context.objectKey());
+            java.nio.file.Files.write(canonical,new byte[]{3,2,1});
+            assertThatThrownBy(()->service.upload(robot,context,original)).isInstanceOfSatisfying(ApiException.class,e->assertThat(e.code()).isEqualTo("MEDIA_CANONICAL_MISMATCH"));
+            jdbc.update("update media set storage_sha256=? where media_id=?","b".repeat(64),mediaId);
+            assertThatThrownBy(()->service.upload(robot,context,original)).isInstanceOfSatisfying(ApiException.class,e->assertThat(e.code()).isEqualTo("MEDIA_ATTEMPT_STALE"));
+        } finally {
+            release.invoke(local);
+            if(attempt!=null){jdbc.update("delete from media_quota_reservation where operation_id=?",attempt.operationId());jdbc.update("delete from media_storage_operation where operation_id=?",attempt.operationId());}
+            jdbc.update("delete from media_quota_account where account_id='admission_test_only'");
+        }
+    }
+
+    @Test void invertedHouseMediaLocksProducePostgresDeadlockAndAllowRetry() throws Exception {
+        long mission=started(patrol()); long mediaId=ids(body(mission).path("input"))[0];
+        long houseId=jdbc.queryForObject("select house_id from robot where robot_id=?",Long.class,robot);
+        var ready=new CountDownLatch(2);var proceed=new CountDownLatch(1);var pool=Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<String> mediaFirst=()->houseMediaLockProbe(mediaId,houseId,true,ready,proceed);
+            java.util.concurrent.Callable<String> houseFirst=()->houseMediaLockProbe(mediaId,houseId,false,ready,proceed);
+            var a=pool.submit(mediaFirst);var b=pool.submit(houseFirst);
+            assertThat(ready.await(10,TimeUnit.SECONDS)).isTrue();proceed.countDown();
+            assertThat(java.util.List.of(a.get(10,TimeUnit.SECONDS),b.get(10,TimeUnit.SECONDS))).containsExactlyInAnyOrder("40P01","COMMITTED");
+            assertThat(pool.submit(()->operationLock.withLock(mediaId,()->true)).get(5,TimeUnit.SECONDS)).isTrue();
+            assertThat(houseMediaLockProbe(mediaId,houseId,true,new CountDownLatch(1),new CountDownLatch(0))).isEqualTo("COMMITTED");
+        } finally {proceed.countDown();pool.shutdownNow();}
+    }
+
+    private String houseMediaLockProbe(long mediaId,long houseId,boolean mediaFirst,CountDownLatch ready,CountDownLatch proceed) {
+        try {
+            new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(tx->{
+                jdbc.execute("set local lock_timeout='5s'");
+                String first=mediaFirst?"select media_id from media where media_id=? for update":"select house_id from house where house_id=? for update";
+                String second=mediaFirst?"select house_id from house where house_id=? for update":"select media_id from media where media_id=? for update";
+                jdbc.queryForObject(first,Long.class,mediaFirst?mediaId:houseId);ready.countDown();
+                try {if(!proceed.await(10,TimeUnit.SECONDS))throw new IllegalStateException("barrier timeout");}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}
+                jdbc.queryForObject(second,Long.class,mediaFirst?houseId:mediaId);
+            });
+            return "COMMITTED";
+        } catch(RuntimeException e) {return sqlState(e);}
+    }
+
+    @Test void admissionQueuedBeforeMqttResultLeavesOperationAndMediaIntact() throws Exception {
+        long id=started(patrol());var command=command(id);long mediaId=ids(body(id).path("input"))[0];
+        var message=result(id,command,null,"NAV2_EXECUTION_FAILED");
+        jdbc.update("insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at) values ('admission_test_only',200000000,0,0,now())");
+        var pool=Executors.newFixedThreadPool(2);var admissionThread=new AtomicReference<Thread>();var mqttThread=new AtomicReference<Thread>();
+        var queued=new CountDownLatch(2);var attempt=new AtomicReference<com.hsmibot.media.service.MediaUploadAdmission.Attempt>();
+        try {
+            var tasks=operationLock.withLock(mediaId,()->{
+                var first=pool.submit(()->{admissionThread.set(Thread.currentThread());queued.countDown();return admission.admit(robot,mediaId);});
+                long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+                while(System.nanoTime()<until&&!waitingForMutex(admissionThread.get()))Thread.onSpinWait();
+                assertThat(waitingForMutex(admissionThread.get())).isTrue();
+                var second=pool.submit(()->{mqttThread.set(Thread.currentThread());queued.countDown();return receive(message);});
+                try{assertThat(queued.await(5,TimeUnit.SECONDS)).isTrue();}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}
+                return java.util.List.of(first,second);
+            });
+            attempt.set((com.hsmibot.media.service.MediaUploadAdmission.Attempt)tasks.get(0).get(10,TimeUnit.SECONDS));
+            assertThatThrownBy(()->tasks.get(1).get(10,TimeUnit.SECONDS)).hasCauseInstanceOf(ApiException.class)
+                    .satisfies(e->assertThat(((ApiException)e.getCause()).code()).isEqualTo("MQTT_MEDIA_OPERATION_PENDING"));
+            assertThat(uploadStatus(mediaId)).isEqualTo("PENDING");
+            assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?",String.class,attempt.get().operationId())).isEqualTo("RECEIVING");
+            assertThat(jdbc.queryForObject("select status from media_quota_reservation where operation_id=?",String.class,attempt.get().operationId())).isEqualTo("HELD");
+        } finally {
+            pool.shutdownNow();
+            jdbc.update("delete from media_quota_reservation where operation_id in (select operation_id from media_storage_operation where media_id=?)",mediaId);
+            jdbc.update("delete from media_storage_operation where media_id=?",mediaId);
+            jdbc.update("delete from media_quota_account where account_id='admission_test_only'");
+        }
+    }
+
+    @Test void mqttBeforeAdmissionRevalidatesRobotAndAllowsValidRequest() throws Exception {
+        mqttBeforeAdmission(false);
+    }
+
+    @Test void mqttBeforeAdmissionRejectsWrongRobotWithoutReservation() throws Exception {
+        mqttBeforeAdmission(true);
+    }
+
+    private void mqttBeforeAdmission(boolean wrongRobot) throws Exception {
+        long id=started(patrol());long mediaId=ids(body(id).path("input"))[0];
+        var message=result(id,command(id),null,"NAV2_EXECUTION_FAILED");
+        jdbc.update("insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at) values ('admission_test_only',200000000,0,0,now())");
+        var held=new CountDownLatch(1);var release=new CountDownLatch(1);var worker=new AtomicReference<Thread>();
+        var first=new java.util.concurrent.atomic.AtomicBoolean(true);var pool=Executors.newFixedThreadPool(2);
+        try {
+            doAnswer(inv->{var result=entityManager.createQuery("select o from MediaStorageOperation o where o.mediaId=:id order by o.generation",com.hsmibot.media.entity.MediaStorageOperation.class)
+                    .setParameter("id",mediaId).setLockMode(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE).getResultList();if(first.compareAndSet(true,false)){
+                held.countDown();if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("timeout");}return result;
+            }).when(operationRepository).lockByMediaId(mediaId);
+            var mqttRun=pool.submit(()->receive(message));
+            assertThat(held.await(10,TimeUnit.SECONDS)).isTrue();
+            var admissionRun=pool.submit(()->{worker.set(Thread.currentThread());return admission.admit(wrongRobot?robot+999999:robot,mediaId);});
+            long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(System.nanoTime()<until&&!waitingForMutex(worker.get()))Thread.onSpinWait();
+            assertThat(waitingForMutex(worker.get())).isTrue();release.countDown();mqttRun.get(10,TimeUnit.SECONDS);
+            if(wrongRobot){
+                assertThatThrownBy(()->admissionRun.get(10,TimeUnit.SECONDS)).hasCauseInstanceOf(ApiException.class)
+                    .satisfies(e->assertThat(((ApiException)e.getCause()).code()).isEqualTo("MEDIA_ROBOT_MISMATCH"));
+                assertThat(jdbc.queryForObject("select count(*) from media_storage_operation where media_id=?",Long.class,mediaId)).isZero();
+                assertThat(jdbc.queryForObject("select reserved_bytes from media_quota_account where account_id='admission_test_only'",Long.class)).isZero();
+            } else {
+                var attempt=admissionRun.get(10,TimeUnit.SECONDS);
+                assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?",String.class,attempt.operationId())).isEqualTo("RECEIVING");
+                assertThat(jdbc.queryForObject("select status from media_quota_reservation where operation_id=?",String.class,attempt.operationId())).isEqualTo("HELD");
+            }
+            assertThat(uploadStatus(mediaId)).isEqualTo("FAILED");
+        }finally{
+            release.countDown();pool.shutdownNow();
+            jdbc.update("delete from media_quota_reservation where operation_id in (select operation_id from media_storage_operation where media_id=?)",mediaId);
+            jdbc.update("delete from media_storage_operation where media_id=?",mediaId);
+            jdbc.update("delete from media_quota_account where account_id='admission_test_only'");
+        }
+    }
+
+    @Test void keyShareDoesNotBlockMissionEventOwnershipUpdate() throws Exception {
+        ownershipLockProbe("for key share",false);
+    }
+
+    @Test void noKeyUpdateBlocksMissionEventOwnershipUpdate() throws Exception {
+        ownershipLockProbe("for no key update",true);
+    }
+
+    private void ownershipLockProbe(String mode,boolean mustBlock) throws Exception {
+        long mission=started(patrol());long mediaId=ids(body(mission).path("input"))[0];
+        var association=jdbc.queryForMap("select e.mission_event_id,e.robot_id from media m join mission_event e on e.mission_event_id=m.mission_event_id where m.media_id=?",mediaId);
+        long event=((Number)association.get("mission_event_id")).longValue();
+        var held=new CountDownLatch(1);var release=new CountDownLatch(1);var pool=Executors.newSingleThreadExecutor();
+        try {
+            var holder=pool.submit(()->new org.springframework.transaction.support.TransactionTemplate(manager).execute(tx->{
+                jdbc.queryForObject("select mission_event_id from mission_event where mission_event_id=? "+mode,Long.class,event);
+                held.countDown();try{if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("timeout");}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}return true;
+            }));
+            assertThat(held.await(5,TimeUnit.SECONDS)).isTrue();
+            if(mustBlock){
+                assertThatThrownBy(()->new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(tx->{
+                    jdbc.execute("set local lock_timeout='300ms'");jdbc.update("update mission_event set robot_id=null where mission_event_id=?",event);
+                })).satisfies(e->assertThat(sqlState(e)).isEqualTo("55P03"));
+                assertThat(jdbc.queryForObject("select robot_id from mission_event where mission_event_id=?",Long.class,event)).isEqualTo(association.get("robot_id"));
+            } else {
+                new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(tx->{
+                    jdbc.execute("set local lock_timeout='300ms'");jdbc.update("update mission_event set robot_id=null where mission_event_id=?",event);
+                });
+                assertThat(jdbc.queryForObject("select robot_id from mission_event where mission_event_id=?",Long.class,event)).isNull();
+            }
+            release.countDown();assertThat(holder.get(5,TimeUnit.SECONDS)).isTrue();
+        } finally {release.countDown();pool.shutdownNow();jdbc.update("update mission_event set robot_id=? where mission_event_id=?",association.get("robot_id"),event);}
+    }
+
+    @Test void committedReceivingCurrentlyDoesNotFenceEventOrRobotOwnershipWriters() throws Exception {
+        long mission=started(patrol());long mediaId=ids(body(mission).path("input"))[0];
+        var event=jdbc.queryForMap("select e.mission_event_id,e.robot_id,e.mission_id from media m join mission_event e on e.mission_event_id=m.mission_event_id where m.media_id=?",mediaId);
+        long eventId=((Number)event.get("mission_event_id")).longValue();
+        Long house=jdbc.queryForObject("select house_id from robot where robot_id=?",Long.class,robot);
+        jdbc.update("insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at) values ('admission_test_only',200000000,0,0,now())");
+        try {
+            var attempt=admission.admit(robot,mediaId);
+            new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(tx->
+                    jdbc.update("update mission_event set robot_id=null,mission_id=null where mission_event_id=?",eventId));
+            assertThat(jdbc.queryForObject("select mission_id from mission_event where mission_event_id=?",Long.class,eventId)).isNull();
+            jdbc.update("update mission_event set robot_id=?,mission_id=? where mission_event_id=?",event.get("robot_id"),event.get("mission_id"),eventId);
+            new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(tx->
+                    jdbc.update("update robot set house_id=null where robot_id=?",robot));
+            assertThat(jdbc.queryForObject("select house_id from robot where robot_id=?",Long.class,robot)).isNull();
+            assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?",String.class,attempt.operationId())).isEqualTo("RECEIVING");
+            assertThat(jdbc.queryForObject("select status from media_quota_reservation where operation_id=?",String.class,attempt.operationId())).isEqualTo("HELD");
+        } finally {
+            jdbc.update("update robot set house_id=? where robot_id=?",house,robot);
+            jdbc.update("update mission_event set robot_id=?,mission_id=? where mission_event_id=?",event.get("robot_id"),event.get("mission_id"),eventId);
+            jdbc.update("delete from media_quota_reservation where operation_id in (select operation_id from media_storage_operation where media_id=?)",mediaId);
+            jdbc.update("delete from media_storage_operation where media_id=?",mediaId);jdbc.update("delete from media_quota_account where account_id='admission_test_only'");
+        }
+    }
+
+    @Test void ownershipMutationAfterAdmissionReadCurrentlyCommitsStaleReservation() throws Exception {
+        long mission=started(patrol());long mediaId=ids(body(mission).path("input"))[0];
+        var association=jdbc.queryForMap("select e.mission_event_id,e.robot_id,e.mission_id from media m join mission_event e on e.mission_event_id=m.mission_event_id where m.media_id=?",mediaId);
+        long event=((Number)association.get("mission_event_id")).longValue();
+        jdbc.update("insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at) values ('admission_test_only',200000000,0,0,now())");
+        var pool=Executors.newSingleThreadExecutor();
+        jdbc.execute("create function test_pause_admission_insert() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(871234567); return new; end $$");
+        jdbc.execute("create trigger test_pause_admission_insert before insert on media_storage_operation for each row execute function test_pause_admission_insert()");
+        try (var connection=testDataSource.getConnection();var statement=connection.createStatement()) {
+            statement.execute("select pg_advisory_lock(871234567)");
+            try {
+            var pending=pool.submit(()->admission.admit(robot,mediaId));
+            long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);boolean waiting=false;
+            while(System.nanoTime()<until){
+                waiting=jdbc.queryForObject("select exists(select 1 from pg_locks where locktype='advisory' and not granted)",Boolean.class);
+                if(waiting)break;Thread.onSpinWait();
+            }
+            assertThat(waiting).isTrue();
+            jdbc.update("update mission_event set robot_id=null,mission_id=null where mission_event_id=?",event);
+            assertThat(jdbc.queryForObject("select mission_id from mission_event where mission_event_id=?",Long.class,event)).isNull();
+            statement.execute("select pg_advisory_unlock(871234567)");var attempt=pending.get(10,TimeUnit.SECONDS);
+            assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?",String.class,attempt.operationId())).isEqualTo("RECEIVING");
+            assertThat(jdbc.queryForObject("select status from media_quota_reservation where operation_id=?",String.class,attempt.operationId())).isEqualTo("HELD");
+            assertThat(jdbc.queryForObject("select reserved_bytes from media_quota_account where account_id='admission_test_only'",Long.class)).isEqualTo(54525952L);
+            } finally { statement.execute("select pg_advisory_unlock(871234567)"); }
+        } finally {
+            pool.shutdownNow();
+            jdbc.execute("drop trigger if exists test_pause_admission_insert on media_storage_operation");
+            jdbc.execute("drop function if exists test_pause_admission_insert()");
+            jdbc.update("update mission_event set robot_id=?,mission_id=? where mission_event_id=?",association.get("robot_id"),association.get("mission_id"),event);
+            jdbc.update("delete from media_quota_reservation where operation_id in (select operation_id from media_storage_operation where media_id=?)",mediaId);
+            jdbc.update("delete from media_storage_operation where media_id=?",mediaId);jdbc.update("delete from media_quota_account where account_id='admission_test_only'");
+        }
+    }
+
+    @Test void admissionReadsCommittedOwnershipAfterWaitingForMediaMutex() throws Exception {
+        long mission=started(patrol());long mediaId=ids(body(mission).path("input"))[0];
+        var association=jdbc.queryForMap("select e.mission_event_id,e.robot_id,e.mission_id from media m join mission_event e on e.mission_event_id=m.mission_event_id where m.media_id=?",mediaId);
+        long event=((Number)association.get("mission_event_id")).longValue();
+        jdbc.update("insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at) values ('admission_test_only',200000000,0,0,now())");
+        var pool=Executors.newSingleThreadExecutor();var thread=new AtomicReference<Thread>();var entered=new CountDownLatch(1);
+        try {
+            var future=operationLock.withLock(mediaId,()->{
+                var pending=pool.submit(()->{thread.set(Thread.currentThread());entered.countDown();return admission.admit(robot,mediaId);});
+                try{assertThat(entered.await(5,TimeUnit.SECONDS)).isTrue();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}
+                long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+                while(System.nanoTime()<until&&!waitingForMutex(thread.get()))Thread.onSpinWait();
+                assertThat(waitingForMutex(thread.get())).isTrue();
+                jdbc.update("update mission_event set robot_id=null,mission_id=null where mission_event_id=?",event);
+                return pending;
+            });
+            assertThatThrownBy(()->future.get(10,TimeUnit.SECONDS)).hasCauseInstanceOf(ApiException.class)
+                .satisfies(e->assertThat(((ApiException)e.getCause()).code()).isEqualTo("MEDIA_ROBOT_MISMATCH"));
+            assertThat(jdbc.queryForObject("select count(*) from media_storage_operation where media_id=?",Long.class,mediaId)).isZero();
+            assertThat(jdbc.queryForObject("select reserved_bytes from media_quota_account where account_id='admission_test_only'",Long.class)).isZero();
+            verify(storage,never()).stage(anyString(),any(),anyLong());
+        } finally {
+            pool.shutdownNow();jdbc.update("update mission_event set robot_id=?,mission_id=? where mission_event_id=?",association.get("robot_id"),association.get("mission_id"),event);
+            jdbc.update("delete from media_quota_account where account_id='admission_test_only'");
+        }
+    }
+
+    @Test void admissionBeforeExplicitDeleteRetainsReceivingAndReservation() throws Exception {
+        long mission=started(patrol());long mediaId=ids(body(mission).path("input"))[0];
+        jdbc.update("insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at) values ('admission_test_only',200000000,0,0,now())");
+        var pool=Executors.newFixedThreadPool(2);var admissionThread=new AtomicReference<Thread>();var deleteThread=new AtomicReference<Thread>();
+        try {
+            var tasks=operationLock.withLock(mediaId,()->{
+                var first=pool.submit(()->{admissionThread.set(Thread.currentThread());return admission.admit(robot,mediaId);});
+                long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+                while(System.nanoTime()<until&&!waitingForMutex(admissionThread.get()))Thread.onSpinWait();
+                assertThat(waitingForMutex(admissionThread.get())).isTrue();
+                var second=pool.submit(()->{deleteThread.set(Thread.currentThread());mediaService.delete(owner,mediaId);return true;});
+                until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+                while(System.nanoTime()<until&&!waitingForMutex(deleteThread.get()))Thread.onSpinWait();
+                assertThat(waitingForMutex(deleteThread.get())).isTrue();return java.util.List.of(first,second);
+            });
+            var attempt=(com.hsmibot.media.service.MediaUploadAdmission.Attempt)tasks.get(0).get(10,TimeUnit.SECONDS);
+            assertThatThrownBy(()->tasks.get(1).get(10,TimeUnit.SECONDS)).hasCauseInstanceOf(ApiException.class)
+                .satisfies(e->assertThat(((ApiException)e.getCause()).code()).isEqualTo("MEDIA_OPERATION_PENDING"));
+            assertThat(uploadStatus(mediaId)).isEqualTo("PENDING");
+            assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?",String.class,attempt.operationId())).isEqualTo("RECEIVING");
+            assertThat(jdbc.queryForObject("select status from media_quota_reservation where operation_id=?",String.class,attempt.operationId())).isEqualTo("HELD");
+            assertThat(jdbc.queryForObject("select reserved_bytes from media_quota_account where account_id='admission_test_only'",Long.class)).isEqualTo(54525952L);
+            verify(storage,never()).delete(anyString());
+        } finally {
+            pool.shutdownNow();jdbc.update("delete from media_quota_reservation where operation_id in (select operation_id from media_storage_operation where media_id=?)",mediaId);
+            jdbc.update("delete from media_storage_operation where media_id=?",mediaId);jdbc.update("delete from media_quota_account where account_id='admission_test_only'");
         }
     }
 

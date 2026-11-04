@@ -1,0 +1,106 @@
+child | parent | conname | pg_get_constraintdef | condeferrable | condeferred
+alert | house | alert_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+alert | mission_event | fkp528fs7rhudk0wul33xmt5kho | FOREIGN KEY (mission_event_id) REFERENCES mission_event(mission_event_id) | f | f
+alert | zone | fk_alert_zone | FOREIGN KEY (zone_id) REFERENCES zone(zone_id) | f | f
+alert_recipient | alert | fkrfiutomerh93ls8xtce4mog3f | FOREIGN KEY (alert_id) REFERENCES alert(alert_id) | f | f
+alert_recipient | house_member | fkflvkv1ew9kl5q7p5ufsk9j0je | FOREIGN KEY (house_member_id) REFERENCES house_member(house_member_id) | f | f
+away_mode | house | fkkbfkw5mikw6bakc20db4r4bqf | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+endpoint | map | fks0ilb7e5f29xmfor2c3dsb30y | FOREIGN KEY (map_id) REFERENCES map(map_id) | f | f
+endpoint | zone | fk_endpoint_zone | FOREIGN KEY (map_id, zone_id) REFERENCES zone(map_id, zone_id) | f | f
+endpoint_group | map | endpoint_group_map_id_fkey | FOREIGN KEY (map_id) REFERENCES map(map_id) | f | f
+endpoint_group_member | endpoint | fk_endpoint_map | FOREIGN KEY (map_id, endpoint_id) REFERENCES endpoint(map_id, endpoint_id) | f | f
+endpoint_group_member | endpoint | fklpt92ls651j131xrldfjb69hu | FOREIGN KEY (endpoint_id) REFERENCES endpoint(endpoint_id) | f | f
+endpoint_group_member | endpoint_group | fk_group_map | FOREIGN KEY (map_id, endpoint_group_id) REFERENCES endpoint_group(map_id, endpoint_group_id) | f | f
+endpoint_group_member | endpoint_group | fkj9g7h5q6i3c8n8bwp8qgn01rf | FOREIGN KEY (endpoint_group_id) REFERENCES endpoint_group(endpoint_group_id) | f | f
+face_profile | house_member | fknswaig07b3wjgesvvqpeipdjp | FOREIGN KEY (house_member_id) REFERENCES house_member(house_member_id) | f | f
+house_member | house | fkxygb59gw4gmlbfcf2cuaubfl | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+map | house | fk7nwkjblyjqi6hq96ycv3img6e | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+media | alert | fk_media_alert | FOREIGN KEY (alert_id) REFERENCES alert(alert_id) | f | f
+media | alert | media_alert_id_fkey | FOREIGN KEY (alert_id) REFERENCES alert(alert_id) | f | f
+media | mission_event | fkg7mrtqowf151c412lwuhpf6f2 | FOREIGN KEY (mission_event_id) REFERENCES mission_event(mission_event_id) | f | f
+mission | robot | fkc58ifetg4a2fr5rc9nfbq9ot3 | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+mission | schedule | fkfn1xd2ghwdwh1j909xune74g1 | FOREIGN KEY (schedule_id) REFERENCES schedule(schedule_id) | f | f
+mission | workflow | fkkwo4vqlucnd3hdbi6xmbgayj7 | FOREIGN KEY (workflow_id) REFERENCES workflow(workflow_id) | f | f
+mission | public_legacy_v45.house_workflow_binding | mission_binding_id_fkey | FOREIGN KEY (legacy_binding_id) REFERENCES public_legacy_v45.house_workflow_binding(binding_id) | f | f
+mission_event | mission | fkl9d3wj2yn6octu61pfyh4sa3e | FOREIGN KEY (mission_id) REFERENCES mission(mission_id) | f | f
+mission_event | mission_step | fkdebd8bqoip45l49bynnf9rk1s | FOREIGN KEY (mission_step_id) REFERENCES mission_step(mission_step_id) | f | f
+mission_event | robot | mission_event_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+mission_event | zone | fkjv60focs3ocdml8w8sn0ak5bu | FOREIGN KEY (detected_zone_id) REFERENCES zone(zone_id) | f | f
+mission_step | mission_task | fksrfylj8pxsk284ds4c5xxlmek | FOREIGN KEY (mission_task_id) REFERENCES mission_task(mission_task_id) | f | f
+mission_step | task_step | fk5k733jidlswpatqbfqi76kpt0 | FOREIGN KEY (task_step_id) REFERENCES task_step(task_step_id) | f | f
+mission_task | mission | fkc1td84porlqtgl28xlwao261i | FOREIGN KEY (mission_id) REFERENCES mission(mission_id) | f | f
+mission_task | workflow_task | fklfggpynpxuh4bgmic0hi0xma4 | FOREIGN KEY (workflow_task_id) REFERENCES workflow_task(workflow_task_id) | f | f
+robot | house | fk4vrx3blmriupk1ghjcx2xjll | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+robot | map | fk5hw4g1wc4h6m0kidn4bq116kr | FOREIGN KEY (current_map_id) REFERENCES map(map_id) | f | f
+robot | zone | fkstnt7xxspbtkh4dhgwuq9882p | FOREIGN KEY (current_zone_id) REFERENCES zone(zone_id) | f | f
+schedule | house | fk_schedule_house | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+schedule | robot | fk_schedule_robot | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+schedule | workflow | fk_schedule_workflow | FOREIGN KEY (workflow_id) REFERENCES workflow(workflow_id) | f | f
+schedule | public_legacy_v45.house_workflow_binding | fk_schedule_binding | FOREIGN KEY (legacy_binding_id) REFERENCES public_legacy_v45.house_workflow_binding(binding_id) | f | f
+sensor_threshold | house | fkrl1u6c2w7kyvk6puigsx5pfbw | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+task_step | workflow_task | fkacnyfp8o0oqd7a3sp2heb6v0n | FOREIGN KEY (workflow_task_id) REFERENCES workflow_task(workflow_task_id) | f | f
+telemetry | robot | fki3k8gm7tspyj2f6rkdsiic6rr | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+workflow | house | fk_workflow_house | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+workflow | workflow | fk_workflow_previous | FOREIGN KEY (previous_workflow_id) REFERENCES workflow(workflow_id) | f | f
+workflow_task | workflow | fkg6hpp7c7nslhfceful3hxd6uo | FOREIGN KEY (workflow_id) REFERENCES workflow(workflow_id) | f | f
+zone | map | fknk86ki597eiwp8axpfwy98yly | FOREIGN KEY (map_id) REFERENCES map(map_id) | f | f
+house_invitation | house | house_invitation_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+house_invitation | house_member | fk_inviter_scope | FOREIGN KEY (house_id, invited_by_member_id) REFERENCES house_member(house_id, house_member_id) | f | f
+house_invitation | house_member | fk_target_scope | FOREIGN KEY (house_id, target_member_id) REFERENCES house_member(house_id, house_member_id) | f | f
+face_image | face_profile | face_image_face_profile_id_fkey | FOREIGN KEY (face_profile_id) REFERENCES face_profile(face_profile_id) | f | f
+public_legacy_v45.mission_status_history | mission | mission_status_history_mission_id_fkey | FOREIGN KEY (mission_id) REFERENCES mission(mission_id) | f | f
+public_legacy_v45.workflow_run | robot | workflow_run_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+public_legacy_v45.workflow_run | workflow | workflow_run_workflow_id_fkey | FOREIGN KEY (workflow_id) REFERENCES workflow(workflow_id) | f | f
+public_legacy_v45.task_run | workflow_task | task_run_workflow_task_id_fkey | FOREIGN KEY (workflow_task_id) REFERENCES workflow_task(workflow_task_id) | f | f
+public_legacy_v45.task_run | public_legacy_v45.workflow_run | task_run_workflow_run_id_fkey | FOREIGN KEY (workflow_run_id) REFERENCES public_legacy_v45.workflow_run(run_id) ON DELETE CASCADE | f | f
+public_legacy_v45.step_run | task_step | step_run_task_step_id_fkey | FOREIGN KEY (task_step_id) REFERENCES task_step(task_step_id) | f | f
+public_legacy_v45.step_run | public_legacy_v45.task_run | step_run_task_run_id_fkey | FOREIGN KEY (task_run_id) REFERENCES public_legacy_v45.task_run(task_run_id) ON DELETE CASCADE | f | f
+public_legacy_v45.gateway_message | robot | gateway_message_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+public_legacy_v45.gateway_message | public_legacy_v45.step_run | fk_gateway_message_step_run | FOREIGN KEY (step_run_id) REFERENCES public_legacy_v45.step_run(step_run_id) | f | f
+public_legacy_v45.gateway_message | public_legacy_v45.step_run | gateway_message_step_run_id_fkey | FOREIGN KEY (step_run_id) REFERENCES public_legacy_v45.step_run(step_run_id) | f | f
+public_legacy_v45.gateway_command | robot | gateway_command_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+public_legacy_v45.gateway_command | public_legacy_v45.step_run | fk_gateway_command_step_run | FOREIGN KEY (step_run_id) REFERENCES public_legacy_v45.step_run(step_run_id) | f | f
+public_legacy_v45.gateway_command | public_legacy_v45.step_run | gateway_command_step_run_id_fkey | FOREIGN KEY (step_run_id) REFERENCES public_legacy_v45.step_run(step_run_id) | f | f
+public_legacy_v45.workflow_run_history | house | workflow_run_history_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+public_legacy_v45.workflow_run_history | public_legacy_v45.workflow_run | workflow_run_history_workflow_run_id_fkey | FOREIGN KEY (workflow_run_id) REFERENCES public_legacy_v45.workflow_run(run_id) | f | f
+public_legacy_v45.workflow_run_history | public_legacy_v45.task_run | workflow_run_history_task_run_id_fkey | FOREIGN KEY (task_run_id) REFERENCES public_legacy_v45.task_run(task_run_id) | f | f
+public_legacy_v45.workflow_run_history | public_legacy_v45.step_run | workflow_run_history_step_run_id_fkey | FOREIGN KEY (step_run_id) REFERENCES public_legacy_v45.step_run(step_run_id) | f | f
+public_legacy_v45.workflow_event_outbox | house | workflow_event_outbox_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+public_legacy_v45.workflow_event_outbox | public_legacy_v45.workflow_run | workflow_event_outbox_workflow_run_id_fkey | FOREIGN KEY (workflow_run_id) REFERENCES public_legacy_v45.workflow_run(run_id) | f | f
+public_legacy_v45.push_delivery | alert_recipient | push_delivery_alert_recipient_id_fkey | FOREIGN KEY (alert_recipient_id) REFERENCES alert_recipient(alert_recipient_id) | f | f
+public_legacy_v45.workflow_run_context | public_legacy_v45.workflow_run | workflow_run_context_run_id_fkey | FOREIGN KEY (run_id) REFERENCES public_legacy_v45.workflow_run(run_id) ON DELETE CASCADE | f | f
+house_access_policy | house | house_access_policy_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+public_legacy_v45.ownership_request | house | ownership_request_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+public_legacy_v45.ownership_request | house_member | ownership_request_house_id_target_member_id_fkey | FOREIGN KEY (house_id, target_member_id) REFERENCES house_member(house_id, house_member_id) | f | f
+public_legacy_v45.house_workflow_binding | house | house_workflow_binding_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+public_legacy_v45.house_workflow_binding | workflow | house_workflow_binding_workflow_id_fkey | FOREIGN KEY (workflow_id) REFERENCES workflow(workflow_id) | f | f
+public_legacy_v45.robot_execution_reservation | mission | robot_execution_reservation_mission_id_fkey | FOREIGN KEY (mission_id) REFERENCES mission(mission_id) | f | f
+public_legacy_v45.robot_execution_reservation | robot | robot_execution_reservation_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+public_legacy_v45.step_dispatch | mission | step_dispatch_mission_id_fkey | FOREIGN KEY (mission_id) REFERENCES mission(mission_id) | f | f
+public_legacy_v45.step_dispatch | mission_step | step_dispatch_mission_step_id_fkey | FOREIGN KEY (mission_step_id) REFERENCES mission_step(mission_step_id) | f | f
+public_legacy_v45.step_dispatch | robot | step_dispatch_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+public_legacy_v45.mission_execution_history | mission | mission_execution_history_mission_id_fkey | FOREIGN KEY (mission_id) REFERENCES mission(mission_id) | f | f
+public_legacy_v45.mission_execution_history | mission_step | mission_execution_history_mission_step_id_fkey | FOREIGN KEY (mission_step_id) REFERENCES mission_step(mission_step_id) | f | f
+schedule_execution | mission | schedule_execution_mission_id_fkey | FOREIGN KEY (mission_id) REFERENCES mission(mission_id) | f | f
+schedule_execution | schedule | schedule_execution_schedule_id_fkey | FOREIGN KEY (schedule_id) REFERENCES schedule(schedule_id) | f | f
+schedule_execution | public_legacy_v45.workflow_run | schedule_execution_workflow_run_id_fkey | FOREIGN KEY (legacy_workflow_run_id) REFERENCES public_legacy_v45.workflow_run(run_id) | f | f
+public_legacy_v45.schedule_outbox | house | schedule_outbox_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+public_legacy_v45.schedule_outbox | schedule | schedule_outbox_schedule_id_fkey | FOREIGN KEY (schedule_id) REFERENCES schedule(schedule_id) | f | f
+public_legacy_v45.schedule_outbox | schedule_execution | schedule_outbox_execution_id_fkey | FOREIGN KEY (execution_id) REFERENCES schedule_execution(execution_id) | f | f
+gateway_command | mission_step | gateway_command_mission_step_id_fkey | FOREIGN KEY (mission_step_id) REFERENCES mission_step(mission_step_id) | f | f
+gateway_command | robot | gateway_command_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+gateway_message | mission_step | gateway_message_mission_step_id_fkey | FOREIGN KEY (mission_step_id) REFERENCES mission_step(mission_step_id) | f | f
+gateway_message | robot | gateway_message_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+robot_configuration_sync | map | robot_configuration_sync_map_id_fkey | FOREIGN KEY (map_id) REFERENCES map(map_id) | f | f
+robot_configuration_sync | robot | robot_configuration_sync_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+face_embedding | face_image | face_embedding_face_image_id_fkey | FOREIGN KEY (face_image_id) REFERENCES face_image(image_id) ON DELETE CASCADE | f | f
+safety_evaluation | alert | safety_evaluation_alert_id_fkey | FOREIGN KEY (alert_id) REFERENCES alert(alert_id) | f | f
+safety_evaluation | house | safety_evaluation_house_id_fkey | FOREIGN KEY (house_id) REFERENCES house(house_id) | f | f
+safety_evaluation | mission | safety_evaluation_mission_id_fkey | FOREIGN KEY (mission_id) REFERENCES mission(mission_id) | f | f
+safety_evaluation | mission_step | safety_evaluation_mission_step_id_fkey | FOREIGN KEY (mission_step_id) REFERENCES mission_step(mission_step_id) | f | f
+safety_evaluation | robot | safety_evaluation_robot_id_fkey | FOREIGN KEY (robot_id) REFERENCES robot(robot_id) | f | f
+media_upload_intent | media | media_upload_intent_media_id_fkey | FOREIGN KEY (media_id) REFERENCES media(media_id) | f | f
+media_storage_operation | media | media_storage_operation_media_id_fkey | FOREIGN KEY (media_id) REFERENCES media(media_id) | f | f
+media_quota_reservation | media_storage_operation | media_quota_reservation_operation_id_fkey | FOREIGN KEY (operation_id) REFERENCES media_storage_operation(operation_id) | f | f
+media_quota_reservation | media_quota_account | media_quota_reservation_account_id_fkey | FOREIGN KEY (account_id) REFERENCES media_quota_account(account_id) | f | f
+(104 rows)

@@ -207,6 +207,9 @@ public class LocalMediaStorage implements MediaStorage {
             } catch (FileAlreadyExistsException e) {
                 StoredObject existing = identify(target, key, type);
                 if (existing.size() != actual.size() || !existing.sha256().equals(actual.sha256())) throw e;
+                // A previous attempt may have linked the object but crashed before syncing
+                // the directory. A matching file alone is not durable publication evidence.
+                forceDirectory(target.getParent());
                 return existing;
             } catch (UnsupportedOperationException e) {
                 throw new AtomicMoveNotSupportedException("staging", "object", "Atomic no-replace hard-link publication is unsupported");

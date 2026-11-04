@@ -20,6 +20,7 @@ import java.time.ZoneOffset;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.HexFormat;
 
 /** Fenced upload path; not connected to HTTP until admission recovery and quota reconstruction are ready. */
 @Service
@@ -48,7 +49,12 @@ public class DurableMediaUploadService {
         String type=file.getContentType()==null?"":file.getContentType().toLowerCase(Locale.ROOT);
         try{
             return mutex.withLock(attempt.mediaId(),()->{
-                transaction.executeWithoutResult(tx->{validateReceiving(robotId,attempt,type);});
+                var prior=transaction.execute(tx->findAttempt(robotId,attempt,type));
+                if(prior==null)throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_STALE");
+                if(!"RECEIVING".equals(prior.status())){
+                    try{return retry(robotId,attempt,file,type,prior);}
+                    catch(IOException e){throw new java.io.UncheckedIOException(e);}
+                }
                 final MediaStorage.StagedObject staged;
                 try(var input=file.getInputStream()){staged=storage.stage(attempt.stagingToken().toString(),input,file.getSize());}
                 catch(IOException e){throw new java.io.UncheckedIOException(e);}
@@ -73,6 +79,63 @@ public class DurableMediaUploadService {
                 }));
             });
         }catch(java.io.UncheckedIOException e){throw e.getCause();}
+    }
+
+    private record AttemptState(String status,long size,String sha256) {}
+
+    /** Called under the Media mutex in a short transaction; no filesystem access. */
+    private AttemptState findAttempt(long robotId,UploadAttemptContext attempt,String type){
+        Media row=validateOwner(robotId,attempt.mediaId(),type);
+        var rows=jdbc.queryForList("""
+            select status,accounting_status,expected_size,expected_sha256,content_type
+            from media_storage_operation where media_id=? and operation_id=? and generation=? and attempt_token=?
+              and staging_token=? and object_key=? and operation_type='UPLOAD' for update
+            """,attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),attempt.stagingToken(),attempt.objectKey());
+        if(rows.size()!=1)return null;
+        var op=rows.get(0); String status=(String)op.get("status");
+        if("RECEIVING".equals(status)){validateReceiving(robotId,attempt,type);return new AttemptState(status,0,null);}
+        if(!Set.of("PREPARED","FINALIZED").contains(status) || !type.equals(op.get("content_type")) ||
+                !(op.get("expected_size") instanceof Number size) || !(op.get("expected_sha256") instanceof String sha))return null;
+        if("PREPARED".equals(status) && !"PENDING".equals(op.get("accounting_status")))return null;
+        if("FINALIZED".equals(status) && (!"APPLIED".equals(op.get("accounting_status")) || !"AVAILABLE".equals(row.getUploadStatus())
+                || !"LOCAL_VPS".equals(row.getStorageProvider()) || !attempt.objectKey().equals(row.getObjectKey())
+                || !Objects.equals(size.longValue(),row.getStorageSizeBytes()) || !sha.equals(row.getStorageSha256())
+                || !type.equals(row.getMimeType())))return null;
+        return new AttemptState(status,size.longValue(),sha);
+    }
+
+    private MediaResponse retry(long robotId,UploadAttemptContext attempt,MultipartFile file,String type,AttemptState prior) throws IOException {
+        var digest=sha256(file);
+        if(file.getSize()!=prior.size() || !digest.equals(prior.sha256()))throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_CONTENT_MISMATCH");
+        if("PREPARED".equals(prior.status())){
+            var staged=storage.inspectStaging(attempt.stagingToken().toString());
+            if(!attempt.stagingToken().toString().equals(staged.token()) || staged.size()!=prior.size() || !prior.sha256().equals(staged.sha256()))throw error(HttpStatus.CONFLICT,"MEDIA_STAGING_MISMATCH");
+            if(!finalizer.publishAndFinalize(attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),
+                    attempt.objectKey(),type,staged,now(),()->validateOwner(robotId,attempt.mediaId(),type)))
+                throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_STALE");
+        } else {
+            var canonical=storage.inspect(attempt.objectKey(),type);
+            if(canonical.size()!=prior.size() || !prior.sha256().equals(canonical.sha256()))throw error(HttpStatus.CONFLICT,"MEDIA_CANONICAL_MISMATCH");
+        }
+        return Objects.requireNonNull(transaction.execute(tx->{
+            var current=findAttempt(robotId,attempt,type);
+            if(current==null || !"FINALIZED".equals(current.status()) || current.size()!=prior.size() || !prior.sha256().equals(current.sha256()))
+                throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_STALE");
+            return MediaResponse.from(validateOwner(robotId,attempt.mediaId(),type));
+        }));
+    }
+
+    private String sha256(MultipartFile file) throws IOException {
+        final java.security.MessageDigest digest;
+        try{digest=java.security.MessageDigest.getInstance("SHA-256");}
+        catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+        long count=0;
+        try(var input=file.getInputStream()){
+            byte[] buffer=new byte[65536]; int n;
+            while((n=input.read(buffer))!=-1){count+=n;if(count>maxBytes || count>file.getSize())throw new IOException("Upload exceeds declared size");digest.update(buffer,0,n);}
+        }
+        if(count!=file.getSize())throw new IOException("Upload size does not match declaration");
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     private void validateReceiving(long robotId,UploadAttemptContext attempt,String type){

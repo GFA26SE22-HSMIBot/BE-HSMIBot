@@ -22,6 +22,7 @@ import static org.mockito.Mockito.*;
 class PostgresMediaLifecycleConcurrencyTest extends MediaRetentionIntegrationTest {
     @Autowired MediaUploadFinalizer finalizer;
     @Autowired JdbcTemplate jdbc;
+    @jakarta.persistence.PersistenceContext jakarta.persistence.EntityManager entityManager;
     @DynamicPropertySource static void postgres(DynamicPropertyRegistry properties) {
         properties.add("spring.datasource.url", () -> System.getenv("ISOLATED_SCHEMA_TEST_URL"));
         properties.add("spring.datasource.username", () -> "lab");
@@ -45,6 +46,146 @@ class PostgresMediaLifecycleConcurrencyTest extends MediaRetentionIntegrationTes
             }
             return password;
         });
+    }
+
+    @Test void jpaLockAndFlushExposePostgresLocksAndRollback() throws Exception {
+        long id=capture();String original=row(id).getUploadError();
+        var locked=new CountDownLatch(1);var release=new CountDownLatch(1);var pool=Executors.newSingleThreadExecutor();
+        try {
+            var holder=pool.submit(()->new TransactionTemplate(manager).execute(tx->{
+                var entity=media.lockById(id).orElseThrow();
+                var modes=jdbc.queryForList("select mode from pg_locks where pid=pg_backend_pid() and relation='media'::regclass and granted",String.class);
+                assertThat(modes).contains("RowShareLock");
+                entity.setUploadError("flush-probe");
+                assertThat(jdbc.queryForObject("select upload_error from media where media_id=?",String.class,id)).isEqualTo(original);
+                entityManager.flush();
+                assertThat(jdbc.queryForObject("select upload_error from media where media_id=?",String.class,id)).isEqualTo("flush-probe");
+                var after=jdbc.queryForList("select mode from pg_locks where pid=pg_backend_pid() and relation='media'::regclass and granted",String.class);
+                assertThat(after).contains("RowExclusiveLock");
+                locked.countDown();try{if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("timeout");}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}
+                tx.setRollbackOnly();return true;
+            }));
+            assertThat(locked.await(10,TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(()->new TransactionTemplate(manager).executeWithoutResult(tx->
+                    jdbc.queryForObject("select media_id from media where media_id=? for update nowait",Long.class,id)))
+                    .satisfies(e->assertThat(sqlState(e)).isEqualTo("55P03"));
+            release.countDown();assertThat(holder.get(10,TimeUnit.SECONDS)).isTrue();
+            assertThat(row(id).getUploadError()).isEqualTo(original);
+        }finally{release.countDown();pool.shutdownNow();}
+    }
+
+    private static String sqlState(Throwable error){
+        for(Throwable e=error;e!=null;e=e.getCause())if(e instanceof java.sql.SQLException sql)return sql.getSQLState();
+        return null;
+    }
+
+    @Test void operationForeignKeyInsertAndUpdateWaitForLockedMedia() throws Exception {
+        long first=capture(),target=capture();UUID existing=UUID.randomUUID(),candidate=UUID.randomUUID();
+        jdbc.update("""
+            insert into media_storage_operation(operation_id,media_id,generation,attempt_token,operation_type,object_key,staging_token,status,created_at,updated_at)
+            values (?,?,1,?,'UPLOAD',?,?,'RECEIVING',now(),now())
+            """,existing,first,UUID.randomUUID(),"media/test-"+existing,UUID.randomUUID());
+        var locked=new CountDownLatch(1);var release=new CountDownLatch(1);var pool=Executors.newSingleThreadExecutor();
+        try {
+            var holder=pool.submit(()->new TransactionTemplate(manager).execute(tx->{
+                jdbc.queryForObject("select media_id from media where media_id=? for update",Long.class,target);locked.countDown();
+                try{if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("timeout");}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}return true;
+            }));
+            assertThat(locked.await(5,TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(()->new TransactionTemplate(manager).executeWithoutResult(tx->{
+                jdbc.execute("set local lock_timeout='300ms'");
+                jdbc.update("""
+                    insert into media_storage_operation(operation_id,media_id,generation,attempt_token,operation_type,object_key,staging_token,status,created_at,updated_at)
+                    values (?,?,1,?,'UPLOAD',?,?,'RECEIVING',now(),now())
+                    """,candidate,target,UUID.randomUUID(),"media/test-"+candidate,UUID.randomUUID());
+            })).satisfies(e->assertThat(sqlState(e)).isEqualTo("55P03"));
+            assertThatThrownBy(()->new TransactionTemplate(manager).executeWithoutResult(tx->{
+                jdbc.execute("set local lock_timeout='300ms'");
+                jdbc.update("update media_storage_operation set media_id=? where operation_id=?",target,existing);
+            })).satisfies(e->assertThat(sqlState(e)).isEqualTo("55P03"));
+            assertThat(jdbc.queryForObject("select media_id from media_storage_operation where operation_id=?",Long.class,existing)).isEqualTo(first);
+            assertThat(jdbc.queryForObject("select count(*) from media_storage_operation where operation_id=?",Long.class,candidate)).isZero();
+            release.countDown();assertThat(holder.get(5,TimeUnit.SECONDS)).isTrue();
+        } finally {release.countDown();pool.shutdownNow();jdbc.update("delete from media_storage_operation where operation_id in (?,?)",existing,candidate);}
+    }
+
+    @Test void parentDeleteWaitsForUncommittedForeignKeyThenRejectsCommittedReference() throws Exception {
+        long id=capture();UUID operation=UUID.randomUUID();
+        Long event=jdbc.queryForObject("select mission_event_id from media where media_id=?",Long.class,id);
+        var inserted=new CountDownLatch(1);var release=new CountDownLatch(1);var pool=Executors.newSingleThreadExecutor();
+        try {
+            var child=pool.submit(()->new TransactionTemplate(manager).execute(tx->{
+                jdbc.update("""
+                    insert into media_storage_operation(operation_id,media_id,generation,attempt_token,operation_type,object_key,staging_token,status,created_at,updated_at)
+                    values (?,?,1,?,'UPLOAD',?,?,'RECEIVING',now(),now())
+                    """,operation,id,UUID.randomUUID(),"media/test-"+operation,UUID.randomUUID());
+                inserted.countDown();try{if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("timeout");}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}return true;
+            }));
+            assertThat(inserted.await(5,TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(()->new TransactionTemplate(manager).executeWithoutResult(tx->{
+                jdbc.execute("set local lock_timeout='300ms'");jdbc.update("delete from media where media_id=?",id);
+            })).satisfies(e->assertThat(sqlState(e)).isEqualTo("55P03"));
+            release.countDown();assertThat(child.get(5,TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(()->new TransactionTemplate(manager).executeWithoutResult(tx->jdbc.update("delete from media where media_id=?",id)))
+                    .satisfies(e->assertThat(sqlState(e)).isEqualTo("23503"));
+            assertThatThrownBy(()->new TransactionTemplate(manager).executeWithoutResult(tx->jdbc.update("delete from mission_event where mission_event_id=?",event)))
+                    .satisfies(e->assertThat(sqlState(e)).isEqualTo("23503"));
+            assertThat(jdbc.queryForObject("select count(*) from media where media_id=?",Long.class,id)).isEqualTo(1L);
+            assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?",String.class,operation)).isEqualTo("RECEIVING");
+        }finally{release.countDown();pool.shutdownNow();jdbc.update("delete from media_storage_operation where operation_id=?",operation);}
+    }
+
+    @Test void explicitDeleteRejectsUnresolvedUpload() throws Exception {
+        for (String state : java.util.List.of("RECEIVING", "PREPARED")) {
+            long id=capture(); UUID operation=UUID.randomUUID();
+            try {
+                jdbc.update("""
+                    insert into media_storage_operation(operation_id,media_id,generation,attempt_token,operation_type,
+                        object_key,staging_token,status,expected_size,expected_sha256,content_type,created_at,updated_at)
+                    values (?,?,1,?,'UPLOAD',?,?,?, ?,?,?,now(),now())
+                    """,operation,id,UUID.randomUUID(),"media/test-"+operation,UUID.randomUUID(),state,
+                    state.equals("PREPARED")?1L:null,state.equals("PREPARED")?"a".repeat(64):null,state.equals("PREPARED")?"image/jpeg":null);
+                String previous=row(id).getUploadStatus();
+                assertThatThrownBy(()->mediaService.delete(owner,id)).isInstanceOfSatisfying(com.hsmibot.common.api.ApiException.class,
+                        e->assertThat(e.code()).isEqualTo("MEDIA_OPERATION_PENDING"));
+                assertThat(row(id).getUploadStatus()).isEqualTo(previous);
+                assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?",String.class,operation)).isEqualTo(state);
+                verify(storage,never()).delete(anyString());
+            } finally {jdbc.update("delete from media_storage_operation where operation_id=?",operation);}
+        }
+    }
+
+    @Test void deferredMemberTriggerWaitsForHouseAtCommitWhenMediaAlreadyLocked() throws Exception {
+        long id=capture();
+        Long house=jdbc.queryForObject("""
+            select r.house_id from media m join mission_event e on e.mission_event_id=m.mission_event_id
+            join mission mi on mi.mission_id=e.mission_id join robot r on r.robot_id=mi.robot_id where m.media_id=?
+            """,Long.class,id);
+        Long member=jdbc.queryForObject("select house_member_id from house_member where house_id=? and account_id=?",Long.class,house,owner);
+        var locked=new CountDownLatch(1);var release=new CountDownLatch(1);var pool=Executors.newSingleThreadExecutor();
+        try {
+            var holder=pool.submit(()->new TransactionTemplate(manager).execute(tx->{
+                jdbc.queryForObject("select house_id from house where house_id=? for update",Long.class,house);
+                locked.countDown();try{if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("timeout");}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}return true;
+            }));
+            assertThat(locked.await(5,TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(()->new TransactionTemplate(manager).executeWithoutResult(tx->{
+                jdbc.execute("set local lock_timeout='300ms'");
+                jdbc.queryForObject("select media_id from media where media_id=? for update",Long.class,id);
+                jdbc.update("update house_member set display_name=display_name where house_member_id=?",member);
+            })).satisfies(e->{
+                Throwable current=e;String state=null;
+                while(current!=null){if(current instanceof java.sql.SQLException sql){state=sql.getSQLState();break;}current=current.getCause();}
+                assertThat(state).isEqualTo("55P03");
+            });
+            Boolean rowLockAvailable=new TransactionTemplate(manager).execute(tx->media.lockById(id).isPresent());
+            assertThat(rowLockAvailable).isTrue();
+            release.countDown();assertThat(holder.get(5,TimeUnit.SECONDS)).isTrue();
+        } finally {release.countDown();pool.shutdownNow();}
     }
 
     @Test void retentionRechecksOperationAfterWaitingForMediaMutex() throws Exception {
