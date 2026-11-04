@@ -1,6 +1,7 @@
 package com.hsmibot.media.service;
 
 import com.hsmibot.alert.service.AlertService.ResourceNotFoundException;
+import com.hsmibot.common.api.ApiException;
 import com.hsmibot.media.api.MediaResponse;
 import com.hsmibot.media.entity.Media;
 import com.hsmibot.media.repository.MediaRepository;
@@ -11,14 +12,17 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
-import com.hsmibot.common.api.ApiException;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Locale;
 import java.util.Set;
-import com.hsmibot.media.api.MediaDownloadUrlResponse;
-import java.time.ZoneOffset;
 
 @Service
 public class MediaUploadService {
@@ -27,68 +31,118 @@ public class MediaUploadService {
     private static final java.util.Map<String, String> EXTENSIONS = java.util.Map.of("image/jpeg", ".jpg", "image/png", ".png",
             "image/webp", ".webp", "video/mp4", ".mp4", "video/webm", ".webm", "video/quicktime", ".mov");
     private final MediaRepository media;
-    private final SupabaseMediaStorage storage;
+    private final MediaStorage storage;
     private final com.hsmibot.house.service.HousePolicyService policies;
-    private final long maxSize; private final AlertRepository alerts; private final MissionEventRepository events;
+    private final long maxSize;
+    private final AlertRepository alerts;
+    private final MissionEventRepository events;
+    private final MediaOperationLock operationLock;
+    private final TransactionTemplate write;
 
-    public MediaUploadService(MediaRepository media, SupabaseMediaStorage storage, AlertRepository alerts,
-                              MissionEventRepository events,
-                              com.hsmibot.house.service.HousePolicyService policies,
+    public MediaUploadService(MediaRepository media, MediaStorage storage, AlertRepository alerts, MissionEventRepository events,
+                              com.hsmibot.house.service.HousePolicyService policies, MediaOperationLock operationLock,
+                              PlatformTransactionManager manager,
                               @Value("${app.media.max-size:26214400}") long maxSize) {
         this.media = media; this.storage = storage; this.alerts = alerts; this.events = events; this.policies = policies; this.maxSize = maxSize;
+        this.operationLock = operationLock; this.write = new TransactionTemplate(manager);
     }
 
-    // Serialize retries for one reserved media. Keep associations attached with open-in-view=false;
-    // storage requests are bounded, and a failed upload must commit FAILED before returning 502.
-    @Transactional(noRollbackFor = ApiException.class)
     public MediaResponse uploadFromGateway(Long robotId, Long mediaId, MultipartFile file) {
-        Media current = media.lockById(mediaId).orElseThrow(() -> notFound());
+        requireNoTransaction();
+        return operationLock.withLock(mediaId, () -> {
+            UploadResult result = write.execute(status -> {
+                try { return new UploadResult(uploadLocked(robotId, mediaId, file), null); }
+                catch (ApiException e) { return new UploadResult(null, e); }
+            });
+            if (result.error() != null) throw result.error();
+            return result.response();
+        });
+    }
+
+    private MediaResponse uploadLocked(Long robotId, Long mediaId, MultipartFile file) {
+        Media current = media.lockById(mediaId).orElseThrow(MediaUploadService::notFound);
         Association association = validateAssociation(current, robotId);
         validateFile(current, file);
-        if ("AVAILABLE".equals(current.getUploadStatus()) && current.getObjectKey() != null) {
-            return MediaResponse.from(current);
-        }
-        // Removed by retention: a late Robot retry must not bring the evidence back.
         if ("DELETED".equals(current.getUploadStatus())) throw new ApiException(HttpStatus.CONFLICT, "MEDIA_DELETED", "Media đã bị xóa.");
-        Media upload = begin(current, robotId, association, file.getContentType().toLowerCase(Locale.ROOT), file.getSize());
-        String objectKey = upload.getObjectKey();
+
+        String contentType = file.getContentType().toLowerCase(Locale.ROOT);
+        boolean wasAvailable = "AVAILABLE".equals(current.getUploadStatus());
+        if (wasAvailable && !"LOCAL_VPS".equals(current.getStorageProvider()))
+            throw new ApiException(HttpStatus.CONFLICT, "MEDIA_PROVIDER_UNKNOWN", "Media lịch sử chưa được xác minh trên VPS storage.");
+        if (wasAvailable && ((current.getMimeType() != null && !current.getMimeType().equals(contentType(file)))
+                || (current.getStorageSizeBytes() != null && current.getStorageSizeBytes() != file.getSize())))
+            throw new ApiException(HttpStatus.CONFLICT, "MEDIA_CONTENT_CONFLICT", "Media ID đã được lưu với metadata khác.");
+        String objectKey = wasAvailable ? current.getObjectKey() : begin(current, robotId, association, contentType, file.getSize()).getObjectKey();
+        if (objectKey == null) throw new ApiException(HttpStatus.CONFLICT, "MEDIA_MISSING", "Media chưa có object key hợp lệ.");
+        try (InputStream input = file.getInputStream()) {
+            if (wasAvailable && !storage.exists(objectKey)) {
+                current.setUploadStatus("MISSING");
+                current.setUploadError("Stored object missing");
+                media.save(current);
+                throw new ApiException(HttpStatus.CONFLICT, "MEDIA_MISSING", "File media không còn trên VPS.");
+            }
+            MediaStorage.StoredObject stored = storage.store(objectKey, contentType, input, file.getSize());
+            if (wasAvailable && current.getStorageSha256() != null && !current.getStorageSha256().equals(stored.sha256()))
+                throw new ApiException(HttpStatus.CONFLICT, "MEDIA_CONTENT_CONFLICT", "Media ID đã được lưu với nội dung khác.");
+            return MediaResponse.from(complete(current, stored));
+        } catch (ApiException e) {
+            throw e;
+        } catch (java.nio.file.FileAlreadyExistsException e) {
+            throw new ApiException(HttpStatus.CONFLICT, "MEDIA_CONTENT_CONFLICT", "Media ID đã được lưu với nội dung khác.");
+        } catch (IOException e) {
+            if (!wasAvailable) markFailed(current);
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "MEDIA_STORAGE_UPLOAD_FAILED", "Không thể lưu media vào VPS storage.");
+        } catch (Exception e) {
+            if (!wasAvailable) markFailed(current);
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "MEDIA_STORAGE_UPLOAD_FAILED", "Không thể lưu media vào VPS storage.");
+        }
+    }
+
+    public Download download(Long accountId, Long mediaId) {
+        requireNoTransaction();
+        return operationLock.withLock(mediaId, () -> write.execute(status -> downloadLocked(accountId, mediaId)));
+    }
+
+    private Download downloadLocked(Long accountId, Long mediaId) {
+        Media current = media.lockById(mediaId).orElseThrow(MediaUploadService::notFound);
+        authorizeRead(current, accountId);
+        if (!"LOCAL_VPS".equals(current.getStorageProvider()))
+            throw new ApiException(HttpStatus.GONE, "LEGACY_MEDIA_UNAVAILABLE", "Media lịch sử chưa được chuyển sang VPS storage.");
+        if (!"AVAILABLE".equals(current.getUploadStatus()) || current.getObjectKey() == null)
+            throw new ApiException(HttpStatus.NOT_FOUND, "MEDIA_NOT_AVAILABLE", "Media chưa sẵn sàng.");
         try {
-            String url = storage.upload(objectKey, upload.getMimeType(), file.getBytes());
-            return MediaResponse.from(complete(current, objectKey, url));
-        } catch (Exception ex) {
-            markFailed(current);
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "MEDIA_STORAGE_UPLOAD_FAILED", "Không thể lưu media vào Supabase Storage.");
+            if (!storage.exists(current.getObjectKey())) {
+                if (!"LOCAL_VPS".equals(current.getStorageProvider()))
+                    throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "LEGACY_MEDIA_PROVIDER_UNKNOWN", "Chưa xác định được nơi lưu media lịch sử.");
+                current.setUploadStatus("MISSING"); current.setUploadError("Stored object missing"); media.save(current);
+                return new Download(null, null, null);
+            }
+            return new Download(storage.open(current.getObjectKey()), current.getMimeType(), current.getStorageSizeBytes() == null ? current.getFileSize() : current.getStorageSizeBytes());
+        } catch (IOException e) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "MEDIA_STORAGE_UNAVAILABLE", "Không thể đọc media lúc này.");
         }
     }
 
     @Transactional(readOnly = true)
-    public SupabaseMediaStorage.Download download(Long accountId, Long mediaId) {
-        Media current = media.findById(mediaId).orElseThrow(() -> notFound());
-        boolean allowed = current.getAlert() != null && alerts.findAccessible(current.getAlert().getAlertId(), accountId).isPresent();
-        if (current.getMissionEvent() != null) allowed |= events.existsAccessible(current.getMissionEvent().getMissionEventId(), accountId);
-        if (!allowed) throw notFound();
-        policies.require(accountId, house(current), com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);
-        if (current.getObjectKey() == null || !"AVAILABLE".equals(current.getUploadStatus())) {
+    public void downloadUrl(Long accountId, Long mediaId, int expiresInSeconds) {
+        Media current = media.findById(mediaId).orElseThrow(MediaUploadService::notFound);
+        authorizeRead(current, accountId);
+        if (!"LOCAL_VPS".equals(current.getStorageProvider()))
+            throw new ApiException(HttpStatus.GONE, "LEGACY_MEDIA_UNAVAILABLE", "Media lịch sử chưa được chuyển sang VPS storage.");
+        if (!"AVAILABLE".equals(current.getUploadStatus()) || current.getObjectKey() == null)
             throw new ApiException(HttpStatus.NOT_FOUND, "MEDIA_NOT_AVAILABLE", "Media chưa sẵn sàng.");
-        }
-        return storage.download(current.getObjectKey(), current.getMimeType());
+        throw new ApiException(HttpStatus.GONE, "LOCAL_MEDIA_REQUIRES_AUTHENTICATED_CONTENT", "Hãy tải media qua content API có xác thực.");
     }
-    @Transactional(readOnly = true)
-    public MediaDownloadUrlResponse downloadUrl(Long accountId, Long mediaId, int expiresInSeconds) {
-        Media current = media.findById(mediaId).orElseThrow(() -> notFound());
+
+    private void authorizeRead(Media current, Long accountId) {
         boolean allowed = current.getAlert() != null && alerts.findAccessible(current.getAlert().getAlertId(), accountId).isPresent();
         if (current.getMissionEvent() != null) allowed |= events.existsAccessible(current.getMissionEvent().getMissionEventId(), accountId);
         if (!allowed) throw notFound();
         policies.require(accountId, house(current), com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);
-        if (current.getObjectKey() == null || !"AVAILABLE".equals(current.getUploadStatus())) throw new ApiException(HttpStatus.NOT_FOUND,"MEDIA_NOT_AVAILABLE","Media chưa sẵn sàng.");
-        int seconds=Math.max(30,Math.min(expiresInSeconds,3600)); var expires=LocalDateTime.now(ZoneOffset.UTC).plusSeconds(seconds);
-        return new MediaDownloadUrlResponse(storage.signedUrl(current.getObjectKey(),seconds),expires);
     }
 
     private Media begin(Media m, Long robotId, Association association, String contentType, long size) {
-        // The stored object carries the type actually uploaded (a reserved VIDEO may arrive as WebM).
-        m.setMimeType(contentType);
-        m.setFileSize(size);
+        m.setMimeType(contentType); m.setFileSize(size);
         if (m.getCapturedAt() == null) m.setCapturedAt(LocalDateTime.now(ZoneOffset.UTC));
         String extension = EXTENSIONS.get(contentType);
         if (extension != null && m.getFileName() != null && !m.getFileName().endsWith(extension))
@@ -98,30 +152,22 @@ public class MediaUploadService {
             m.setObjectKey("media/house-" + association.houseId() + "/robot-" + robotId + "/" + reference
                     + "/media-" + m.getMediaId() + "/" + safeName(m.getFileName()));
         }
-        m.setUploadStatus("UPLOADING");
-        m.setUploadError(null);
+        m.setUploadStatus("UPLOADING"); m.setUploadError(null);
         m.setUploadAttempt((m.getUploadAttempt() == null ? 0 : m.getUploadAttempt()) + 1);
         m.setLastUploadAttemptAt(LocalDateTime.now(ZoneOffset.UTC));
         return media.save(m);
     }
 
-    private Media complete(Media m, String objectKey, String url) {
-        m.setObjectKey(objectKey);
-        m.setFilePath(objectKey);
-        m.setStorageUrl(url);
-        m.setUploadStatus("AVAILABLE");
-        m.setUploadError(null);
-        m.setUploadedAt(LocalDateTime.now(ZoneOffset.UTC));
-        MediaRetentionPolicy.refresh(m); // retention counts from the successful upload
+    private Media complete(Media m, MediaStorage.StoredObject stored) {
+        m.setObjectKey(stored.objectKey()); m.setFilePath(stored.objectKey()); m.setStorageUrl(null);
+        m.setMimeType(stored.contentType()); m.setFileSize(stored.size()); m.setStorageProvider("LOCAL_VPS");
+        m.setStorageSha256(stored.sha256()); m.setStorageSizeBytes(stored.size()); m.setStorageMigratedAt(null);
+        m.setUploadStatus("AVAILABLE"); m.setUploadError(null); m.setUploadedAt(LocalDateTime.now(ZoneOffset.UTC));
+        m.setDeletedAt(null); MediaRetentionPolicy.refresh(m);
         return media.save(m);
     }
 
-    private void markFailed(Media m) {
-        m.setUploadStatus("FAILED");
-        // Storage exception messages can contain upstream credentials or signed URLs.
-        m.setUploadError("Storage upload failed");
-        media.save(m);
-    }
+    private void markFailed(Media m) { m.setUploadStatus("FAILED"); m.setUploadError("Storage upload failed"); media.save(m); }
 
     private Association validateAssociation(Media m, Long robotId) {
         Long houseId = null;
@@ -150,13 +196,17 @@ public class MediaUploadService {
     }
 
     private void validateFile(Media m, MultipartFile file) {
-        if (file == null || file.isEmpty() || file.getSize() > maxSize) throw new ApiException(HttpStatus.BAD_REQUEST, "MEDIA_FILE_INVALID", "File rỗng hoặc vượt giới hạn kích thước.");
+        if (file == null || file.isEmpty() || file.getSize() > maxSize)
+            throw new ApiException(HttpStatus.BAD_REQUEST, "MEDIA_FILE_INVALID", "File rỗng hoặc vượt giới hạn kích thước.");
         String type = file.getContentType() == null ? "" : file.getContentType().toLowerCase(Locale.ROOT);
         Set<String> accepted = "VIDEO".equalsIgnoreCase(m.getMediaType()) ? VIDEO_TYPES : IMAGE_TYPES;
         if (!accepted.contains(type)) throw new ApiException(HttpStatus.BAD_REQUEST, "MEDIA_TYPE_MISMATCH", "MIME type không phù hợp với mediaType.");
     }
-
+    private static String contentType(MultipartFile file) { return file.getContentType() == null ? "" : file.getContentType().toLowerCase(Locale.ROOT); }
     private static String safeName(String name) { String value = name == null ? "file" : name.replaceAll("[^A-Za-z0-9._-]", "_"); return value.length() > 120 ? value.substring(value.length() - 120) : value; }
     private static ResourceNotFoundException notFound() { return new ResourceNotFoundException("Media not found"); }
+    private static void requireNoTransaction() { if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Media mutex must be acquired before starting a transaction"); }
+    private record UploadResult(MediaResponse response, ApiException error) {}
+    public record Download(InputStream stream, String contentType, Long size) {}
     private record Association(Long houseId, Long alertId, Long eventId) {}
 }

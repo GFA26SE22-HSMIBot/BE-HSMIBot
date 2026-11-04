@@ -85,4 +85,17 @@ class MissionRuntimeIntegrationTest {
   assertThat(service.get(owner,occurrences.getFirst().getMissionId()).status()).isEqualTo("RUNNING");
  }
 
+ @Test void failedScheduledStartDoesNotLeaveRobotReserved(){
+  settings.setEnabled(false);
+  var write=new com.hsmibot.schedule.dto.ScheduleDtos.Write("Schedule failure",null,workflow,"FIXED",robot,"INTERVAL",null,60,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
+  var schedule=schedules.create(owner,house,write);
+  new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));
+  schedules.processDue();
+  var occurrences=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
+  assertThat(occurrences).hasSize(1);
+  assertThat(occurrences.getFirst().getStatus()).isEqualTo("FAILED");
+  assertThat(occurrences.getFirst().getMissionId()).isNull();
+  assertThat(service.create(owner,house,request()).status()).isEqualTo("QUEUED");
+ }
+
 }

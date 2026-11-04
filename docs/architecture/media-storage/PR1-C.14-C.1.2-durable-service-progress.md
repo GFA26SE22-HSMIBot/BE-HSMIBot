@@ -1,0 +1,13 @@
+# PR1-C.14-C.1.2 — Durable upload service progress
+
+**INCOMPLETE — NOT CONNECTED TO HTTP.** The existing `MediaUploadService` and Robot controller still use the legacy `store` path. This isolated service is not a production cutover and does not satisfy the requirement that every Robot upload must supply a context.
+
+`UploadAttemptContext` holds Media ID, operation ID, generation, attempt token, staging token and object key. `DurableMediaUploadService` validates the context and Robot association under Media/operation/reservation locks in a short transaction, stages outside any DB transaction, revalidates and commits PREPARED, then invokes `MediaUploadFinalizer` for no-replace publication, canonical verification and conditional FINALIZED/accounting. The finalizer now accepts a guard which rechecks Robot ownership in both of its short transactions. After successful finalization, a final short transaction verifies Media and the exact FINALIZED operation before returning the response. The Media mutex spans the service call. The service does not cleanup on staging/publish/finalize failure or an uncertain commit; finalizer attempts cleanup only after a confirmed successful finalize commit.
+
+## Evidence on 2026-11-04
+
+Ten selected tests passed: five PostgreSQL integration tests (including one with actual `LocalMediaStorage` on a temporary Windows filesystem and four with mocked filesystem covering successful upload, wrong token, stage failure, publish failure) and five H2/mocked finalizer cleanup tests. Tests show filesystem calls in the mock path are outside the transaction, and failure states retain RECEIVING/PREPARED plus held reservation. The real-local test verifies the published bytes, metadata size and staging cleanup. These tests do not prove Linux durability or crash/restart recovery. No production database was accessed.
+
+## Remaining gates
+
+Wire the real controller only after a durable startup/periodic reconciliation protocol for RECEIVING/PREPARED/FINALIZED, quota reconstruction, spool accounting and cleanup have been implemented and tested. The new service currently rejects retry of an already PREPARED/FINALIZED attempt and has no recovery of an existing staging token; do not mistake the guard for retry idempotency. The finalizer's legacy no-guard overload remains for other existing callers. Full validation of ownership and ledger transitions under concurrent deletion, recovery and process failure remains required. Admission filter context propagation, trusted proxy handling and embedded-container multipart tests belong to C.1.3, still unimplemented. No Scheduler or delete-journal changes were made.

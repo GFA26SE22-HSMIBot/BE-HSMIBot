@@ -24,20 +24,22 @@ public class MqttCommandService {
  private final MissionExecutionService execution;
  private final MqttSettings settings;
  private final MqttContract contract;
+ private final MqttMediaCoordinator mediaCoordinator;
  private final Clock clock;
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
  /** Missions that still have commands to send, to acknowledge or to expire. */
  @Transactional(readOnly=true) public List<Long> pending(){return commands.mqttPendingMissions(PageRequest.of(0,50));}
- @Transactional public Publication prepare(Long missionId){return prepare(missionId,true);}
+ public Publication prepare(Long missionId){return prepare(missionId,true);}
  /**
   * One WORKFLOW message carrying every command of the Mission the Robot has not acknowledged yet (normally all
   * its Robot steps, sent once at start). It is resent after retrySeconds only until the COMMAND_ACK arrives.
   */
- @Transactional public Publication prepare(Long missionId,boolean connected){
+ public Publication prepare(Long missionId,boolean connected){return mediaCoordinator.forMission(missionId,()->prepareLocked(missionId,connected));}
+ private Publication prepareLocked(Long missionId,boolean connected){
   var m=execution.lock(missionId);var send=new ArrayList<GatewayCommand>();
   for(var c:commands.forMission(missionId)){
    if(!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId())||!Set.of("QUEUED","DELIVERED","RECEIVED").contains(c.getStatus()))continue;
-   if(!now().isBefore(c.getExpiresAt())){execution.expire(c);continue;}
+   if(!now().isBefore(c.getExpiresAt())){mediaCoordinator.requireNoUnresolvedOperations(missionId);execution.expire(c);continue;}
    if("RECEIVED".equals(c.getStatus())||!connected||!"RUNNING".equals(m.getStatus()))continue;
    if(c.getDeliveredAt()!=null&&now().isBefore(c.getDeliveredAt().plusSeconds(settings.getRetrySeconds())))continue;
    var s=c.getMissionStep();if(!Set.of("QUEUED","DISPATCHED").contains(s.getStatus()))continue;
@@ -48,7 +50,8 @@ public class MqttCommandService {
   // Expiry 1 s: the broker never hands a stale copy to a Robot that reconnects later.
   return send.isEmpty()?null:new Publication(contract.workflow(m,send),1);
  }
- @Transactional public String receive(JsonNode n){
+ public String receive(JsonNode n){return mediaCoordinator.forCommand(n.path("commandId").asLong(),()->receiveLocked(n));}
+ private String receiveLocked(JsonNode n){
   var c=locked(n.path("commandId").asLong());var s=c.getMissionStep();var m=s.getMissionTask().getMission();
   if(!"MQTT".equals(c.getTransport())||!Objects.equals(settings.getRobotDatabaseId(),c.getRobot().getRobotId())
     ||!c.getRobot().getRobotId().equals(m.getRobot().getRobotId())||n.path("missionId").asLong()!=m.getMissionId()||n.path("missionStepId").asLong()!=s.getMissionStepId())throw err(403,"MQTT_COMMAND_MISMATCH");
@@ -57,6 +60,7 @@ public class MqttCommandService {
   String key="mqtt:"+(result?"result:":"received:")+c.getCommandId();String hash=hash(n);
   var old=messages.findByMessageId(key);
   if(old.isPresent()){if(!hash.equals(old.get().getPayloadHash()))throw err(409,"MQTT_RESULT_CONFLICT");return result?contract.resultAck(c):null;}
+  if(result||(!result&&!now().isBefore(c.getExpiresAt())))mediaCoordinator.requireNoUnresolvedOperations(m.getMissionId());
   if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"CAPTURE_MEDIA".equals(c.getAction()))validateCapture(c,n.path("output"));
   if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"ANALYZE_VISION".equals(c.getAction()))validateEvidence(c,n.path("output"));
   if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"PATROL_ZONE".equals(c.getAction()))validatePatrol(c,n.path("output"));
@@ -77,7 +81,7 @@ public class MqttCommandService {
    if("CAPTURE_MEDIA".equals(c.getAction())){
     var captured=media.lockById(contract.captureMediaId(c)).orElseThrow(MqttContract::invalid);
     if("SUCCEEDED".equals(n.path("status").asText())&&"VIDEO".equals(captured.getMediaType()))captured.setDuration((int)Math.round(n.path("output").path("duration_seconds").asDouble()));
-    else if(!"SUCCEEDED".equals(n.path("status").asText())&&!"AVAILABLE".equals(captured.getUploadStatus())){captured.setUploadStatus("FAILED");captured.setUploadError("Capture did not complete");}
+    else if(!"SUCCEEDED".equals(n.path("status").asText())&&mayFailCapture(captured.getUploadStatus())){captured.setUploadStatus("FAILED");captured.setUploadError("Capture did not complete");}
    }
    boolean evidence=contract.evidenceRequested(c);
    if(evidence||"PATROL_ZONE".equals(c.getAction()))releaseUnusedEvidence(c,n);
@@ -132,9 +136,10 @@ public class MqttCommandService {
   }
   for(var id:contract.reservedMedia(command)){
    if(used.contains(id))continue;
-   media.lockById(id).filter(m->!"AVAILABLE".equals(m.getUploadStatus())).ifPresent(m->{m.setUploadStatus("FAILED");m.setUploadError("Evidence not captured");});
+   media.lockById(id).filter(m->mayFailCapture(m.getUploadStatus())).ifPresent(m->{m.setUploadStatus("FAILED");m.setUploadError("Evidence not captured");});
   }
  }
+ private static boolean mayFailCapture(String status){return Set.of("PENDING","UPLOADING","FAILED").contains(Objects.requireNonNullElse(status,"PENDING"));}
  private void requireStored(GatewayCommand command,com.hsmibot.media.entity.Media captured,String mimeType,long size){
   requireStepMedia(command,captured,mimeType);
   if(!Objects.equals(captured.getFileSize(),size))throw MqttContract.invalid();

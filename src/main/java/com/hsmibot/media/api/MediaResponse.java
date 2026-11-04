@@ -11,18 +11,18 @@ public record MediaResponse(
     @Schema(description="Tên file do Backend chuẩn hóa đuôi theo MIME thực tế", example="capture.jpg") String fileName,
     @Schema(description="MIME của file đã upload", example="image/jpeg") String mimeType,
     @Schema(description="Kích thước bytes; upload mặc định tối đa 26.214.400 byte", example="48211", format="int64") Long fileSize,
-    @Schema(description="Reference lưu trữ nội bộ; không phải URL public", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String filePath,
+    @Schema(description="Reference tương thích; không phải filesystem path hoặc URL public", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String filePath,
     @Schema(description="Reference thumbnail nếu có; capture hiện chưa tạo thumbnail") String thumbnailPath,
     @Schema(description="Thời lượng video đã thực thi, làm tròn tới giây gần nhất; null cho ảnh", example="5") Integer duration,
     @Schema(description="ID Alert liên quan nếu có", example="4") Long alertId,
     @Schema(description="ID MissionEvent gắn với bước capture", example="11") Long missionEventId,
     @Schema(description="Thời điểm Backend nhận upload (UTC)", type="string", format="date-time") LocalDateTime capturedAt,
     @Schema(description="Thời điểm tạo metadata (UTC)", type="string", format="date-time") LocalDateTime createdAt,
-    @Schema(description="Trạng thái upload; PENDING chưa có file, AVAILABLE có file lưu bởi gateway", allowableValues={"PENDING","UPLOADING","AVAILABLE","FAILED","DELETED"}, example="AVAILABLE") String uploadStatus,
+    @Schema(description="Trạng thái upload; MISSING nghĩa là metadata còn nhưng file local không tồn tại", allowableValues={"PENDING","UPLOADING","AVAILABLE","FAILED","MISSING","DELETED"}, example="AVAILABLE") String uploadStatus,
     @Schema(description="Thông báo lỗi upload tổng quát; null khi thành công") String uploadError,
     @Schema(description="Thời điểm upload thành công (UTC)", type="string", format="date-time") LocalDateTime uploadedAt,
-    @Schema(description="Object key trong bucket private; dùng API download-url/content để đọc", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String objectKey,
-    @Schema(description="Reference object của Storage; không phải signed URL và không cấp quyền truy cập") String storageUrl,
+    @Schema(description="Reference object nội bộ; chỉ dùng qua API content có authorization", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String objectKey,
+    @Schema(description="Luôn null cho filesystem local; không phát hành URL storage") String storageUrl,
     @Schema(description="Số lần Backend thử ghi Storage; retry sau AVAILABLE không tăng", example="1") Integer uploadAttempt,
     @Schema(description="Lần thử upload gần nhất (UTC)", type="string", format="date-time") LocalDateTime lastUploadAttemptAt,
     @Schema(description="Nguồn tạo media; chỉ ROBOT_EVENT được tự động xóa, null là không rõ nguồn (không bao giờ tự xóa)", allowableValues={"ROBOT_EVENT","USER_REQUEST","FACE_REGISTRATION"}, example="ROBOT_EVENT") String mediaSource,
@@ -30,11 +30,16 @@ public record MediaResponse(
     @Schema(description="Media được giữ lại; không bao giờ tự động xóa", example="false") boolean pinned,
     @Schema(description="Thời điểm evidence ROBOT_EVENT có thể bị tự động xóa (UTC); null nếu không tự xóa", type="string", format="date-time") LocalDateTime expiresAt,
     @Schema(description="Thời điểm file đã được xóa khỏi Storage (UTC)", type="string", format="date-time") LocalDateTime deletedAt) {
-    public static MediaResponse from(Media m) { return new MediaResponse(m.getMediaId(), m.getMediaType(), m.getFileName(),
-            m.getMimeType(), m.getFileSize(), m.getFilePath(), m.getThumbnailPath(), m.getDuration(),
+    public static MediaResponse from(Media m) { String key = safeReference(m.getObjectKey()); return new MediaResponse(m.getMediaId(), m.getMediaType(), m.getFileName(),
+            m.getMimeType(), m.getFileSize(), key, null, m.getDuration(),
             m.getAlert() == null ? null : m.getAlert().getAlertId(),
             m.getMissionEvent() == null ? null : m.getMissionEvent().getMissionEventId(), m.getCapturedAt(), m.getCreatedAt(),
-            m.getUploadStatus(), m.getUploadError(), m.getUploadedAt(), m.getObjectKey(),
-            m.getStorageUrl(), m.getUploadAttempt(), m.getLastUploadAttemptAt(), m.getMediaSource(), m.getRetentionClass(),
+            m.getUploadStatus(), m.getUploadError(), m.getUploadedAt(), key,
+            null, m.getUploadAttempt(), m.getLastUploadAttemptAt(), m.getMediaSource(), m.getRetentionClass(),
             m.isPinned(), m.getExpiresAt(), m.getDeletedAt()); }
+    private static String safeReference(String key) {
+        if (key == null || key.startsWith("/") || key.contains("..") || key.contains("\\") || key.contains(":")
+                || !key.matches("[A-Za-z0-9._/-]+")) return null;
+        return key;
+    }
 }

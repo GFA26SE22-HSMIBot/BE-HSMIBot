@@ -799,6 +799,27 @@ class ContractTests(unittest.TestCase):
         self.assertIn("SPRING_FLYWAY_ENABLED=false", new["Env"])
         self.assertEqual(old["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped")
 
+    def test_media_bind_is_explicit_and_rejects_conflicting_mounts(self):
+        old = container()
+        new = deploy.clone_spec(old, IMAGE_CONFIG, "new", SHA, {}, BROKER, media_root=Path("/var/lib/hsmibot/media"))
+        self.assertIn("/var/lib/hsmibot/media:/app/var/media", new["HostConfig"]["Binds"])
+        self.assertIn("MEDIA_STORAGE_REQUIRE_MOUNT=true", new["Env"])
+        self.assertIn("MEDIA_STORAGE_ROOT=/app/var/media", new["Env"])
+        self.assertNotIn("/var/lib/hsmibot/media:/app/var/media", old["HostConfig"]["Binds"])
+        old["HostConfig"]["Binds"].append("other:/app/var/media")
+        with self.assertRaises(deploy.DeployError):
+            deploy.clone_spec(old, IMAGE_CONFIG, "new", SHA, {}, BROKER, media_root=Path("/var/lib/hsmibot/media"))
+
+    def test_media_root_must_exist_and_not_use_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "media"
+            with self.assertRaises(deploy.DeployError): deploy.validate_media_root(str(root))
+            root.mkdir()
+            self.assertEqual(deploy.validate_media_root(str(root)), root)
+            link = Path(tmp) / "link"
+            link.symlink_to(root, target_is_directory=True)
+            with self.assertRaises(deploy.DeployError): deploy.validate_media_root(str(link))
+
     def test_clone_takes_image_defaults_from_new_image_and_env_only_from_env_file(self):
         old = container()
         old["Config"]["User"] = "1001"  # explicit `docker run --user` override is retained
@@ -1032,6 +1053,7 @@ class RealPreflightTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         (self.root / "repo").mkdir()
+        (self.root / "media").mkdir()
         self.env = {"MQTT_ENABLED": "true", "MQTT_ROBOT_DATABASE_ID": "1",
                     "SUPABASE_URL": "https://" + PROJECT + ".supabase.co",
                     "SUPABASE_RUNTIME_DB_URL": "jdbc:postgresql://" + POOLER + ":6543/postgres?prepareThreshold=0",
@@ -1039,6 +1061,7 @@ class RealPreflightTests(unittest.TestCase):
                     "MQTT_URI": "ssl://" + BROKER["host"] + ":" + str(BROKER["port"])}
         self.pin_text = PIN_FILE.read_text()
         self.config = {"enabled": True, "environment": "production", "expected_hostname": "vps-test",
+                       "media_storage_host_root": str(self.root / "media"),
                        "repo_dir": str(self.root / "repo"), "env_file": str(self.root / "app.env"),
                        "state_dir": str(self.root / "state"), "backup_dir": str(self.root / "backups"),
                        "http_url": "http://127.0.0.1:8080/actuator/health/readiness",
@@ -1081,6 +1104,10 @@ class RealPreflightTests(unittest.TestCase):
         self.assertEqual([c[1] for c in r.calls if c[0] == "flyway"], ["info", "validate"])
         self.assertIn(SECRET, r.secrets)
         self.assertFalse(any(SECRET in json.dumps(c) for c in r.calls))
+
+    def test_missing_media_directory_blocks_preflight(self):
+        (self.root / "media").rmdir()
+        self.refused("Media storage directory missing")
 
     def test_transaction_pooler_and_other_project_are_refused(self):
         self.config["db"]["url"] = "jdbc:postgresql://" + POOLER + ":6543/postgres?sslmode=require"

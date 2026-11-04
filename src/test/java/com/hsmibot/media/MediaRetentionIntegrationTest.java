@@ -11,7 +11,11 @@ import com.hsmibot.mapping.repository.MapRepository;
 import com.hsmibot.media.entity.Media;
 import com.hsmibot.media.repository.MediaRepository;
 import com.hsmibot.media.service.MediaRetentionCleanup;
-import com.hsmibot.media.service.SupabaseMediaStorage;
+import com.hsmibot.media.service.MediaStorage;
+import com.hsmibot.media.service.MediaService;
+import com.hsmibot.media.service.MediaOperationLock;
+import com.hsmibot.media.service.MediaUploadService;
+import com.hsmibot.media.api.MediaUploadStatusRequest;
 import com.hsmibot.mission.api.MissionDtos;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.repository.MissionEventRepository;
@@ -62,32 +66,38 @@ class MediaRetentionIntegrationTest {
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager; @Autowired FaceEvidenceAnalysisWorker worker;
  @Autowired MediaRetentionCleanup cleanup;
+ @Autowired MediaService mediaService;
+ @Autowired MediaOperationLock operationLock;
+ @Autowired MediaUploadService uploads;
  @MockitoBean MqttWire wire;
- @MockitoBean SupabaseMediaStorage storage;
+ @MockitoBean MediaStorage storage;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
  @MockitoBean FaceAiClient ai;
  @Autowired @org.springframework.beans.factory.annotation.Qualifier("faceAnalysisScheduler") org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler poller;
+ final Map<String,byte[]> mediaBytes=new java.util.concurrent.ConcurrentHashMap<>();
  Long owner,memberAccount,house,robot;
  static final String FP="0123456789abcdef01234567";
 
  /** The poller's single thread finishes its first poll before this no-op runs; the next poll is a day away. */
  void awaitFirstPoll(){try{poller.getScheduledExecutor().submit(()->{}).get(30,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){throw new IllegalStateException(e);}}
 
- @BeforeEach void fixture(){
+ @BeforeEach void fixture() throws Exception {
   awaitFirstPoll();
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=account("owner");owner=a.getAccountId();var b=account("member");memberAccount=b.getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Retention house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
    for(var acc:List.of(a,b)){var m=new HouseMember();m.setHouse(h);m.setAccount(acc);m.setRole(acc==a?MemberRole.OWNER:MemberRole.MEMBER);m.setStatus(MemberStatus.ACTIVE);m.setDisplayName(acc==a?"Owner":"Member");members.save(m);}
    var m=new RobotMap();m.setHouse(h);m.setMapName("Classroom");m.setStatus("READY");m.setRobotMapKey("map_"+UUID.randomUUID());m.setFrameId("map");
-   m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
+   m.setOriginYaw(BigDecimal.ZERO);m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);
+   m.setResolution(new BigDecimal("0.05"));m.setWidth(100);m.setHeight(100);
+   m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);
   when(wire.ready()).thenReturn(true);
-  when(storage.upload(anyString(),anyString(),any())).thenAnswer(call->"https://storage.example.com/"+call.getArgument(0));
-  when(storage.download(anyString(),anyString())).thenReturn(new SupabaseMediaStorage.Download(new byte[]{'x'},"image/jpeg"));
-  when(storage.delete(anyString())).thenReturn(SupabaseMediaStorage.Deletion.DELETED);
+  mediaBytes.clear();
+  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->{var key=(String)call.getArgument(0);var type=(String)call.getArgument(1);var bytes=((java.io.InputStream)call.getArgument(2)).readAllBytes();mediaBytes.put(key,bytes);return new MediaStorage.StoredObject(key,type,bytes.length,java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));});
+  when(storage.open(anyString())).thenAnswer(call->new java.io.ByteArrayInputStream(mediaBytes.get((String)call.getArgument(0))));
   // The H2 schema is shared by the class: clear anything an earlier test left due, then count only this test's calls.
   cleanup.run(days(1000),false);clearInvocations(storage);
  }
@@ -99,7 +109,7 @@ class MediaRetentionIntegrationTest {
 
  Long mission(String type,String action,Map<String,Object> config){
   var workflowId=new TransactionTemplate(manager).execute(tx->{
-   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Retention");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
+   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Retention");w.setWorkflowType("PATROL");w.setTemplate(false);w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Task 1");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);t=tasks.saveAndFlush(t);
    var d=new TaskStep();d.setWorkflowTask(t);d.setSequenceNo(1);d.setStepName("Step");d.setStepType(type);d.setAction(action);d.setStatus(DefinitionStatus.ENABLED);
    d.setStaticConfig(new LinkedHashMap<>(config));d.setInputContract(Map.of());d.setOutputMapping(Map.of());d.setTimeoutSeconds(15);d.setRetryCount(0);definitions.saveAndFlush(d);
@@ -167,7 +177,7 @@ class MediaRetentionIntegrationTest {
   for(var expected:Map.of("KNOWN",3,"UNKNOWN",14).entrySet()){
    // Without a gallery a clear face is UNVERIFIED; force the class to check the policy table through classify().
    var e=evidence(true);
-   new TransactionTemplate(manager).executeWithoutResult(tx->retentionClassify(e.media(),expected.getKey()));
+   retentionTx(e.media(),expected.getKey());
    var m=row(e.media());
    assertThat(m.getRetentionClass()).isEqualTo(expected.getKey());
    assertThat(m.getExpiresAt()).isEqualTo(m.getUploadedAt().plusDays(expected.getValue()));
@@ -201,18 +211,167 @@ class MediaRetentionIntegrationTest {
   mvc.perform(delete("/api/media/{id}/pin",kept.media()).with(jwt().jwt(j->j.subject(owner.toString())))).andExpect(status().isOk());
   assertThat(cleanup.run(days(15),false).deleted()).as("unpinned evidence resumes its retention").isEqualTo(1);
  }
- void retentionTx(long mediaId,String cls){new TransactionTemplate(manager).executeWithoutResult(tx->retentionClassify(mediaId,cls));}
+ void retentionTx(long mediaId,String cls){operationLock.withLock(mediaId,()->{new TransactionTemplate(manager).executeWithoutResult(tx->retentionClassify(mediaId,cls));return null;});}
 
  @Test void storageFailureKeepsMetadataAndIsRetried() throws Exception {
   var e=evidence(true);
-  when(storage.delete(anyString())).thenThrow(new org.springframework.web.client.ResourceAccessException("timeout"))
-   .thenReturn(SupabaseMediaStorage.Deletion.ALREADY_ABSENT);
+  doThrow(new java.io.IOException("injected failure")).when(storage).delete(anyString());
   var failed=cleanup.run(days(8),false);
   assertThat(failed.failed()).isEqualTo(1);assertThat(failed.deleted()).isZero();
   var kept=row(e.media());
   assertThat(kept.getUploadStatus()).isEqualTo("AVAILABLE");assertThat(kept.getObjectKey()).isNotNull();assertThat(kept.getCleanupAttemptedAt()).isNotNull();
+  doNothing().when(storage).delete(anyString());
   assertThat(cleanup.run(days(8),false).deleted()).as("an object Storage reports missing is verified absent").isEqualTo(1);
   assertThat(row(e.media()).getUploadStatus()).isEqualTo("DELETED");
+ }
+
+ @Test void ownerDeleteWaitsForRealRetentionTransactionAndDoesNotDeleteTwice() throws Exception {
+  var e=evidence(true);
+  var entered=new java.util.concurrent.CountDownLatch(1);
+  var release=new java.util.concurrent.CountDownLatch(1);
+  var started=new java.util.concurrent.CountDownLatch(1);
+  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");return null;})
+    .when(storage).delete(anyString());
+  var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+  try {
+   var retained=pool.submit(()->cleanup.run(days(8),false));
+   assertThat(entered.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   var deleted=pool.submit(()->{started.countDown();mediaService.delete(owner,e.media());});
+   assertThat(started.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   assertThatThrownBy(()->deleted.get(300,java.util.concurrent.TimeUnit.MILLISECONDS))
+     .isInstanceOf(java.util.concurrent.TimeoutException.class);
+   release.countDown();
+   assertThat(retained.get(10,java.util.concurrent.TimeUnit.SECONDS).deleted()).isEqualTo(1);
+   deleted.get(10,java.util.concurrent.TimeUnit.SECONDS);
+   assertThat(row(e.media()).getUploadStatus()).isEqualTo("DELETED");
+   verify(storage,times(1)).delete(anyString());
+  } finally {release.countDown();pool.shutdownNow();}
+ }
+
+ @Test void pinWaitingForRetentionRechecksDeletedState() throws Exception {
+  var e=evidence(true);var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");return null;})
+    .when(storage).delete(anyString());
+  var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+  try {
+   var retained=pool.submit(()->cleanup.run(days(8),false));
+   assertThat(entered.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   var pin=pool.submit(()->mediaService.pin(owner,e.media(),true));
+   assertThatThrownBy(()->pin.get(300,java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+   release.countDown();assertThat(retained.get(10,java.util.concurrent.TimeUnit.SECONDS).deleted()).isEqualTo(1);
+   assertThatThrownBy(()->pin.get(10,java.util.concurrent.TimeUnit.SECONDS)).hasCauseInstanceOf(com.hsmibot.common.api.ApiException.class);
+   assertThat(row(e.media()).getUploadStatus()).isEqualTo("DELETED");assertThat(row(e.media()).isPinned()).isFalse();
+  } finally {release.countDown();pool.shutdownNow();}
+ }
+
+ @Test void missingDownloadWaitingForDeleteCannotOverwriteDeletedState() throws Exception {
+  long id=capture();var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");return null;})
+    .when(storage).delete(anyString());
+  var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+  try {
+   var deletion=pool.submit(()->mediaService.delete(owner,id));
+   assertThat(entered.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   var download=pool.submit(()->uploads.download(owner,id));
+   assertThatThrownBy(()->download.get(300,java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+   release.countDown();deletion.get(10,java.util.concurrent.TimeUnit.SECONDS);
+   assertThatThrownBy(()->download.get(10,java.util.concurrent.TimeUnit.SECONDS)).hasCauseInstanceOf(com.hsmibot.common.api.ApiException.class);
+   assertThat(row(id).getUploadStatus()).isEqualTo("DELETED");
+  } finally {release.countDown();pool.shutdownNow();}
+ }
+
+ @Test void retentionWaitsForRealOwnerDeleteAndRechecksEligibility() throws Exception {
+  var e=evidence(true);
+  var entered=new java.util.concurrent.CountDownLatch(1);
+  var release=new java.util.concurrent.CountDownLatch(1);
+  var started=new java.util.concurrent.CountDownLatch(1);
+  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");return null;})
+    .when(storage).delete(anyString());
+  var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+  try {
+   var deleted=pool.submit(()->mediaService.delete(owner,e.media()));
+   assertThat(entered.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   var retained=pool.submit(()->{started.countDown();return cleanup.run(days(8),false);});
+   assertThat(started.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   assertThatThrownBy(()->retained.get(300,java.util.concurrent.TimeUnit.MILLISECONDS))
+     .isInstanceOf(java.util.concurrent.TimeoutException.class);
+   release.countDown();
+   deleted.get(10,java.util.concurrent.TimeUnit.SECONDS);
+   assertThat(retained.get(10,java.util.concurrent.TimeUnit.SECONDS).deleted()).isZero();
+   assertThat(row(e.media()).getUploadStatus()).isEqualTo("DELETED");
+   verify(storage,times(1)).delete(anyString());
+  } finally {release.countDown();pool.shutdownNow();}
+ }
+
+ @Test void ownerDeleteWaitsForMutexBeforeTakingDatabaseRowLock() throws Exception {
+  long id=capture();
+  assertMutationWaitsForMutexBeforeDatabase(id, ()->{mediaService.delete(owner,id);return null;});
+  assertThat(row(id).getUploadStatus()).isEqualTo("DELETED");
+ }
+
+ @Test void retentionWaitsForMutexBeforeTakingDatabaseRowLock() throws Exception {
+  long id=evidence(true).media();
+  assertMutationWaitsForMutexBeforeDatabase(id, ()->cleanup.run(days(8),false));
+  assertThat(row(id).getUploadStatus()).isEqualTo("DELETED");
+ }
+
+ @Test void pinWaitsForMutexBeforeTakingDatabaseRowLock() throws Exception {
+  long id=capture();
+  assertMutationWaitsForMutexBeforeDatabase(id, ()->mediaService.pin(owner,id,true));
+  assertThat(row(id).isPinned()).isTrue();
+ }
+
+ @Test void uploadStatusWaitsForMutexBeforeTakingDatabaseRowLock() throws Exception {
+  long id=evidence(true).reserved()[1];
+  assertMutationWaitsForMutexBeforeDatabase(id, ()->mediaService.uploadStatus(owner,id,new MediaUploadStatusRequest("PENDING",null)));
+  assertThat(row(id).getUploadStatus()).isEqualTo("PENDING");
+ }
+
+ @Test void uploadStatusAllowsNonterminalRetriesButNeverRevivesDeleted() throws Exception {
+  long id=capture();
+  for(var pair:List.of(new String[]{"PENDING","PENDING"},new String[]{"UPLOADING","FAILED"},new String[]{"FAILED","PENDING"})){
+   new TransactionTemplate(manager).executeWithoutResult(tx->{var m=media.lockById(id).orElseThrow();m.setUploadStatus(pair[0]);});
+   assertThat(mediaService.uploadStatus(owner,id,new MediaUploadStatusRequest(pair[1],null)).uploadStatus()).isEqualTo(pair[1]);
+  }
+  for(String terminal:List.of("AVAILABLE","MISSING","DELETED")){
+   new TransactionTemplate(manager).executeWithoutResult(tx->{var m=media.lockById(id).orElseThrow();m.setUploadStatus(terminal);});
+   assertThatThrownBy(()->mediaService.uploadStatus(owner,id,new MediaUploadStatusRequest("PENDING",null)))
+     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Invalid upload status transition");
+   assertThat(row(id).getUploadStatus()).isEqualTo(terminal);
+  }
+ }
+
+ @Test void missingDownloadWaitsForMutexBeforeTakingDatabaseRowLock() throws Exception {
+  long id=capture(); String key=row(id).getObjectKey(); when(storage.exists(key)).thenReturn(false);
+  assertMutationWaitsForMutexBeforeDatabase(id, ()->uploads.download(owner,id));
+  assertThat(row(id).getUploadStatus()).isEqualTo("MISSING");
+ }
+
+ @Test void gatewayUploadWaitsForMutexBeforeTakingDatabaseRowLock() throws Exception {
+  long id=evidence(true).reserved()[1];
+  assertMutationWaitsForMutexBeforeDatabase(id, ()->uploads.uploadFromGateway(robot,id,new MockMultipartFile("file","f.jpg","image/jpeg",new byte[]{1,2})));
+  assertThat(row(id).getUploadStatus()).isEqualTo("AVAILABLE");
+ }
+
+ @Test void retentionClassificationWaitsForMutexBeforeTakingDatabaseRowLock() throws Exception {
+  long id=evidence(true).media();
+  assertMutationWaitsForMutexBeforeDatabase(id, ()->{retentionTx(id,"KNOWN");return null;});
+  assertThat(row(id).getRetentionClass()).isEqualTo("KNOWN");
+ }
+
+ private void assertMutationWaitsForMutexBeforeDatabase(long id, java.util.concurrent.Callable<?> action) throws Exception {
+  var held=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+  var started=new java.util.concurrent.CountDownLatch(1);var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+  try {
+   var holder=pool.submit(()->operationLock.withLock(id,()->{held.countDown();try{if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("test timeout");}catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}return null;}));
+   assertThat(held.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   var mutation=pool.submit(()->{started.countDown();return action.call();});
+   assertThat(started.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   assertThatThrownBy(()->mutation.get(300,java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+   Boolean rowLockAvailable=new TransactionTemplate(manager).execute(tx->media.lockById(id).isPresent());
+   assertThat(rowLockAvailable).isTrue();
+   release.countDown();holder.get(10,java.util.concurrent.TimeUnit.SECONDS);mutation.get(10,java.util.concurrent.TimeUnit.SECONDS);
+  } finally {release.countDown();pool.shutdownNow();}
  }
 
  @Test void repeatedCleanupIsIdempotentAndDeletedEvidenceCannotBeUploadedAgain() throws Exception {

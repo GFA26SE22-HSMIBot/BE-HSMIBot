@@ -44,4 +44,8 @@ public class Media {
     @Column(name = "expires_at") private LocalDateTime expiresAt;
     @Column(name = "deleted_at") private LocalDateTime deletedAt;
     @Column(name = "cleanup_attempted_at") private LocalDateTime cleanupAttemptedAt;
+    @Column(name = "storage_provider", length = 32) private String storageProvider;
+    @Column(name = "storage_sha256", length = 64) private String storageSha256;
+    @Column(name = "storage_size_bytes") private Long storageSizeBytes;
+    @Column(name = "storage_migrated_at", precision = 6) private LocalDateTime storageMigratedAt;
 }

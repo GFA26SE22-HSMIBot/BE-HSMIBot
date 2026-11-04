@@ -29,6 +29,7 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 
 **Preflight** kiểm tra lần lượt:
 
+- Media root `media_storage_host_root` (mặc định `/var/lib/hsmibot/media`) đã tồn tại, là thư mục tuyệt đối và không có symlink trong đường dẫn. Container mới được bind mount vào `/app/var/media` với `MEDIA_STORAGE_REQUIRE_MOUNT=true`; mount khác tại cùng đích bị từ chối. Operator phải kiểm tra UID/GID container có quyền ghi trước rollout.
 - Cổng `enabled` trong file config, hostname, quyền 0600 của `.env`.
 - DB đúng project, cổng 5432, bắt buộc TLS.
 - Journal, container hiện tại đang chạy và healthy (HTTP + MQTT), không có Backend thứ hai.

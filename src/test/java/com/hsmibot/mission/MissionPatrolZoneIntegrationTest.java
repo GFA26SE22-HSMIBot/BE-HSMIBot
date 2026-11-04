@@ -8,7 +8,7 @@ import com.hsmibot.house.entity.*;
 import com.hsmibot.house.repository.*;
 import com.hsmibot.mapping.entity.*;
 import com.hsmibot.mapping.repository.*;
-import com.hsmibot.media.service.SupabaseMediaStorage;
+import com.hsmibot.media.service.MediaStorage;
 import com.hsmibot.mission.api.MissionDtos;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.service.MissionService;
@@ -52,10 +52,10 @@ class MissionPatrolZoneIntegrationTest {
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
  @MockitoBean MqttWire wire;
- @MockitoBean SupabaseMediaStorage storage;
+ @MockitoBean MediaStorage storage;
  Long owner,house,robot,map;
 
- @BeforeEach void fixture(){
+ @BeforeEach void fixture() throws Exception {
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
@@ -76,7 +76,8 @@ class MissionPatrolZoneIntegrationTest {
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
   when(wire.ready()).thenReturn(true);
-  when(storage.upload(anyString(),anyString(),any())).thenAnswer(call->"https://storage.example.com/"+call.getArgument(0));
+  when(storage.exists(anyString())).thenReturn(true);
+  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->new MediaStorage.StoredObject(call.getArgument(0),call.getArgument(1),call.getArgument(3),"c".repeat(64)));
  }
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
 
@@ -98,7 +99,7 @@ class MissionPatrolZoneIntegrationTest {
 
  Long mission(Spec... specs){
   var workflowId=new TransactionTemplate(manager).execute(tx->{
-   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Patrol");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
+   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Patrol");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Task 1");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);t=tasks.saveAndFlush(t);
    int seq=1;for(var s:specs){
     var d=new TaskStep();d.setWorkflowTask(t);d.setSequenceNo(seq++);d.setStepName(s.name());d.setStepType(s.type());d.setAction(s.action());d.setStatus(DefinitionStatus.ENABLED);
@@ -221,6 +222,18 @@ class MissionPatrolZoneIntegrationTest {
   receive(result(id,c,null,"NAV2_EXECUTION_FAILED"));
   assertThat(missionStatus(id)).isEqualTo("FAILED");
   assertThat(uploadStatus(ids[0])).isEqualTo("AVAILABLE");assertThat(uploadStatus(ids[1])).isEqualTo("FAILED");assertThat(uploadStatus(ids[2])).isEqualTo("FAILED");
+ }
+
+ @Test void aFailedPatrolDoesNotReviveDeletedOrMissingEvidence(){
+  var id=started(patrol());var c=command(id);var ids=ids(body(id).path("input"));
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   media.findById(ids[0]).orElseThrow().setUploadStatus("DELETED");
+   media.findById(ids[1]).orElseThrow().setUploadStatus("MISSING");
+  });
+  receive(result(id,c,null,"NAV2_EXECUTION_FAILED"));
+  assertThat(uploadStatus(ids[0])).isEqualTo("DELETED");
+  assertThat(uploadStatus(ids[1])).isEqualTo("MISSING");
+  assertThat(uploadStatus(ids[2])).isEqualTo("FAILED");
  }
 
  @Test void startRefusesUnusableZonesTheOldPatternConfigAndMissingNavigationAuthority(){

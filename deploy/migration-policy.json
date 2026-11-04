@@ -28,5 +28,23 @@
     "backward_compatible": true,
     "compatible_from": ["50", "51", "52", "53", "54"],
     "reason": "Two new map counters with NOT NULL DEFAULT 1. Running images do not read or write them, and existing map inserts still succeed through the default."
+  },
+  "V56__media_upload_intent.sql": {
+    "sha256": "a798100470dcc4b68b92520fb098d2bda7c7e5c6b3d4b310e425c0ba8d83a3fc",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Conservative deployment gate: intent integration and recovery are not yet complete or approved for rollout."
+  },
+  "V57__media_upload_intent_receiving.sql": {
+    "sha256": "61de4cbe7227f374d2f92364061dad9dba682e75f6a67d0b32a7568596f8fe8f",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Conservative deployment gate: receiving admission, durable staging and recovery remain incomplete."
+  },
+  "V58__media_storage_operation_ledger.sql": {
+    "sha256": "f5329a2fdcb23c358978ff2630ab836f5e17ce2b8cccf680cdcc050ad4326530",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Conservative deployment gate: lifecycle integration, accounting and recovery are not complete."
   }
 }

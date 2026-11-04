@@ -5,6 +5,8 @@ import com.hsmibot.media.repository.MediaRepository;
 import org.springframework.stereotype.Component;
 import java.time.LocalDateTime;
 import java.util.*;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * The single place that decides whether, and when, a media file may be deleted automatically. Only media the Robot
@@ -20,7 +22,8 @@ public class MediaRetentionPolicy {
     /** ROBOT_EVENT evidence whose event was never classified (e.g. analysis skipped). */
     static final int UNCLASSIFIED_DAYS = 7;
     private final MediaRepository media;
-    public MediaRetentionPolicy(MediaRepository media) { this.media = media; }
+    private final MediaOperationLock operationLock;
+    public MediaRetentionPolicy(MediaRepository media, MediaOperationLock operationLock) { this.media = media; this.operationLock = operationLock; }
 
     /** When this media may be deleted automatically, or null when it must be kept. */
     public static LocalDateTime expiry(Media m) {
@@ -32,8 +35,17 @@ public class MediaRetentionPolicy {
     /** Records the event classification of Robot evidence (e.g. the face recognition status) in the caller's transaction. */
     public void classify(Collection<Long> mediaIds, String retentionClass) {
         if (!DAYS.containsKey(retentionClass)) throw new IllegalArgumentException("Unknown retention class " + retentionClass);
-        for (var id : mediaIds)
-            media.lockById(id).filter(m -> ROBOT_EVENT.equals(m.getMediaSource())).ifPresent(m -> {
+        var ids = mediaIds.stream().distinct().sorted().toList();
+        if (!TransactionSynchronizationManager.isSynchronizationActive() || ids.stream().anyMatch(id -> !operationLock.heldByCurrentThread(id)))
+            throw new IllegalStateException("Media mutexes and transaction required for retention classification");
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void beforeCommit(boolean readOnly) {
+                if (ids.stream().anyMatch(id -> !operationLock.heldByCurrentThread(id)))
+                    throw new IllegalStateException("Media mutex released before retention classification commit");
+            }
+        });
+        for (var id : ids)
+            media.lockById(id).filter(m -> ROBOT_EVENT.equals(m.getMediaSource()) && !"DELETED".equals(m.getUploadStatus())).ifPresent(m -> {
                 m.setRetentionClass(retentionClass);
                 refresh(m);
             });

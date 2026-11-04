@@ -1,0 +1,18 @@
+# C.14-B.2.3-A.1 — Design closure review
+
+**Verdict: BLOCKED — REQUIRED SAFETY EVIDENCE MISSING.** The contract is a design proposal for review, not authorization for migration or scheduler implementation.
+
+| Area | Decision / inspected evidence | Result |
+|---|---|---|
+| DST and occurrence | Target CRON skips gaps and emits the earlier instant once in overlaps; explicit gap endpoints rejected; INTERVAL uses UTC elapsed seconds. Existing `ScheduleService.nextFrom` uses local `CronExpression` and `atZone`; compatibility and DST tests have not been performed. | Design defined; compatibility/test evidence missing. |
+| Mission–execution schema | Target new versioned occurrence uses a single authoritative unique `mission.schedule_execution_id`; legacy reverse reference remains for legacy records only. Version-1 CHECK and deferred validation protect new representation. V33 and V45 establish the existing occurrence uniqueness and reverse FK. | Design defined; trigger, legacy compatibility and migration not validated. |
+| PostgreSQL locks | Existing schedule outer row lock plus REQUIRES_NEW mission transaction, House → Robot → Mission, MQTT Command → Media, and Media → operation → quota inspected in source. FK, indexes, triggers, flush and deferred-trigger edges can add waits. | Static audit only; actual lock graph and deadlock tests missing. |
+| Robot command identity | Backend MQTT code contains command identifiers, retries and inbox deduplication; AGENTS.md describes durable Robot deduplication as a requirement. No Robot firmware repository found under workspace root. | BLOCKED: actual firmware behavior, duplicate execution and ACK-loss/restart evidence unavailable. |
+| Exclusive process lock | `LocalMediaStorage` acquires advisory `.backend.lock` with `FileChannel.tryLock` at initialization. Current `ScheduleWorker`/`MqttOutbox` have no explicit ownership or recovery-readiness check. | BLOCKED: gate, mount drift, second-process and lock-loss evidence missing. |
+| Occurrence recovery | Target persists occurrence plus immutable snapshot before independently scanning it; later transaction atomically commits Mission + START outbox; bounded retry/fencing and a terminal conflict prevent infinite retry. | Design defined; durable scanner, fencing and crash evidence missing. |
+
+Review also identified and corrected the prior incompatible statement that a RUNNING Mission with a non-APPLIED operation may automatically imply success: it is now a reconciliation condition. Backend START APPLIED does not mean Robot receipt or completion. Historical Media, Mission and ScheduleExecution rows must not be rewritten automatically.
+
+Before reconsidering approval: review owner-facing DST compatibility; prove database constraints, deferred trigger ordering and implicit locks using an isolated PostgreSQL environment; inspect the exact deployed Robot firmware and run duplicate WORKFLOW/ACK-loss/restart tests; demonstrate the scheduler/dispatcher process-lock barrier and actual two-process Linux behavior; and review the occurrence recovery lifecycle and ownership. Once those prerequisites are proven and reviewers approve, a separate implementation task may add migration, coordinator/worker and dispatcher. This document does not authorize migration, database operations or deployment.
+
+Source checked: `ScheduleService`, `ScheduleRepository`, `ScheduledMissionTrigger`, `MissionService`, `MissionExecutionService`, `MqttCommandService`, `MqttOutbox`, `MqttInbound`, `LocalMediaStorage`, `MediaOperationLock`, `MediaStorageOperationTransitions`, migrations V31/V33/V45, existing C.14-A lifecycle documents, and workspace directory inventory. No PostgreSQL session, Robot connection, VPS access or tests were performed for this review.

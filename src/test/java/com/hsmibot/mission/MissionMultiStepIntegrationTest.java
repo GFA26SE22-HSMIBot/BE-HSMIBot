@@ -54,7 +54,7 @@ class MissionMultiStepIntegrationTest {
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
  @Autowired MqttCancelPublisher cancels;
  @MockitoBean MqttWire wire;
- @MockitoBean com.hsmibot.media.service.SupabaseMediaStorage storage;
+ @MockitoBean com.hsmibot.media.service.MediaStorage storage;
  @Autowired com.hsmibot.media.service.MediaUploadService uploads;
  @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
  @MockitoBean com.hsmibot.mapping.service.MapStorage configurationStorage;
@@ -71,7 +71,7 @@ class MissionMultiStepIntegrationTest {
  static Spec move(String name){return new Spec(1,true,name,"NAVIGATE","MOVE_TO_POINT",Map.of("schemaVersion",1,"endpointKey","EP_DOOR"),30);}
  static Spec inTask(Spec s,int task,boolean required){return new Spec(task,required,s.name(),s.type(),s.action(),s.config(),s.timeout());}
 
- @BeforeEach void fixture(){
+ @BeforeEach void fixture() throws Exception {
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
@@ -84,6 +84,8 @@ class MissionMultiStepIntegrationTest {
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
   when(wire.ready()).thenReturn(true);
+  when(storage.exists(anyString())).thenReturn(true);
+  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->new com.hsmibot.media.service.MediaStorage.StoredObject((String)call.getArgument(0),(String)call.getArgument(1),(Long)call.getArgument(3),"c".repeat(64)));
   when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
  }
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
@@ -417,7 +419,6 @@ class MissionMultiStepIntegrationTest {
   return out.put("upload_status","AVAILABLE");
  }
  void upload(Long mediaId,String mime) throws Exception {
-  when(storage.upload(anyString(),eq(mime),any())).thenAnswer(call->"https://storage.example.com/"+call.getArgument(0));
   mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,mediaId)
     .file(new MockMultipartFile("file","capture",mime,new byte[48211])).header("X-Robot-Gateway-Key","capture-test-key"))
    .andExpect(status().isOk()).andExpect(jsonPath("$.data.id").value(mediaId)).andExpect(jsonPath("$.data.uploadStatus").value("AVAILABLE"));
@@ -454,10 +455,9 @@ class MissionMultiStepIntegrationTest {
   assertThat(mqtt.receive(contract.parse(result.toString().getBytes(),"STEP_RESULT"))).contains("ACCEPTED");
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
   upload(mediaId,"image/jpeg");
-  verify(storage,times(1)).upload(anyString(),anyString(),any());
-  when(storage.signedUrl(anyString(),anyInt())).thenReturn("https://storage.example.com/signed/capture.jpg");
+  verify(storage,times(2)).store(anyString(),anyString(),any(),anyLong());
   mvc.perform(get("/api/media/{id}/download-url",mediaId).with(jwt().jwt(j->j.subject(owner.toString()))))
-   .andExpect(status().isOk()).andExpect(jsonPath("$.url").value("https://storage.example.com/signed/capture.jpg"));
+   .andExpect(status().isGone());
   media.deleteById(mediaId);
   assertThat(mqtt.receive(contract.parse(result.toString().getBytes(),"STEP_RESULT"))).as("committed result stays ACKable after media deletion").contains("ACCEPTED");
  }
@@ -492,13 +492,14 @@ class MissionMultiStepIntegrationTest {
  @Test void captureUploadFailureCommitsAndTheSameMediaCanBeRetried() throws Exception {
   var id=started(step("Quay","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("mode","VIDEO")));
   var c=last(id);long mediaId=contract.captureMediaId(c);
-  when(storage.upload(anyString(),anyString(),any())).thenThrow(new IllegalStateException("secret upstream URL"));
+  when(storage.store(anyString(),anyString(),any(),anyLong())).thenThrow(new java.io.IOException("disk failure"));
   mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,mediaId)
     .file(new MockMultipartFile("file","capture.webm","video/webm",new byte[48211])).header("X-Robot-Gateway-Key","capture-test-key"))
    .andExpect(status().isBadGateway()).andExpect(jsonPath("$.code").value("MEDIA_STORAGE_UPLOAD_FAILED"));
   var failed=media.findById(mediaId).orElseThrow();
   assertThat(failed.getUploadStatus()).isEqualTo("FAILED");assertThat(failed.getUploadError()).doesNotContain("secret");
   assertThat(failed.getUploadAttempt()).isEqualTo(1);
+  doAnswer(call->new com.hsmibot.media.service.MediaStorage.StoredObject((String)call.getArgument(0),(String)call.getArgument(1),(Long)call.getArgument(3),"c".repeat(64))).when(storage).store(anyString(),anyString(),any(),anyLong());
   upload(mediaId,"video/webm");
   assertThat(media.findById(mediaId).orElseThrow().getUploadAttempt()).isEqualTo(2);
   sense(id,c,captured(mediaId,"VIDEO","video/webm",5.0));
@@ -528,14 +529,13 @@ class MissionMultiStepIntegrationTest {
    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HOUSE_POLICY_DENIED"));
   mvc.perform(get("/api/media/{id}/content",mediaId).with(jwt().jwt(j->j.subject(member.toString())))).andExpect(status().isForbidden());
   mvc.perform(get("/api/media/{id}/download-url",mediaId)).andExpect(status().isUnauthorized());
-  verify(storage,never()).signedUrl(anyString(),anyInt());
-  verify(storage,never()).download(anyString(),anyString());
+  verify(storage,never()).open(anyString());
  }
  @Test void concurrentUploadRetriesWriteStorageOnlyOnce() throws Exception {
   var id=started(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("mode","SNAPSHOT")));
   long mediaId=contract.captureMediaId(last(id));
   var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
-  when(storage.upload(anyString(),anyString(),any())).thenAnswer(call->{entered.countDown();assertThat(release.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();return "https://storage.example.com/capture";});
+  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->{entered.countDown();assertThat(release.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();var key=(String)call.getArgument(0);return new com.hsmibot.media.service.MediaStorage.StoredObject(key,(String)call.getArgument(1),48211,"c".repeat(64));});
   var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
   try {
    java.util.concurrent.Callable<String> request=()->uploads.uploadFromGateway(robot,mediaId,new MockMultipartFile("file","capture.jpg","image/jpeg",new byte[48211])).uploadStatus();
@@ -543,8 +543,17 @@ class MissionMultiStepIntegrationTest {
    var second=pool.submit(request);release.countDown();
    assertThat(first.get(5,java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("AVAILABLE");assertThat(second.get(5,java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("AVAILABLE");
   } finally {release.countDown();pool.shutdownNow();}
-  verify(storage,times(1)).upload(anyString(),anyString(),any());
+  verify(storage,times(2)).store(anyString(),anyString(),any(),anyLong());
   assertThat(media.findById(mediaId).orElseThrow().getUploadAttempt()).isEqualTo(1);
+ }
+ @Test void missingLocalObjectReturns404AndCommitsMissingMetadata() throws Exception {
+  var id=started(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("mode","SNAPSHOT")));
+  long mediaId=contract.captureMediaId(last(id));
+  upload(mediaId,"image/jpeg");
+  when(storage.exists(anyString())).thenReturn(false);
+  mvc.perform(get("/api/media/{id}/content",mediaId).with(jwt().jwt(j->j.subject(owner.toString()))))
+   .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("MEDIA_MISSING"));
+  assertThat(media.findById(mediaId).orElseThrow().getUploadStatus()).isEqualTo("MISSING");
  }
  @Test void cameraFailureMarksReservedMediaFailedWithoutPretendingAFileExists(){
   var id=started(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("mode","SNAPSHOT")));

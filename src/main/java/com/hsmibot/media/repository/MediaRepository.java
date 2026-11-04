@@ -19,7 +19,7 @@ public interface MediaRepository extends JpaRepository<Media, Long> {
     boolean existsByAlertAlertIdAndFilePath(Long alertId, String filePath);
     boolean existsByMissionEventMissionEventIdAndFilePath(Long eventId, String filePath);
     /** Expired automatic Robot evidence still in Storage; never-tried rows first so one failing object cannot starve the rest. */
-    @Query("select m.mediaId from Media m where m.mediaSource='ROBOT_EVENT' and m.pinned=false and m.uploadStatus='AVAILABLE'"
+    @Query("select m.mediaId from Media m where m.storageProvider='LOCAL_VPS' and m.mediaSource='ROBOT_EVENT' and m.pinned=false and m.uploadStatus='AVAILABLE'"
             + " and m.objectKey is not null and m.expiresAt<=:now order by m.cleanupAttemptedAt asc nulls first, m.expiresAt asc, m.mediaId asc")
     List<Long> retentionDue(@Param("now") java.time.LocalDateTime now, org.springframework.data.domain.Pageable page);
 }

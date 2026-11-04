@@ -11,7 +11,7 @@ import com.hsmibot.house.entity.*;
 import com.hsmibot.house.repository.*;
 import com.hsmibot.mapping.entity.RobotMap;
 import com.hsmibot.mapping.repository.MapRepository;
-import com.hsmibot.media.service.SupabaseMediaStorage;
+import com.hsmibot.media.service.MediaStorage;
 import com.hsmibot.mission.api.MissionDtos;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.repository.MissionEventRepository;
@@ -64,7 +64,7 @@ class MissionPersonEvidenceIntegrationTest {
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired MqttCancelPublisher cancels; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager; @Autowired FaceEvidenceAnalysisWorker worker;
  @MockitoBean MqttWire wire;
- @MockitoBean SupabaseMediaStorage storage;
+ @MockitoBean MediaStorage storage;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
  @MockitoBean FaceAiClient ai;
  @Autowired @org.springframework.beans.factory.annotation.Qualifier("faceAnalysisScheduler") org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler poller;
@@ -77,13 +77,14 @@ class MissionPersonEvidenceIntegrationTest {
  /** The poller's single thread finishes its first poll before this no-op runs; the next poll is a day away. */
  void awaitFirstPoll(){try{poller.getScheduledExecutor().submit(()->{}).get(30,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){throw new IllegalStateException(e);}}
 
- @BeforeEach void fixture(){
+ @BeforeEach void fixture() throws Exception {
   awaitFirstPoll();
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
    var member=new HouseMember();member.setHouse(h);member.setAccount(a);member.setRole(MemberRole.OWNER);member.setStatus(MemberStatus.ACTIVE);member.setDisplayName("Owner");members.save(member);
    var m=new RobotMap();m.setHouse(h);m.setMapName("Classroom");m.setStatus("READY");m.setRobotMapKey("map_"+UUID.randomUUID());m.setFrameId("map");
+   m.setResolution(BigDecimal.ONE);m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);m.setWidth(20);m.setHeight(20);
    m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
    // The registered gallery: one ACTIVE profile with one stored image of "Anna" (the Owner member).
@@ -94,8 +95,8 @@ class MissionPersonEvidenceIntegrationTest {
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);
   when(wire.ready()).thenReturn(true);
-  when(storage.upload(anyString(),anyString(),any())).thenAnswer(call->{stored.put(call.getArgument(0),call.getArgument(2));return "https://storage.example.com/"+call.getArgument(0);});
-  when(storage.download(anyString(),anyString())).thenAnswer(call->new SupabaseMediaStorage.Download(stored.get((String)call.getArgument(0)),"image/jpeg"));
+  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->{var key=(String)call.getArgument(0);var type=(String)call.getArgument(1);var bytes=((java.io.InputStream)call.getArgument(2)).readAllBytes();stored.put(key,bytes);return new MediaStorage.StoredObject(key,type,bytes.length,java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));});
+  when(storage.open(anyString())).thenAnswer(call->new java.io.ByteArrayInputStream(stored.get((String)call.getArgument(0))));
   // First byte selects what the (mocked) Python service sees: a=registered Anna, A=Anna on camera, S=stranger, N=no face, M=two faces.
   when(ai.analyze(any(),anyString())).thenAnswer(call->analysis(((byte[])call.getArgument(0))[0]));
  }
@@ -126,7 +127,7 @@ class MissionPersonEvidenceIntegrationTest {
 
  Long mission(Spec... specs){
   var workflowId=new TransactionTemplate(manager).execute(tx->{
-   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Evidence");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
+   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Evidence");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Task 1");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);t=tasks.saveAndFlush(t);
    int seq=1;for(var s:specs){
     var d=new TaskStep();d.setWorkflowTask(t);d.setSequenceNo(seq++);d.setStepName(s.name());d.setStepType(s.type());d.setAction(s.action());d.setStatus(DefinitionStatus.ENABLED);
