@@ -18,6 +18,10 @@ class StepTypeCatalogServiceTest {
         assertThat(catalog).extracting(item -> item.stepType())
             .containsExactly("NAVIGATE", "SENSE_AND_DETECT", "EXECUTE_ACTION", "NOTIFY", "CONDITION", "COMMUNICATE");
         var patrol = service.get(" navigate ");
+        var move = patrol.actions().stream().filter(item -> item.action().equals("MOVE_TO_POINT")).findFirst().orElseThrow();
+        assertThat(move.fields()).extracting(field -> field.name()).containsExactly("endpointKey", "maxSpeed");
+        assertThat(move.fields()).filteredOn(field -> field.name().equals("maxSpeed")).singleElement()
+            .satisfies(field -> { assertThat(field.minimum()).isEqualTo(0.01); assertThat(field.maximum()).isEqualTo(0.2); });
         var action = patrol.actions().stream().filter(item -> item.action().equals("PATROL_ZONE")).findFirst().orElseThrow();
         assertThat(action.owner()).isEqualTo("ROBOT");
         assertThat(action.fields()).extracting(field -> field.name()).containsExactly("zoneKey", "maxSpeed", "sensors");

@@ -21,9 +21,9 @@ public class StepActionValidator {
         var normalizedAction = StepAction.parse(action);
         if (normalizedAction == null) throw error("WORKFLOW_ACTION_UNSUPPORTED", "Action không hợp lệ.");
         switch (normalizedAction) {
-            case MOVE_TO_POINT -> { required(n, "endpoint_id"); optionalNumberRange(n, "max_speed", 0.01, 2.0); }
-            case PATROL_ZONE -> { required(n, "zone_id"); oneOf(n, "path_pattern", Set.of("ZIGZAG", "WALL_FOLLOWING")); numberRange(n, "coverage_required", 1, 100); optionalNumberRange(n, "max_speed", 0.01, 2.0); }
-            case DOCK -> required(n, "dock_endpoint_id");
+            case MOVE_TO_POINT -> { required(n, "endpointKey"); optionalNumberRange(n, "maxSpeed", 0.01, 0.2); }
+            case PATROL_ZONE -> { required(n, "zoneKey"); optionalNumberRange(n, "maxSpeed", 0.01, 0.2); if (n.has("sensors")) arrayAllowed(n, "sensors", Set.of("SMOKE", "TEMPERATURE", "HUMIDITY", "AIR_QUALITY")); }
+            case DOCK -> required(n, "dockEndpointKey");
             case ANALYZE_VISION -> oneOf(n, "mode", Set.of("PERSON_DETECTION","FACE_DETECTION","FACE_RECOGNITION","MOTION"));
             case READ_ENVIRONMENT -> { arrayAllowed(n, "sensors", Set.of("SMOKE", "TEMPERATURE", "HUMIDITY", "AIR_QUALITY")); optionalNumberRange(n, "duration_seconds", 1, 3600); optionalNumberRange(n, "sample_interval_ms", 50, 60000); }
             case CAPTURE_MEDIA -> { oneOf(n, "mode", Set.of("SNAPSHOT","VIDEO","STREAM")); if ("VIDEO".equalsIgnoreCase(n.get("mode").asText())) optionalNumberRange(n, "duration_seconds", 1, 60); if (n.has("storage_required") && !n.get("storage_required").isBoolean()) throw error("WORKFLOW_PARAMS_INVALID", "storage_required phải là boolean."); }

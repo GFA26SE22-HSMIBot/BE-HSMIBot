@@ -10,7 +10,8 @@ class StepActionValidatorTest {
     private final StepActionValidator validator = new StepActionValidator(new ObjectMapper(), new CapabilityRegistry());
 
     @Test void acceptsStandardNavigateAction() {
-        assertEquals("endpoint-1", validator.validate("NAVIGATE", "MOVE_TO_POINT", "{\"endpoint_id\":\"endpoint-1\"}").get("endpoint_id").asText());
+        assertEquals("endpoint-1", validator.validate("NAVIGATE", "MOVE_TO_POINT", "{\"endpointKey\":\"endpoint-1\",\"maxSpeed\":0.2}").get("endpointKey").asText());
+        assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "MOVE_TO_POINT", "{\"endpointKey\":\"endpoint-1\",\"maxSpeed\":0.21}"));
     }
 
     @Test void rejectsActionOutsideType() {
@@ -23,12 +24,12 @@ class StepActionValidatorTest {
     }
 
     @Test void validatesPatrolAndEnvironmentParams() {
-        assertDoesNotThrow(() -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zone_id\":\"ZONE_A\",\"path_pattern\":\"ZIGZAG\",\"coverage_required\":80,\"max_speed\":0.15}"));
+        assertDoesNotThrow(() -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"maxSpeed\":0.15,\"sensors\":[\"SMOKE\"]}"));
         assertDoesNotThrow(() -> validator.validate("SENSE_AND_DETECT", "READ_ENVIRONMENT", "{\"sensors\":[\"SMOKE\"],\"duration_seconds\":2,\"sample_interval_ms\":500}"));
     }
 
     @Test void rejectsUnsafeActionBoundsAndUnknownSensors() {
-        assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zone_id\":\"ZONE_A\",\"path_pattern\":\"ZIGZAG\",\"coverage_required\":101}"));
+        assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"maxSpeed\":0.21}"));
         assertThrows(ApiException.class, () -> validator.validate("SENSE_AND_DETECT", "READ_ENVIRONMENT", "{\"sensors\":[\"UNKNOWN\"]}"));
         assertThrows(ApiException.class, () -> validator.validate("EXECUTE_ACTION", "CAPTURE_MEDIA", "{\"mode\":\"VIDEO\",\"duration_seconds\":61}"));
     }
