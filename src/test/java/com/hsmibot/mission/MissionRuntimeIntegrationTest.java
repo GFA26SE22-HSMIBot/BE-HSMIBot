@@ -61,6 +61,20 @@ class MissionRuntimeIntegrationTest {
  GatewayCommand command(Long id){return commands.forMission(id).getFirst();}
  String result(GatewayCommand c,String status){var n=new TransactionTemplate(manager).execute(tx->json.readTree(contract.command(commands.findById(c.getCommandId()).orElseThrow())));var out=json.createObjectNode();for(String k:List.of("schemaVersion","robotId","commandId","missionId","missionStepId"))out.set(k,n.get(k));out.put("type","STEP_RESULT");out.put("status",status);if(status.equals("SUCCEEDED")){out.putObject("output").put("duration_seconds",1);out.putNull("error");}else{out.putNull("output");out.put("error","fixture failure");}return out.toString();}
  @Test void missionOwnsSnapshotAndBusyAdmission(){Long id=create();assertThat(execution.detail(owner,id).steps()).hasSize(1);assertThat(execution.detail(owner,id).snapshot()).containsKey("workflow");assertThatThrownBy(this::create).hasMessageContaining("Robot");}
+ @Test void missionSnapshotDoesNotChangeWhenTheWorkflowDefinitionIsEditedLater(){
+  Long id=create();
+  var before=execution.detail(owner,id);
+  assertThat(((Map<?,?>)before.snapshot().get("workflow")).get("name")).isEqualTo("Wait");
+
+  var definition=workflows.findById(workflow).orElseThrow();
+  definition.setWorkflowName("Changed after mission creation");
+  workflows.saveAndFlush(definition);
+
+  var after=execution.detail(owner,id);
+  assertThat(((Map<?,?>)after.snapshot().get("workflow")).get("name")).isEqualTo("Wait");
+  assertThat(after.steps()).singleElement().extracting(com.hsmibot.mission.execution.MissionExecutionService.StepDetail::inputData)
+      .asString().contains("Wait step");
+ }
  @Test void idempotentCreationReturnsSameMission(){var first=service.create(owner,house,request(),"same-key");assertThat(service.create(owner,house,request(),"same-key").id()).isEqualTo(first.id());}
  @Test void genuineResultCompletesMissionAndDuplicateIsStable(){Long id=create();execution.start(owner,id);var c=command(id);var publication=mqtt.prepare(id);assertThat(publication.payload()).contains("\"type\":\"WORKFLOW\"","\"missionId\":"+id).doesNotContain("workflowRunId");var n=contract.parse(result(c,"SUCCEEDED").getBytes(java.nio.charset.StandardCharsets.UTF_8),"STEP_RESULT");String ack=mqtt.receive(n);assertThat(mqtt.receive(n)).isEqualTo(ack);assertThat(service.get(owner,id).status()).isEqualTo("COMPLETED");assertThat(commands.findById(c.getCommandId()).orElseThrow().getStatus()).isEqualTo("ACKED");}
  @Test void conflictingTerminalResultCannotOverwrite(){Long id=create();execution.start(owner,id);var c=command(id);mqtt.prepare(id);mqtt.receive(contract.parse(result(c,"SUCCEEDED").getBytes(),"STEP_RESULT"));assertThatThrownBy(()->mqtt.receive(contract.parse(result(c,"FAILED").getBytes(),"STEP_RESULT"))).hasMessageContaining("MQTT");assertThat(service.get(owner,id).status()).isEqualTo("COMPLETED");}
