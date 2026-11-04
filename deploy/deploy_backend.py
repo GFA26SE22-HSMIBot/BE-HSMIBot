@@ -159,6 +159,7 @@ class Deployment:
         self.secrets = []
         self.already_current = False
         self.env = {}
+        self.docker_root = self.state_dir
         self.stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     def redact(self, value):
@@ -332,6 +333,7 @@ COMMIT;"""
         require(self.c.get("backup_keep", 7) >= 2, "Keep at least two automatic backups")
         self.docker("info", "--format", "{{.ServerVersion}}")
         docker_root = self.docker("info", "--format", "{{.DockerRootDir}}").strip()
+        self.docker_root = docker_root
         require(shutil.disk_usage(docker_root).free >= self.c.get("minimum_free_bytes", 2 * 1024**3), "Insufficient Docker disk space")
         require(shutil.disk_usage(self.state_dir).free >= self.c.get("minimum_free_bytes", 2 * 1024**3), "Insufficient Docker/build disk space")
         previous = self.state_dir / "active.json"
@@ -616,6 +618,8 @@ COMMIT;"""
                 and current["Config"]["Image"] == self.image, "current Backend identity not verified")
         require(not previous["State"]["Running"], "rollback Backend is running")
         keep_images = {current["Image"], previous["Image"]}
+        before = shutil.disk_usage(self.docker_root).free
+        self.log("BE_CLEANUP_STORAGE before_free_bytes=" + str(before))
         others = []
         for identifier in self.docker(*ALL_CONTAINERS).split():
             if identifier in (current["Id"], previous["Id"]):
@@ -655,6 +659,8 @@ COMMIT;"""
                 continue
             if self.remove(("image", "rm"), image_id, ALL_IMAGES):
                 removed_images += 1
+        after = shutil.disk_usage(self.docker_root).free
+        self.log("BE_CLEANUP_STORAGE after_free_bytes=" + str(after) + " reclaimed_bytes=" + str(max(0, after - before)))
         self.log("BE_CLEANUP=PASS removed_containers=" + str(removed) + " removed_images=" + str(removed_images))
 
     def execute(self):

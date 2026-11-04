@@ -188,6 +188,7 @@ Hệ quả: `hsmibot-be.failed-*`, container staging/debug, container cũ tạo 
 - Object đã bị xóa từ trước thì bỏ qua. Chạy lại cleanup không có tác dụng phụ (idempotent).
 - Mọi lỗi cleanup, kể cả không xác minh được container hiện tại hay previous, đều chỉ in `BE_CLEANUP_WARNING reason=...` rồi dừng. Deploy vẫn `DEPLOY_SUCCESS` (exit 0), journal vẫn `success`, không rollback. Lần deploy sau sẽ dọn tiếp.
 - Log chỉ in tên container, tag image và lý do, không in env hay secret.
+- Dung lượng: trước và sau cleanup in `BE_CLEANUP_STORAGE before_free_bytes=N` và `BE_CLEANUP_STORAGE after_free_bytes=N reclaimed_bytes=N`, đo bằng free space của filesystem chứa Docker root.
 - Kết quả: `BE_CLEANUP=PASS removed_containers=N removed_images=N`.
 
 **Kiểm tra điểm rollback đang được giữ** (chỉ đọc):
