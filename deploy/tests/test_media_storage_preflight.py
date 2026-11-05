@@ -99,6 +99,25 @@ class MediaStoragePreflightTests(unittest.TestCase):
         preflight.inspect_directories(self.root, "objects", ".staging", report)
         self.assertEqual("FAIL", next(c.status for c in report.checks if c.check_id == "paths.symlinks"))
 
+    def test_symlink_loop_is_reported_without_crashing(self) -> None:
+        (self.root / ".staging").rmdir()
+        staging = self.root / ".staging"
+        staging.symlink_to(staging, target_is_directory=True)
+        report = preflight.Report("host")
+        resolve = Path.resolve
+
+        def resolve_with_loop(path: Path, *args, **kwargs):
+            if path == staging:
+                raise RuntimeError("symlink loop")
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(preflight.Path, "resolve", resolve_with_loop):
+            preflight.inspect_directories(self.root, "objects", ".staging", report)
+        statuses = {check.check_id: check.status for check in report.checks}
+        self.assertEqual("FAIL", statuses["paths.containment"])
+        self.assertEqual("FAIL", statuses["paths.symlinks"])
+        self.assertEqual("FAIL", statuses["directories.staging"])
+
     def test_path_escape_fails(self) -> None:
         report = preflight.Report("host")
         preflight.inspect_directories(self.root, "../outside", ".staging", report)
@@ -193,6 +212,31 @@ class MediaStoragePreflightTests(unittest.TestCase):
         self.assertEqual("PASS", statuses["runtime.container"])
         self.assertEqual("PASS", statuses["runtime.bind_mount"])
         self.assertEqual("PASS", statuses["runtime.application_access"])
+
+    def test_runtime_access_checks_all_directories_without_mutation(self) -> None:
+        paths = ("/app/var/media", "/app/var/media/objects", "/app/var/media/.staging")
+        result = SimpleNamespace(returncode=0)
+        with patch.object(preflight.subprocess, "run", return_value=result) as run:
+            status, _, is_error = preflight._check_runtime_access("test-container", "hsmibot", paths)
+        self.assertEqual("PASS", status)
+        self.assertFalse(is_error)
+        command = run.call_args.args[0]
+        self.assertEqual(list(paths), command[-len(paths):])
+        self.assertIn('test -d "$path"', command[7])
+        self.assertIn('test -r "$path"', command[7])
+        self.assertIn('test -w "$path"', command[7])
+        self.assertIn('test -x "$path"', command[7])
+        self.assertNotIn("touch", command[7])
+        self.assertNotIn("mkdir", command[7])
+
+    def test_runtime_access_failure_and_missing_shell_statuses(self) -> None:
+        paths = ("/app/var/media", "/app/var/media/objects", "/app/var/media/.staging")
+        for returncode, expected in ((1, "FAIL"), (126, "UNKNOWN"), (127, "UNKNOWN")):
+            with self.subTest(returncode=returncode):
+                with patch.object(preflight.subprocess, "run",
+                                  return_value=SimpleNamespace(returncode=returncode)):
+                    status, _, _ = preflight._check_runtime_access("test-container", "hsmibot", paths)
+                self.assertEqual(expected, status)
 
     def assert_docker_mount_failure(self, source: str, destination: str, rw: bool) -> None:
         inspected = {

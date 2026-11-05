@@ -90,8 +90,9 @@ metadata, state, configured user, container name, and the deployment's Backend
 label only. The command does not request `.Config.Env`. It checks that the expected Backend container is running,
 that the mount is a read-write bind from the configured host root to the
 source-derived container destination, and (when `sh` is available) that the
-configured user can read, write, and search the destination. The access check uses
-only `test`; it does not create a probe file.
+configured user can read, write, and search the mount root, `objects`, and
+`.staging` directories. The access check uses only `test`; it does not create a
+probe file. If the shell is unavailable, application access is `UNKNOWN`.
 
 The JSON report has `schema_version`, `timestamp_utc`, `mode`, `overall`, `checks`,
 and `summary`. Each check has a stable `id`, `status`, and concise `message`.

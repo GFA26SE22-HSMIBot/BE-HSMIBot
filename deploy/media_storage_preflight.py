@@ -309,9 +309,35 @@ def inspect_directories(root: Path, object_name: str, staging_name: str, report:
     root_absolute = Path(os.path.abspath(root))
     object_path = root_absolute / object_name
     staging_path = root_absolute / staging_name
-    root_resolved = root_absolute.resolve(strict=False)
-    object_resolved = object_path.resolve(strict=False)
-    staging_resolved = staging_path.resolve(strict=False)
+    try:
+        root_resolved = root_absolute.resolve(strict=False)
+        object_resolved = object_path.resolve(strict=False)
+        staging_resolved = staging_path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        report.add(
+            "paths.containment", "FAIL",
+            "An expected storage path could not be resolved safely; inspect for a symlink loop",
+        )
+        symlink_found = any(_contains_symlink(path) for path in (root_absolute, object_path, staging_path))
+        report.add(
+            "paths.symlinks",
+            "FAIL" if symlink_found else "UNKNOWN",
+            "A symlink was found in the configured storage paths"
+            if symlink_found else "Symlink safety could not be established while resolving storage paths",
+        )
+        for check_id, path in (("directories.root", root_absolute),
+                               ("directories.objects", object_path),
+                               ("directories.staging", staging_path)):
+            try:
+                if path.is_symlink():
+                    report.add(check_id, "FAIL", f"Expected a real directory, not a symlink: {path}")
+                elif path.is_dir():
+                    report.add(check_id, "PASS", f"Required directory exists: {path}")
+                else:
+                    report.add(check_id, "FAIL", f"Required directory is missing or not a directory: {path}")
+            except (OSError, RuntimeError):
+                report.add(check_id, "UNKNOWN", "Directory state could not be inspected safely")
+        return object_path, staging_path
 
     contained = (_is_beneath(object_resolved, root_resolved)
                  and _is_beneath(staging_resolved, root_resolved))
@@ -337,7 +363,7 @@ def inspect_directories(root: Path, object_name: str, staging_name: str, report:
             symlink = path.is_symlink()
             exists = True if symlink else path.exists()
             is_directory = not symlink and path.is_dir()
-        except OSError:
+        except (OSError, RuntimeError):
             exists = False
             is_directory = False
         if not exists:
@@ -520,20 +546,25 @@ def _docker_inspect(container: str) -> tuple[dict[str, Any] | None, str | None]:
     }, None
 
 
-def _check_runtime_access(container: str, user: str, target: str) -> tuple[str, str, bool]:
+def _check_runtime_access(
+    container: str, user: str, paths: tuple[str, ...]
+) -> tuple[str, str, bool]:
+    access_test = (
+        'for path do test -d "$path" && test -r "$path" && '
+        'test -w "$path" && test -x "$path" || exit 1; done'
+    )
     try:
         result = subprocess.run(
-            ["docker", "exec", "--user", user, container, "sh", "-c",
-             'test -r "$1" && test -w "$1" && test -x "$1"', "sh", target],
+            ["docker", "exec", "--user", user, container, "sh", "-c", access_test, "sh", *paths],
             check=False, capture_output=True, text=True, timeout=15,
         )
     except (OSError, subprocess.TimeoutExpired):
         return "UNKNOWN", "Container access check could not be executed", True
     if result.returncode == 0:
-        return "PASS", f"Configured container user {user} can read/write/search the media mount", False
-    if result.returncode == 127:
+        return "PASS", f"Configured container user {user} can read/write/search all expected media directories", False
+    if result.returncode in {126, 127}:
         return "UNKNOWN", "A suitable shell is unavailable for a non-mutating access check", False
-    return "FAIL", f"Configured container user {user} cannot read/write/search the media mount", False
+    return "FAIL", f"Configured container user {user} cannot read/write/search all expected media directories", False
 
 
 def inspect_runtime(
@@ -598,9 +629,12 @@ def inspect_runtime(
     if not running or not user_ok or not name_ok or mount is None:
         report.add("runtime.application_access", "UNKNOWN", "Container access prerequisites were not satisfied")
     else:
-        status, message, is_error = _check_runtime_access(
-            container, actual_user, source.container_mount_target
+        access_paths = (
+            source.container_mount_target,
+            str(PurePosixPath(source.container_mount_target, source.object_directory)),
+            str(PurePosixPath(source.container_mount_target, source.staging_directory)),
         )
+        status, message, is_error = _check_runtime_access(container, actual_user, access_paths)
         if is_error:
             report.inspection_errors += 1
         report.add("runtime.application_access", status, message)
