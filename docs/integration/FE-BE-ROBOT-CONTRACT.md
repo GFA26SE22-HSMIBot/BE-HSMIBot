@@ -1138,7 +1138,7 @@ Giới hạn vận tốc (`linear.x`):
 
 | Lớp | Giá trị | Ghi chú |
 |---|---|---|
-| FE slider | 0,05–0,20 m/s | Trần vận hành; mặc định khởi tạo 0,10 m/s |
+| FE slider | 0,05–0,20 m/s | Trần vận hành; mặc định khởi tạo 0,15 m/s (kéo về 0,10 cho lần kiểm thử motor đầu tiên) |
 | BE `TeleopRequest` + `TeleopService` | ±0,50 m/s | Trần cơ khí (hard ceiling) |
 | Gateway `validate_teleop` | ±0,50 m/s | Trần cơ khí |
 | Gateway `FullRos.teleop` | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Từ chối mẫu vượt giới hạn cấu hình |
