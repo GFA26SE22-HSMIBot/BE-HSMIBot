@@ -78,7 +78,11 @@ public class TeleopService {
 
         var now = Instant.now();
         controls.compute(robot.getRobotId(), (id, old) -> {
-            if (stop) return null;
+            if (stop) {
+                return old != null && old.sessionId().equals(req.sessionId())
+                        ? new Control(accountId, req.sessionId(), Math.max(req.sequence(), old.sequence()), Instant.EPOCH)
+                        : null;
+            }
             if (old != null && old.deadline().isAfter(now) &&
                     (!old.accountId().equals(accountId) || !old.sessionId().equals(req.sessionId()))) {
                 throw new ApiException(HttpStatus.CONFLICT, "TELEOP_SESSION_BUSY",
@@ -136,6 +140,9 @@ public class TeleopService {
             if (node.path("schemaVersion").asInt() != 2 || !"TELEOP_ACK".equals(node.path("type").asText()) ||
                     !"hsmibot".equals(node.path("robotId").asText()) || !sessionHouses.containsKey(session) ||
                     sequence < 0 || status.isBlank() || status.length() > 80) return;
+            if (!accepted) {
+                log.warn("Robot rejected Teleop command: session={} sequence={} status={}", session, sequence, status);
+            }
             acknowledgements.compute(session, (key, old) -> old == null || sequence >= old.sequence()
                     ? new TeleopStatus(session, sequence, accepted, status, Instant.now()) : old);
         } catch (Exception ignored) {

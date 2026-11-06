@@ -214,11 +214,11 @@ public class MissionExecutionService {
   if(reason!=null&&reason.length()>500)throw error(400,"INVALID_REQUEST","Lý do tối đa 500 ký tự.");
   if(TERMINAL.contains(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Mission đã kết thúc.");
   m.setCancelRequestedAt(now());m.setErrorMessage(reason);
-  if(commands.forMission(id).stream().anyMatch(c->c.getAttempts()>0&&!"ACKED".equals(c.getStatus()))){
+  if(commands.forMission(id).stream().anyMatch(c->c.getAttempts()>0&&Set.of("DELIVERED","RECEIVED").contains(c.getStatus()))){
    // Retain occupancy until the Robot reports; CANCEL stops the running step and every queued one.
    m.setStatus("CANCEL_REQUESTED");
    cancelOutstanding(m);
-  }else finish(m,"CANCELLED",reason);
+  }else{cancelOutstanding(m);finish(m,"CANCELLED",reason);}
  }
  /** Unsent commands are dropped; sent ones get a CANCEL after commit (the Robot ignores it for finished steps). */
  private void cancelOutstanding(Mission m){
