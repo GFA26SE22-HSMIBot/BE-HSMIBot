@@ -105,7 +105,7 @@ class MediaRetentionIntegrationTest {
    d.setStaticConfig(new LinkedHashMap<>(config));d.setInputContract(Map.of());d.setOutputMapping(Map.of());d.setTimeoutSeconds(15);d.setRetryCount(0);definitions.saveAndFlush(d);
    return w.getWorkflowId();
   });
-  var id=service.create(owner,house,new MissionDtos.Create(robot,"Retention","PATROL",0,"MANUAL",null,null,workflowId)).id();
+  var id=service.create(owner,house,new MissionDtos.Create(robot,"Retention","MANUAL",null,null,workflowId)).id();
   execution.start(owner,id);return id;
  }
  GatewayCommand command(Long id){return commands.forMission(id).getLast();}

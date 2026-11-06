@@ -14,8 +14,8 @@ public class ScheduledMissionTrigger {
  private final MissionRepository repository;
 
  @Transactional(propagation=Propagation.REQUIRES_NEW)
- public Long trigger(Long owner,Long house,Long robot,Long workflow,Long schedule,String name,String type,String key){
-  var created=missions.create(owner,house,new MissionDtos.Create(robot,name,type,0,"SCHEDULE",null,null,workflow),key);
+ public Long trigger(Long owner,Long house,Long robot,Long workflow,Long schedule,String name,String key){
+  var created=missions.create(owner,house,new MissionDtos.Create(robot,name,"SCHEDULE",null,null,workflow),key);
   if("QUEUED".equals(created.status()))execution.start(owner,created.id());return created.id();
  }
 }

@@ -10,12 +10,10 @@ public final class MissionDtos {
     @Schema(description="Tạo Mission; Workflow tạo snapshot và Task/Step thực thi. Thiếu adapter trả 503; Mission legacy không Workflow không được Executor chạy")
     public record Create(@NotNull @Schema(description="Robot thuộc House trên đường dẫn", example="7", requiredMode=Schema.RequiredMode.REQUIRED) Long robotId,
                          @NotBlank @Size(max=255) @Schema(description="Tên Mission, tối đa 255 ký tự", example="Tuần tra tầng một", requiredMode=Schema.RequiredMode.REQUIRED) String name,
-                         @NotBlank @Size(max=64) @Schema(description="Loại Mission, tối đa 64 ký tự", example="PATROL", requiredMode=Schema.RequiredMode.REQUIRED) String type,
-                         @Min(0) @Max(100) @Schema(description="Độ ưu tiên 0–100; mặc định 0", example="5") Integer priority,
                          @Size(max=64) @Schema(description="Nguồn kích hoạt tối đa 64 ký tự; mặc định MANUAL; MEMBER chỉ MANUAL", example="MANUAL") String triggerType,
                          @Schema(description="Tọa độ đích X tùy chọn cho OWNER, mét; MEMBER không được ghi đè", example="1.5") BigDecimal targetX, @Schema(description="Tọa độ đích Y tùy chọn cho OWNER, mét; MEMBER không được ghi đè", example="2.5") BigDecimal targetY,
                          @Positive @Schema(description="Workflow thuộc House; bắt buộc với mọi Mission; workflow ACTIVE thuộc cùng House",example="1") Long workflowId) {
-        public Create(Long robotId,String name,String type,Integer priority,String triggerType,BigDecimal targetX,BigDecimal targetY){this(robotId,name,type,priority,triggerType,targetX,targetY,null);}
+        public Create(Long robotId,String name,String triggerType,BigDecimal targetX,BigDecimal targetY){this(robotId,name,triggerType,targetX,targetY,null);}
     }
     @Schema(description="Sự kiện Mission; endpoint dùng JWT tài khoản, chưa xác thực robot Gateway")
     public record Event(@NotBlank @Size(max=128) @Schema(description="Khóa duy nhất toàn hệ thống, tối đa 128 ký tự; gửi lại cùng Mission trả event cũ; khác Mission trả 409", requiredMode=Schema.RequiredMode.REQUIRED, example="robot-7-event-0001") String idempotencyKey,
@@ -26,7 +24,7 @@ public final class MissionDtos {
                         @NotNull @Schema(description="Thời điểm sự kiện UTC, ISO local date-time không kèm offset", format="date-time", example="2026-10-18T10:15:30", requiredMode=Schema.RequiredMode.REQUIRED) LocalDateTime occurredAt,
                         @Size(max=10000) @Schema(description="Dữ liệu bổ sung dạng chuỗi, tối đa 10000 ký tự; không diễn giải hoặc thực thi") String eventData) {}
     @Schema(description="Mission và trạng thái hiện tại")
-    public record View(Long id, Long houseId, Long robotId, String name, String type, Integer priority,
+    public record View(Long id, Long houseId, Long robotId, String name,
                        String status, String triggerType, LocalDateTime createdAt, LocalDateTime startedAt,
                        LocalDateTime completedAt, LocalDateTime cancelledAt, String errorMessage) {}
     @Schema(description="Sự kiện đã lưu; tọa độ và Zone có thể thiếu")

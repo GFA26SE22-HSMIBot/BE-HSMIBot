@@ -56,7 +56,7 @@ class MissionRuntimeIntegrationTest {
   });settings.setEnabled(true);settings.setRobotDatabaseId(robot);
  }
  @AfterEach void disable(){settings.setEnabled(false);}
- MissionDtos.Create request(){return new MissionDtos.Create(robot,"Test mission","PATROL",0,"MANUAL",null,null,workflow);}
+ MissionDtos.Create request(){return new MissionDtos.Create(robot,"Test mission","MANUAL",null,null,workflow);}
  Long create(){return service.create(owner,house,request()).id();}
  GatewayCommand command(Long id){return commands.forMission(id).getFirst();}
  String result(GatewayCommand c,String status){var n=new TransactionTemplate(manager).execute(tx->json.readTree(contract.command(commands.findById(c.getCommandId()).orElseThrow())));var out=json.createObjectNode();for(String k:List.of("schemaVersion","robotId","commandId","missionId","missionStepId"))out.set(k,n.get(k));out.put("type","STEP_RESULT");out.put("status",status);if(status.equals("SUCCEEDED")){out.putObject("output").put("duration_seconds",1);out.putNull("error");}else{out.putNull("output");out.put("error","fixture failure");}return out.toString();}
