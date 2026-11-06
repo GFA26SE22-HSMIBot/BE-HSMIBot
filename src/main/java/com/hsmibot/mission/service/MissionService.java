@@ -47,7 +47,7 @@ public class MissionService {
       if(requestKey!=null){var old=missions.findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(req.robotId(),accountId,requestKey);if(old.isPresent()){if(!fingerprint.equals(old.get().getRequestFingerprint()))throw error(409,"MISSION_REQUEST_KEY_CONFLICT","Khóa đã dùng với nội dung khác.");return view(old.get());}}
       var definition=definitions.findByHouseHouseIdAndWorkflowId(houseId,req.workflowId()).orElseThrow(()->error(404,"WORKFLOW_NOT_FOUND","Workflow không thuộc House."));
       if(definition.getStatus()!=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_NOT_ACTIVE","Workflow phải ACTIVE.");
-      var snapshot=workflows.get(accountId,houseId,req.workflowId());execution.requireFree(req.robotId());
+      var snapshot=workflows.get(accountId,houseId,req.workflowId());
       var m=new Mission();m.setRobot(robot);m.setRequestedBy(member.getAccount());m.setWorkflow(definition);
       m.setMissionName(req.name());
       m.setTriggerType(req.triggerType()==null?"MANUAL":req.triggerType());m.setStatus("QUEUED");m.setCreatedAt(now());

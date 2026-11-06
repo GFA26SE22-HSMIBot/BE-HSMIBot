@@ -10,6 +10,7 @@ import java.util.Optional;
 public interface MissionRepository extends JpaRepository<Mission, Long>, JpaSpecificationExecutor<Mission> {
     Optional<Mission> findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(Long robotId,Long accountId,String requestKey);
     boolean existsByRobotRobotIdAndStatusIn(Long robotId,java.util.Collection<String> statuses);
+    Optional<Mission> findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(Long robotId,String status);
     @Query("select m.robot.house.houseId from Mission m where m.missionId=:id")
     Optional<Long> houseId(@Param("id") Long id);
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)

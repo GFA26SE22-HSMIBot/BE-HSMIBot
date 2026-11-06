@@ -60,7 +60,21 @@ class MissionRuntimeIntegrationTest {
  Long create(){return service.create(owner,house,request()).id();}
  GatewayCommand command(Long id){return commands.forMission(id).getFirst();}
  String result(GatewayCommand c,String status){var n=new TransactionTemplate(manager).execute(tx->json.readTree(contract.command(commands.findById(c.getCommandId()).orElseThrow())));var out=json.createObjectNode();for(String k:List.of("schemaVersion","robotId","commandId","missionId","missionStepId"))out.set(k,n.get(k));out.put("type","STEP_RESULT");out.put("status",status);if(status.equals("SUCCEEDED")){out.putObject("output").put("duration_seconds",1);out.putNull("error");}else{out.putNull("output");out.put("error","fixture failure");}return out.toString();}
- @Test void missionOwnsSnapshotAndBusyAdmission(){Long id=create();assertThat(execution.detail(owner,id).steps()).hasSize(1);assertThat(execution.detail(owner,id).snapshot()).containsKey("workflow");assertThatThrownBy(this::create).hasMessageContaining("Robot");}
+ @Test void missionOwnsSnapshotAndQueuesASecondMission(){
+  Long id=create();Long next=create();
+  assertThat(execution.detail(owner,id).steps()).hasSize(1);assertThat(execution.detail(owner,id).snapshot()).containsKey("workflow");
+  assertThat(service.get(owner,next).status()).isEqualTo("QUEUED");
+  assertThatThrownBy(()->execution.start(owner,next)).hasMessageContaining("tới lượt");
+  execution.start(owner,id);
+  assertThat(service.get(owner,id).status()).isEqualTo("RUNNING");
+ }
+ @Test void aFinishedMissionStartsTheOldestQueuedOne(){
+  Long first=create();Long second=create();
+  execution.start(owner,first);var c=command(first);mqtt.prepare(first);
+  mqtt.receive(contract.parse(result(c,"SUCCEEDED").getBytes(java.nio.charset.StandardCharsets.UTF_8),"STEP_RESULT"));
+  assertThat(service.get(owner,first).status()).isEqualTo("COMPLETED");
+  assertThat(service.get(owner,second).status()).isEqualTo("RUNNING");
+ }
  @Test void missionSnapshotDoesNotChangeWhenTheWorkflowDefinitionIsEditedLater(){
   Long id=create();
   var before=execution.detail(owner,id);
@@ -79,7 +93,7 @@ class MissionRuntimeIntegrationTest {
  @Test void genuineResultCompletesMissionAndDuplicateIsStable(){Long id=create();execution.start(owner,id);var c=command(id);var publication=mqtt.prepare(id);assertThat(publication.payload()).contains("\"type\":\"WORKFLOW\"","\"missionId\":"+id).doesNotContain("workflowRunId");var n=contract.parse(result(c,"SUCCEEDED").getBytes(java.nio.charset.StandardCharsets.UTF_8),"STEP_RESULT");String ack=mqtt.receive(n);assertThat(mqtt.receive(n)).isEqualTo(ack);assertThat(service.get(owner,id).status()).isEqualTo("COMPLETED");assertThat(commands.findById(c.getCommandId()).orElseThrow().getStatus()).isEqualTo("ACKED");}
  @Test void conflictingTerminalResultCannotOverwrite(){Long id=create();execution.start(owner,id);var c=command(id);mqtt.prepare(id);mqtt.receive(contract.parse(result(c,"SUCCEEDED").getBytes(),"STEP_RESULT"));assertThatThrownBy(()->mqtt.receive(contract.parse(result(c,"FAILED").getBytes(),"STEP_RESULT"))).hasMessageContaining("MQTT");assertThat(service.get(owner,id).status()).isEqualTo("COMPLETED");}
  @Test void cancelBeforePublishCompletesLocally(){Long id=create();execution.start(owner,id);execution.cancel(owner,id,"cancel");assertThat(service.get(owner,id).status()).isEqualTo("CANCELLED");assertThat(mqtt.prepare(id)).isNull();}
- @Test void cancelAfterPublishWaitsForRobotEvidence(){Long id=create();execution.start(owner,id);var c=command(id);mqtt.prepare(id);execution.cancel(owner,id,"cancel");assertThat(service.get(owner,id).status()).isEqualTo("CANCEL_REQUESTED");assertThat(mqtt.prepare(id)).isNull();assertThatThrownBy(this::create).hasMessageContaining("Robot");mqtt.receive(contract.parse(result(c,"SUCCEEDED").getBytes(),"STEP_RESULT"));assertThat(service.get(owner,id).status()).isEqualTo("COMPLETED");}
+ @Test void cancelAfterPublishWaitsForRobotEvidence(){Long id=create();execution.start(owner,id);var c=command(id);mqtt.prepare(id);execution.cancel(owner,id,"cancel");assertThat(service.get(owner,id).status()).isEqualTo("CANCEL_REQUESTED");assertThat(mqtt.prepare(id)).isNull();Long queued=create();assertThat(service.get(owner,queued).status()).isEqualTo("QUEUED");mqtt.receive(contract.parse(result(c,"SUCCEEDED").getBytes(),"STEP_RESULT"));assertThat(service.get(owner,id).status()).isEqualTo("COMPLETED");assertThat(service.get(owner,queued).status()).isEqualTo("RUNNING");}
  @Test void expiredDispatchedCommandRetainsOccupancyAndLateEvidenceResolves(){Long id=create();execution.start(owner,id);var c=command(id);mqtt.prepare(id);new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(c.getCommandId()).orElseThrow().setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));assertThat(mqtt.prepare(id)).isNull();assertThat(service.get(owner,id).status()).isEqualTo("RECONCILING");mqtt.receive(contract.parse(result(c,"SUCCEEDED").getBytes(),"STEP_RESULT"));assertThat(service.get(owner,id).status()).isEqualTo("COMPLETED");}
  @Test void httpRequiresJwtAndHouseMembership() throws Exception{
   mvc.perform(post("/api/houses/"+house+"/missions").contentType("application/json").content(json.writeValueAsString(request()))).andExpect(status().isUnauthorized());
@@ -106,14 +120,15 @@ class MissionRuntimeIntegrationTest {
   var rows=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
   assertThat(rows).hasSize(1);assertThat(rows.getFirst().getStatus()).isEqualTo("SKIPPED");assertThat(rows.getFirst().getErrorMessage()).isEqualTo("ROBOT_OFFLINE");assertThat(rows.getFirst().getMissionId()).isNull();
  }
- @Test void busyRobotSkipsTheSlot(){
-  create();
+ @Test void busyRobotKeepsTheSlotQueuedBehindTheCurrentMission(){
+  Long current=create();
   var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Busy",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));
   new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1)));
   schedules.processDue();
   var rows=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
-  assertThat(rows).singleElement().extracting(com.hsmibot.schedule.entity.ScheduleExecution::getErrorMessage).isEqualTo("ROBOT_BUSY");
-  assertThat(rows.getFirst().getMissionId()).isNull();
+  assertThat(rows).singleElement().extracting(com.hsmibot.schedule.entity.ScheduleExecution::getStatus).isEqualTo("TRIGGERED");
+  assertThat(service.get(owner,current).status()).isEqualTo("RUNNING");
+  assertThat(service.get(owner,rows.getFirst().getMissionId()).status()).isEqualTo("QUEUED");
  }
  @Test void slotInsideFiveMinutesStillRuns(){
   var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Grace",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));

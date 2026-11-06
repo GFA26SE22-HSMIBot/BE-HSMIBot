@@ -16,6 +16,10 @@ public class ScheduledMissionTrigger {
  @Transactional(propagation=Propagation.REQUIRES_NEW)
  public Long trigger(Long owner,Long house,Long robot,Long workflow,Long schedule,String name,String key){
   var created=missions.create(owner,house,new MissionDtos.Create(robot,name,"SCHEDULE",null,null,workflow),key);
-  if("QUEUED".equals(created.status()))execution.start(owner,created.id());return created.id();
+  if("QUEUED".equals(created.status())&&!execution.executing(robot)){
+   try{execution.releaseQueue(robot);}
+   catch(com.hsmibot.common.api.ApiException e){if(!"ROBOT_BUSY".equals(e.code())&&!"MISSION_QUEUE_BLOCKED".equals(e.code()))throw e;}
+  }
+  return created.id();
  }
 }
