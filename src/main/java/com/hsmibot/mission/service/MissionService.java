@@ -49,7 +49,7 @@ public class MissionService {
       if(definition.getStatus()!=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_NOT_ACTIVE","Workflow phải ACTIVE.");
       var snapshot=workflows.get(accountId,houseId,req.workflowId());execution.requireFree(req.robotId());
       var m=new Mission();m.setRobot(robot);m.setRequestedBy(member.getAccount());m.setWorkflow(definition);
-      m.setMissionName(req.name());m.setMissionType(snapshot.workflowType());m.setPriority(req.priority()==null?0:req.priority());
+      m.setMissionName(req.name());
       m.setTriggerType(req.triggerType()==null?"MANUAL":req.triggerType());m.setStatus("QUEUED");m.setCreatedAt(now());
       m.setExecutionSnapshot(java.util.Map.of("workflow",snapshot));m.setRequestKey(requestKey);m.setRequestFingerprint(fingerprint);
       missions.saveAndFlush(m);execution.initialize(m,snapshot);return view(m);
@@ -94,7 +94,7 @@ public class MissionService {
     }
     @Transactional(readOnly=true)
     public Page<MissionDtos.EventView> eventList(Long accountId, Long houseId, String type, LocalDateTime from, LocalDateTime to, Pageable page) { policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to); return events.search(houseId,type,from,to,page).map(this::eventView); }
-    public MissionDtos.View view(Mission m){return new MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getMissionType(),m.getPriority(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());}
+    public MissionDtos.View view(Mission m){return new MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());}
     private MissionDtos.EventView eventView(MissionEvent e){return new MissionDtos.EventView(e.getMissionEventId(),e.getMission().getMissionId(),e.getMissionStep()==null?null:e.getMissionStep().getMissionStepId(),e.getEventType(),e.getSeverity(),e.getSource(),e.getTitle(),e.getDescription(),e.getDetectedPositionX(),e.getDetectedPositionY(),e.getDetectedZone()==null?null:e.getDetectedZone().getZoneId(),e.getOccurredAt(),e.getIdempotencyKey());}
     private void validateWindow(LocalDateTime from,LocalDateTime to){if(from!=null&&to!=null&&!from.isBefore(to))throw error(400,"INVALID_REQUEST","from phải trước to.");}
     private void validateStatus(String s){if(s!=null)try{MissionStatus.valueOf(s);}catch(Exception e){throw error(400,"INVALID_REQUEST","status không hợp lệ.");}}

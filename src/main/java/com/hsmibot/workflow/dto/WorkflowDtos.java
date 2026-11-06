@@ -12,10 +12,9 @@ public final class WorkflowDtos {
  public record WorkflowWrite(
    @NotBlank @Size(max=255) @Schema(example="Tuần tra ban đêm") String name,
    @Size(max=2000) String description,
-   @NotBlank @Size(max=64) @Schema(example="PATROL") String workflowType,
    @NotNull Boolean template,
    @NotNull @Schema(description="Contract JSON object, tối đa 32 KiB") Map<String,Object> variableContract) {
-   public WorkflowWrite { name=trim(name); workflowType=trim(workflowType); }
+   public WorkflowWrite { name=trim(name); }
  }
  @Schema(name="WorkflowCompositeTaskRequest")
  public record CompositeTaskWrite(
@@ -31,13 +30,12 @@ public final class WorkflowDtos {
  public record WorkflowCompositeWrite(
    @NotBlank @Size(max=255) @Schema(example="Tuần tra ban đêm") String name,
    @Size(max=2000) String description,
-   @NotBlank @Size(max=64) @Schema(example="PATROL") String workflowType,
    Boolean template,
    Boolean activateNow,
    Map<String,Object> variableContract,
    List<CompositeTaskWrite> tasks,
    List<StepWrite> steps) {
-   public WorkflowCompositeWrite { name=trim(name); workflowType=trim(workflowType); }
+   public WorkflowCompositeWrite { name=trim(name); }
  }
  @Schema(name="WorkflowTaskRequest")
  public record TaskWrite(
@@ -73,7 +71,7 @@ public final class WorkflowDtos {
  public record TaskView(Long taskId,String name,String taskType,String description,Integer sequenceNo,Boolean required,
    DefinitionStatus status,List<StepView> steps) {}
  public record WorkflowView(Long workflowId,Long houseId,UUID workflowKey,Integer versionNo,Long previousWorkflowId,
-   String name,String description,String workflowType,WorkflowStatus status,Boolean template,
+   String name,String description,WorkflowStatus status,Boolean template,
    Map<String,Object> variableContract,Long createdByAccountId,Long updatedByAccountId,
    LocalDateTime createdAt,LocalDateTime updatedAt,List<TaskView> tasks) {}
  public record PageView<T>(List<T> items,int page,int size,long totalElements,int totalPages) {}

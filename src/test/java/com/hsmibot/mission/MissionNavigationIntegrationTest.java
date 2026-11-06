@@ -80,7 +80,7 @@ class MissionNavigationIntegrationTest {
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Long started(){
-  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","PATROL",0,"MANUAL",null,null,workflow)).id();
+  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
   execution.start(owner,id);return id;
  }
  GatewayCommand command(Long mission){return commands.forMission(mission).getFirst();}
@@ -163,7 +163,7 @@ class MissionNavigationIntegrationTest {
  @Test void navigationRequiresTheEnabledSwitchAndAnActiveEndpoint(){
   settings.setNavigationEnabled(false);
   assertThat(settings.navigationAuthorized()).isFalse();
-  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","PATROL",0,"MANUAL",null,null,workflow)).id();
+  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
   settings.setNavigationEnabled(true);
   new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findById(endpoint).orElseThrow().setStatus("INACTIVE"));

@@ -30,7 +30,7 @@ final class C7Fixtures {
             robot.setRobotName("hsmibot");robot.setSerialNumber("C7-"+UUID.randomUUID());robot.setStatus("OFFLINE");
             robot=app.getBean(RobotRepository.class).saveAndFlush(robot);
             var service=app.getBean(WorkflowService.class);
-            var w=service.create(owner,house,new WorkflowWrite("C7 one second WAIT",null,"MQTT_WAIT",false,Map.of()));
+            var w=service.create(owner,house,new WorkflowWrite("C7 one second WAIT",null,false,Map.of()));
             var t=service.addTask(owner,house,w.workflowId(),new TaskWrite("C7 WAIT", "SEQUENCE",null,true,DefinitionStatus.ENABLED));
             var s=service.addStep(owner,house,w.workflowId(),t.taskId(),new StepWrite("C7 WAIT one second","CONDITION","WAIT",null,
                     120,0,0,DefinitionStatus.ENABLED,Map.of("schemaVersion",1,"durationSeconds",1),Map.of(),Map.of()));

@@ -28,5 +28,23 @@
     "backward_compatible": true,
     "compatible_from": ["50", "51", "52", "53", "54"],
     "reason": "Two new map counters with NOT NULL DEFAULT 1. Running images do not read or write them, and existing map inserts still succeed through the default."
+  },
+  "V56__media_upload_intent.sql": {
+    "sha256": "960aead21389f514bcff991028a39871786a6c9c2589f4db7d95ce1e4b4ed7f5",
+    "backward_compatible": true,
+    "compatible_from": ["50", "51", "52", "53", "54", "55"],
+    "reason": "New media_upload_intent table only. Historical media rows are unchanged, and running images do not read or write the table."
+  },
+  "V57__media_upload_intent_receiving.sql": {
+    "sha256": "61de4cbe7227f374d2f92364061dad9dba682e75f6a67d0b32a7568596f8fe8f",
+    "backward_compatible": true,
+    "compatible_from": ["50", "51", "52", "53", "54", "55", "56"],
+    "reason": "Allows RECEIVING intents with null evidence. Existing PREPARED and FINALIZED rows still satisfy the checks, and images that do not use the intent table are unaffected."
+  },
+  "V58__media_storage_operation_ledger.sql": {
+    "sha256": "f5329a2fdcb23c358978ff2630ab836f5e17ce2b8cccf680cdcc050ad4326530",
+    "backward_compatible": true,
+    "compatible_from": ["50", "51", "52", "53", "54", "55", "56", "57"],
+    "reason": "New storage-operation and quota tables only. Media rows and V56/V57 intent rows are unchanged, and running images do not read or write the new tables."
   }
 }
