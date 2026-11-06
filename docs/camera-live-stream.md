@@ -1,90 +1,181 @@
 # Camera trực tiếp: Robot → Backend VPS → Web
 
-Cập nhật 2026-10-31. Tài liệu triển khai; chưa thực hiện trên Raspberry Pi/VPS thật.
+Cập nhật 2026-11-06. Tài liệu kiến trúc và hướng dẫn tích hợp Camera Live Stream.
 
 ```
-Aurora930 → /aurora/rgb/image_raw → robot_agent_effects (MjpegStreamServer, Tailscale IP:8081/stream)
-  → Tailscale → Spring Boot VPS GET /api/robots/{robotId}/camera/stream (Bearer JWT + House LIVE_VIEW)
-  → HTTPS reverse proxy → trình duyệt (fetch + đọc multipart, hiển thị vào <img>)
+ROBOT CAMERA (Aurora930 / Raspberry Pi 5)
+     │
+     ▼
+MJPEG HTTP SERVER (8081)
+     │  /camera/stream (X-Robot-Camera-Key: <secret>)
+     │  /camera/health
+     │  Private Network / Tailscale
+     ▼
+SPRING BOOT BACKEND
+     │  - Xác thực (Bearer JWT)
+     │  - Phân quyền (RobotCameraAccess: House LIVE_VIEW policy)
+     │  - Shared Upstream Relay (RobotCameraRelay: 1 upstream / robot)
+     │  - Fan-out độc lập cho từng viewer (bounded latest frame buffer)
+     │
+     ▼
+FRONTEND WEB (React)
+     │  GET /api/robots/{robotId}/camera/stream (Bearer fetch)
+     │  GET /api/robots/{robotId}/camera/status (Bearer fetch)
+     ▼
+CAMERA VIEWER (<img> / Canvas)
 ```
 
-- Trình duyệt không cần Tailscale và không biết địa chỉ robot. Backend chỉ mở URL lấy từ cấu hình server;
-  request không chọn được upstream (chống SSRF). Không lưu video, không đi qua MQTT, không đổi contract MQTT/CAPTURE_MEDIA.
-- Mọi người xem dùng chung **một** kết nối tới robot; kết nối mở khi có người xem đầu tiên và đóng khi người cuối rời đi.
-  Mỗi người xem chỉ giữ khung mới nhất (trình duyệt chậm bị bỏ khung, không tăng buffer). Khung > 2 MiB bị từ chối.
-- Phân quyền: OWNER luôn được xem; MEMBER cần `memberLiveViewEnabled` của House; ADMIN bị chặn.
-  Phiên tối đa 10 phút rồi đóng; Web tự mở lại với JWT mới, nên quyền bị thu hồi có hiệu lực trong ≤ 10 phút.
-- Lỗi trước khi stream: JSON `ROBOT_NOT_FOUND`/`CAMERA_NOT_CONFIGURED` (404), `HOUSE_*` (403),
-  `CAMERA_UNAVAILABLE` (503, robot không gửi khung trong ~8 s), `CAMERA_BUSY` (503, quá số người xem).
+---
 
-## 1. Raspberry Pi — FULL bringup và camera
+## 1. Nguyên tắc kiến trúc & Phân định trách nhiệm
 
-1. Camera Aurora930 chạy như hiện tại (`hsmibot_stationary.launch.py`, RGB 15 fps, topic `/aurora/rgb/image_raw`).
-2. Trong môi trường của `robot_agent_effects` (mẫu: HSMIBot `ops/mqtt/media-upload.env.example`; container dùng
-   host network nên bind được IP Tailscale của Pi), bổ sung:
-   ```
-   HSMIBOT_STREAM_HOST=<Tailscale IPv4 của Pi, 100.64.0.0/10>
-   HSMIBOT_STREAM_PORT=8081          # tùy chọn, 1024..65535
-   ```
-   Không đặt `HSMIBOT_STREAM_HOST` thì live stream tắt; các effect khác không bị ảnh hưởng.
-   Listener chỉ bind địa chỉ Tailscale, không bind 0.0.0.0. Không có xác thực ở robot: giới hạn bằng Tailscale ACL
-   (chỉ VPS được tới `tcp:8081` của Pi).
-3. Khởi động `ros2 run robot_agent robot_agent_effects` như quy trình FULL hiện có. Log cần có
-   `Live camera MJPEG listener on http://100.x.y.z:8081/stream`. Chỉ một node `robot_agent_effects` được chạy
-   (Gateway đã kiểm tra), nên không có hai listener/subscription camera.
+1. **Robot (Raspberry Pi 5)**:
+   - Thu thập khung hình từ camera (RGB 15 fps, ROS 2 topic `/aurora/rgb/image_raw`).
+   - Mã hoá JPEG và cung cấp endpoint MJPEG HTTP tại cổng 8081 (`/camera/stream`).
+   - Cung cấp endpoint kiểm tra sức khoẻ (`/camera/health`).
+   - Xác thực các request từ Backend qua header: `X-Robot-Camera-Key: <shared-secret>`.
 
-## 2. VPS — kết nối camera qua Tailscale
+2. **Backend (Spring Boot 4.1.1)**:
+   - Xác thực người dùng bằng Bearer JWT (không dùng token trên query string).
+   - Kiểm tra quyền truy cập camera qua `RobotCameraAccess`:
+     - Kiểm tra Robot tồn tại trong CSDL và thuộc House hợp lệ.
+     - Kiểm tra người dùng là thành viên ACTIVE của House.
+     - Kiểm tra quyền `LIVE_VIEW`: OWNER luôn được xem, MEMBER cần House cho phép (`memberLiveViewEnabled`), ADMIN hệ thống bị chặn tuyệt đối.
+   - Quản lý kết nối upstream dùng chung (`RobotCameraRelay`):
+     - Tất cả viewer của một robot dùng chung **1 kết nối upstream duy nhất**.
+     - Kết nối mở khi có viewer đầu tiên và tự động đóng khi viewer cuối cùng rời đi.
+     - Cơ chế fan-out frame độc lập: mỗi viewer chỉ giữ 1 khung hình mới nhất (`latest frame`), viewer mạng chậm sẽ tự bỏ khung hình cũ thay vì làm phình bộ nhớ đệm (bounded buffer, không memory leak).
+   - Không lưu trữ video/ảnh vào CSDL, không đi qua MQTT, không ảnh hưởng đến Mission/Workflow hay lệnh CAPTURE_MEDIA.
 
-Từ VPS (không phải từ máy cá nhân):
+3. **Frontend (Web React)**:
+   - Sử dụng `authFetch` kèm Bearer JWT header để gọi stream và status.
+   - Hiển thị MJPEG stream và quản lý trạng thái kết nối.
+
+---
+
+## 2. API Contract Backend
+
+### 2.1. Stream Camera trực tiếp
+
+- **Endpoint**: `GET /api/robots/{robotId}/camera/stream`
+- **Header**: `Authorization: Bearer <JWT>`
+- **Response thành công (200 OK)**:
+  - `Content-Type: multipart/x-mixed-replace; boundary=hsmibotframe`
+  - `Cache-Control: no-store`
+  - `X-Accel-Buffering: no` (chỉ dẫn reverse proxy như Nginx/Caddy không buffer stream)
+  - Mỗi part chứa:
+    ```http
+    --hsmibotframe
+    Content-Type: image/jpeg
+    Content-Length: <bytes>
+
+    <jpeg-binary-data>
+    ```
+- **Error Codes (JSON `ApiError`)**:
+  - `401 UNAUTHORIZED`: JWT thiếu hoặc hết hạn.
+  - `403 HOUSE_ACCESS_DENIED` / `HOUSE_POLICY_DENIED` / `ADMIN_HOUSE_ACCESS_DENIED`: Không có quyền xem camera.
+  - `404 ROBOT_NOT_FOUND`: Robot không tồn tại.
+  - `404 CAMERA_NOT_CONFIGURED`: Robot chưa được cấu hình camera upstream trên Backend.
+  - `503 CAMERA_DISABLED`: Tính năng camera đang tắt trên Backend.
+  - `503 CAMERA_UNAVAILABLE`: Robot offline hoặc không gửi khung hình trong thời gian timeout.
+  - `503 CAMERA_BUSY`: Đã đạt giới hạn số người xem đồng thời (`max-viewers`).
+
+### 2.2. Trạng thái Camera (Status API)
+
+- **Endpoint**: `GET /api/robots/{robotId}/camera/status`
+- **Header**: `Authorization: Bearer <JWT>`
+- **Response thành công (200 OK)**:
+  ```json
+  {
+    "data": {
+      "robotId": 5,
+      "status": "AVAILABLE",
+      "cameraConnected": true,
+      "streamAvailable": true,
+      "lastFrameAgeMs": 42
+    }
+  }
+  ```
+- **Trạng thái (`status`)**:
+  - `AVAILABLE`: Upstream đang kết nối và đang stream dữ liệu.
+  - `STREAM_UNAVAILABLE`: Robot đã cấu hình camera nhưng hiện tại chưa có viewer nào mở kết nối hoặc đang nhàn rỗi.
+  - `CAMERA_DISCONNECTED`: Camera bị tắt hoặc robot không phản hồi.
+
+---
+
+## 3. Robot Upstream Contract (Tích hợp Raspberry Pi 5)
+
+| Thuộc tính | Giá trị yêu cầu |
+|---|---|
+| Giao thức | HTTP 1.1 |
+| Phương thức Stream | `GET` |
+| Endpoint Stream | `/camera/stream` |
+| Cổng mặc định | `8081` |
+| Endpoint Health | `/camera/health` |
+| Authentication Header | `X-Robot-Camera-Key: <shared-secret>` |
+| Định dạng Stream | MJPEG (`multipart/x-mixed-replace; boundary=...`) |
+| Định dạng Part | `image/jpeg` kèm header `Content-Length` |
+| Địa chỉ mạng | Tailscale IPv4 (`100.64.0.0/10`) |
+
+---
+
+## 4. Cấu hình Backend (`application.properties` / Environment Variables)
+
+```properties
+# Bật/tắt camera live view
+app.robot.camera.enabled=true
+
+# Cấu hình URL upstream theo Origin + Path
+app.robot.camera.base-url=${ROBOT_CAMERA_BASE_URL:}
+app.robot.camera.stream-path=/camera/stream
+app.robot.camera.health-path=/camera/health
+
+# Cấu hình legacy URL đơn lẻ (tương thích ngược)
+app.robot.camera.stream-url=${ROBOT_CAMERA_STREAM_URL:}
+app.robot.camera.robot-database-id=${ROBOT_CAMERA_ROBOT_DATABASE_ID:${MQTT_ROBOT_DATABASE_ID:}}
+
+# Shared Secret xác thực với Robot upstream (bảo mật, không commit secret)
+app.robot.camera.shared-secret=${ROBOT_CAMERA_SHARED_SECRET:}
+app.robot.camera.require-shared-secret=false
+
+# Giới hạn tài nguyên và thời gian chờ
+app.robot.camera.max-viewers=${ROBOT_CAMERA_MAX_VIEWERS:3}
+app.robot.camera.connect-timeout=5s
+app.robot.camera.read-timeout=30s
+app.robot.camera.frame-timeout=5s
+app.robot.camera.health-timeout=2s
+app.robot.camera.max-session=${ROBOT_CAMERA_MAX_SESSION:10m}
+app.robot.camera.max-frame-bytes=2097152
 ```
-curl -s http://<pi-tailscale-ip>:8081/health          # ok
-curl -s --max-time 3 http://<pi-tailscale-ip>:8081/stream | head -c 200 | strings | head
-# --frame / Content-Type: image/jpeg / Content-Length: ...
+
+---
+
+## 5. Quản lý tài nguyên & Vòng đời kết nối
+
+1. **Khởi tạo kết nối**:
+   - Khi có request đầu tiên đến `GET /api/robots/{robotId}/camera/stream`, Backend kiểm tra phân quyền.
+   - Nếu hợp lệ, kiểm tra xem đã có kết nối upstream cho robot này chưa. Nếu chưa, tạo thread reader daemon kết nối tới Robot.
+   - Đăng ký viewer vào danh sách `viewersByRobot.get(robotId)`.
+2. **Truyền nhận dữ liệu (Fan-out)**:
+   - Reader thread đọc từng frame JPEG từ `MjpegReader`.
+   - Gọi `broadcast(frame)` phân phối đến toàn bộ viewer của robot đó.
+   - Mỗi viewer giữ `latest` frame. Nếu viewer đọc chậm, frame mới sẽ ghi đè lên `latest`, loại bỏ độ trễ tích luỹ.
+3. **Giải phóng kết nối**:
+   - Khi trình duyệt đóng kết nối hoặc kết thúc phiên (sau `maxSession` mặc định 10 phút), viewer bị hủy và kích hoạt `release(viewer)`.
+   - Khi số lượng viewer của robot trở về `0`, kết nối upstream tới Robot tự động đóng (`disconnect()`), thread reader kết thúc, thu hồi toàn bộ tài nguyên.
+
+---
+
+## 6. Hướng dẫn chạy kiểm thử
+
+Chạy toàn bộ test suite camera (bao gồm baseline và extended test):
+
+```powershell
+.\mvnw.cmd "-Dtest=MjpegReaderTest,RobotCameraStreamIntegrationTest,RobotCameraExtendedTest" test
 ```
-`/health` chỉ chứng minh listener đang chạy, không chứng minh camera có khung.
 
-## 3. Backend
+Kiểm tra build package:
 
-Biến môi trường mới (không phải secret):
+```powershell
+.\mvnw.cmd -DskipTests package
 ```
-ROBOT_CAMERA_STREAM_URL=http://<pi-tailscale-ip>:8081/stream   # trống = tắt live view
-ROBOT_CAMERA_ROBOT_DATABASE_ID=<robotId>                        # mặc định = MQTT_ROBOT_DATABASE_ID
-ROBOT_CAMERA_MAX_VIEWERS=4                                      # tùy chọn
-ROBOT_CAMERA_MAX_SESSION=10m                                    # tùy chọn
-```
-URL sai định dạng (không phải http/https, có user:password) làm Backend dừng khi khởi động.
-
-Reverse proxy HTTPS trước Spring Boot phải không buffer và không cắt kết nối dài. Ví dụ nginx:
-```
-location /api/robots/ {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_http_version 1.1;
-    proxy_buffering off;          # Backend cũng gửi X-Accel-Buffering: no
-    proxy_read_timeout 60s;       # > khoảng cách giữa hai khung; Backend tự đóng sau max-session
-}
-```
-Caddy `reverse_proxy` mặc định đã stream; nếu có `flush_interval` thì đặt `-1`.
-Không bật gzip cho `multipart/x-mixed-replace`.
-
-## 4. Frontend
-
-Không cần cấu hình mới. Tab **Camera** (`LiveTeleopVoicePage`) lấy robot của House đang chọn, gọi
-`GET /api/robots/{robotId}/camera/stream` qua `authApi.authFetch` (Bearer header, tự refresh JWT) và vẽ
-từng JPEG vào `<img>`. Trạng thái: đang kết nối, LIVE + fps thực, kết nối lại, lỗi + nút Thử lại.
-Tự thử lại tối đa 5 lần (1/2/4/8 s) với lỗi 5xx/mạng; không thử lại với 401/403/404/CAMERA_BUSY.
-Tạm dừng khi tab ẩn; rời trang thì hủy fetch và đóng kết nối.
-
-## 5. Kiểm tra stream thực tế
-
-1. Pi: log listener (mục 1). VPS: `curl` (mục 2).
-2. Backend: lấy access token qua đăng nhập bình thường rồi
-   `curl -sN -H "Authorization: Bearer $TOKEN" https://<api>/api/robots/<id>/camera/stream | head -c 300 | strings`
-   → `--hsmibotframe`, `Content-Type: image/jpeg`. Không token → 401.
-3. Web: đăng nhập OWNER, chọn House, mở tab Camera → thấy LIVE và fps ~15 (theo camera).
-4. Đăng nhập MEMBER khi House tắt live view → thông báo không có quyền.
-5. Dừng camera hoặc `robot_agent_effects` → Web hiện “Mất tín hiệu…”, sau 5 lần thất bại hiện lỗi + Thử lại.
-6. Đóng tab → trên Pi kết nối tới `:8081` biến mất (`ss -tn sport = :8081`).
-
-Đã kiểm thử offline (không robot): MJPEG parser, relay với mock camera loopback, phân quyền, ngắt kết nối,
-giới hạn khung/người xem/phiên, parser Web với định dạng Backend và với `mjpeg_stream.py` thật (camera giả).
-Chưa xác minh: Aurora930 thật, Tailscale Pi↔VPS, reverse proxy HTTPS, hiển thị trong trình duyệt thật, tải CPU trên Pi.
