@@ -29,6 +29,8 @@ public class TeleopController {
     private static final String BAD_REQUEST = "{\"code\":\"VELOCITY_LIMIT_EXCEEDED\",\"message\":\"Vận tốc vượt quá giới hạn an toàn.\",\"fieldErrors\":{}}";
     private static final String UNAUTHORIZED = "{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}";
     private static final String FORBIDDEN = "{\"code\":\"HOUSE_ACCESS_DENIED\",\"message\":\"Bạn không có quyền truy cập nhà này.\",\"fieldErrors\":{}}";
+    private static final String SESSION_NOT_FOUND = "{\"code\":\"TELEOP_SESSION_NOT_FOUND\",\"message\":\"Không tìm thấy phiên Teleop.\",\"fieldErrors\":{}}";
+    private static final String STATUS_OK = "{\"data\":{\"sessionId\":\"web-7a8f9c20\",\"sequence\":12,\"accepted\":true,\"status\":\"ACTIVE\",\"observedAt\":\"2026-11-06T04:21:07.482Z\"}}";
 
     private final TeleopService teleopService;
 
@@ -38,7 +40,7 @@ public class TeleopController {
 
     @Operation(operationId = "postTeleop", summary = "Lái Robot bằng phím điều hướng hoặc D-Pad")
     @io.swagger.v3.oas.annotations.responses.ApiResponses({
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Lệnh vận tốc đã được tiếp nhận và phát qua MQTT", content = @Content(schema = @Schema(implementation = ApiResponse.class), examples = @ExampleObject(value = "{\"data\":{\"accepted\":true,\"linearX\":0.15,\"angularZ\":0.0}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Lệnh vận tốc đã được tiếp nhận và phát qua MQTT", content = @Content(schema = @Schema(implementation = ApiResponse.class), examples = @ExampleObject(value = "{\"data\":{\"queued\":true,\"robotId\":1,\"sessionId\":\"web-7a8f9c20\",\"sequence\":12,\"linearX\":0.15,\"angularZ\":0.0}}"))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Vận tốc vượt quá giới hạn an toàn", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = BAD_REQUEST))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Chưa đăng nhập", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = UNAUTHORIZED))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Không có quyền truy cập nhà", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = FORBIDDEN)))
@@ -49,17 +51,33 @@ public class TeleopController {
             @Valid @RequestBody TeleopRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
         long accountId = Long.parseLong(jwt.getSubject());
-        teleopService.dispatchTeleop(accountId, houseId, request);
-        return ApiResponse.of(Map.of("accepted", true, "linearX", request.linearX(), "angularZ", request.angularZ()));
+        var result = teleopService.dispatchTeleop(accountId, houseId, request);
+        return ApiResponse.of(Map.of("queued", true, "robotId", result.robotId(), "sessionId", request.sessionId(),
+                "sequence", request.sequence(), "linearX", request.linearX(), "angularZ", request.angularZ()));
     }
 
     @MessageMapping("/houses/{houseId}/teleop")
     public void websocketTeleop(@DestinationVariable Long houseId,
-                                @Payload TeleopRequest request,
+                                @Valid @Payload TeleopRequest request,
                                 Principal principal) {
         if (principal instanceof JwtAuthenticationToken jwt) {
             long accountId = Long.parseLong(jwt.getToken().getSubject());
             teleopService.dispatchTeleop(accountId, houseId, request);
         }
+    }
+
+    @Operation(operationId = "getTeleopStatus", summary = "Xem ACK Teleop gần nhất từ Robot")
+    @io.swagger.v3.oas.annotations.responses.ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "ACK Teleop gần nhất của phiên", content = @Content(schema = @Schema(implementation = ApiResponse.class), examples = @ExampleObject(value = STATUS_OK))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Chưa đăng nhập", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = UNAUTHORIZED))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Không có quyền truy cập nhà", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = FORBIDDEN))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Phiên Teleop không tồn tại", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = SESSION_NOT_FOUND)))
+    })
+    @GetMapping(value = "/api/houses/{houseId}/teleop/status", produces = "application/json")
+    public ApiResponse<TeleopService.TeleopStatus> teleopStatus(
+            @Parameter(description = "ID House", required = true, example = "1") @PathVariable Long houseId,
+            @Parameter(description = "Phiên Teleop do Web sinh", required = true, example = "web-7a8f9c20") @RequestParam String sessionId,
+            @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        return ApiResponse.of(teleopService.status(Long.parseLong(jwt.getSubject()), houseId, sessionId));
     }
 }

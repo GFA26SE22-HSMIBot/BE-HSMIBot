@@ -93,7 +93,8 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
         connecting=false;
         try {
             var subscriptions=new MqttSubscription[]{new MqttSubscription(settings.commandAcks(),1),
-                    new MqttSubscription(settings.results(),1),new MqttSubscription(settings.telemetry(),0)};
+                    new MqttSubscription(settings.results(),1),new MqttSubscription(settings.telemetry(),0),
+                    new MqttSubscription(settings.teleopAcks(),1)};
             for(var subscription:subscriptions) {subscription.setRetainAsPublished(true);subscription.setRetainHandling(2);}
             client.subscribe(subscriptions,null,new MqttActionListener() {
                 @Override public void onSuccess(IMqttToken token) {
@@ -109,7 +110,7 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
     }
     /** Command receipts/results require QoS 1; a denied telemetry subscription only loses display state. */
     public static boolean commandSubscriptionsGranted(int[] granted) {
-        return granted.length==3 && granted[0]==1 && granted[1]==1;
+        return granted.length==4 && granted[0]==1 && granted[1]==1 && granted[3]==1;
     }
     @Override public void messageArrived(String topic,MqttMessage message) throws Exception {
         try { inbound.accept(topic,message.getPayload(),message.isRetained(),message.getQos(),this); }
