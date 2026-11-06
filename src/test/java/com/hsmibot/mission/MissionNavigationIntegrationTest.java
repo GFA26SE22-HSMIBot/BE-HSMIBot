@@ -244,8 +244,8 @@ class MissionNavigationIntegrationTest {
   mvc.perform(get("/api/robots/"+robot+"/status")).andExpect(status().isUnauthorized());
  }
  @Test void commandSubscriptionsRequireQos1WhileTelemetryMayBeDenied(){
-  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0})).isTrue();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0x87})).isTrue();
-  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,0,0})).isFalse();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1})).isFalse();
+  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,1})).isTrue();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0x87,1})).isTrue();
+  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,0,0,1})).isFalse();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,0x87})).isFalse();
  }
  @Test void openApiExposesRobotEndpoints() throws Exception{
   var api=json.readTree(mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("paths");
