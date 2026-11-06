@@ -106,7 +106,7 @@ class MissionPatrolZoneIntegrationTest {
    }
    return w.getWorkflowId();
   });
-  return service.create(owner,house,new MissionDtos.Create(robot,"Patrol","PATROL",0,"MANUAL",null,null,workflowId)).id();
+  return service.create(owner,house,new MissionDtos.Create(robot,"Patrol","MANUAL",null,null,workflowId)).id();
  }
  Long started(Spec... specs){var id=mission(specs);execution.start(owner,id);return id;}
  GatewayCommand command(Long id){return commands.forMission(id).getFirst();}

@@ -78,7 +78,7 @@ class MissionFaceAnalysisGateIntegrationTest {
    }
    return w.getWorkflowId();
   });
-  return service.create(owner,house,new MissionDtos.Create(robot,"Gate","PATROL",0,"MANUAL",null,null,workflowId)).id();
+  return service.create(owner,house,new MissionDtos.Create(robot,"Gate","MANUAL",null,null,workflowId)).id();
  }
  String missionStatus(Long id){return service.get(owner,id).status();}
 

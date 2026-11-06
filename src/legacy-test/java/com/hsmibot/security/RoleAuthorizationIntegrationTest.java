@@ -198,7 +198,7 @@ class RoleAuthorizationIntegrationTest {
         });
     }
     @Test void alertsAndMediaUseCurrentPolicyAndNewOwnerCanReadOldAlerts(){
-        var m=missions.create(owner,hid,new MissionDtos.Create(robotId,"Alert source","PATROL",0,null,null,null));
+        var m=missions.create(owner,hid,new MissionDtos.Create(robotId,"Alert source",null,null,null));
         var event=missions.appendEvent(owner,m.id(),new MissionDtos.Event(UUID.randomUUID().toString(),"SMOKE","HIGH",null,"Smoke",null,null,null,null,now(),null));
         var alert=distribution.distribute(owner,event.id());assertThat(alert.recipientCount()).isEqualTo(1);
         var media=mediaService.create(owner,new com.hsmibot.media.api.MediaRequest("IMAGE","test.jpg","image/jpeg",1L,"private/test.jpg",null,null,alert.alertId(),null));
@@ -220,11 +220,11 @@ class RoleAuthorizationIntegrationTest {
     @Test void libraryRejectsNullPatrolPatternBeforePublishing(){
         var d=library.create(admin,new DefinitionWrite("invalid-"+UUID.randomUUID(),"Invalid patrol"));
         var config=new HashMap<String,Object>();config.put("schemaVersion",1);config.put("zoneKey",Map.of("$parameter","zone"));config.put("pathPattern",null);
-        var bp=new Blueprint(new WorkflowWrite("Patrol",null,"PATROL",true,Map.of()),List.of(new Task(new TaskWrite("Patrol","NAVIGATE",null,true,DefinitionStatus.ENABLED),List.of(new StepWrite("Patrol","NAVIGATE","PATROL_ZONE",null,30,0,0,DefinitionStatus.ENABLED,config,Map.of(),Map.of())))),Map.of("zone",ParameterType.ZONE_KEY));
+        var bp=new Blueprint(new WorkflowWrite("Patrol",null,true,Map.of()),List.of(new Task(new TaskWrite("Patrol","NAVIGATE",null,true,DefinitionStatus.ENABLED),List.of(new StepWrite("Patrol","NAVIGATE","PATROL_ZONE",null,30,0,0,DefinitionStatus.ENABLED,config,Map.of(),Map.of())))),Map.of("zone",ParameterType.ZONE_KEY));
         denied(()->library.version(admin,d.getDefinitionId(),bp),"INVALID_BLUEPRINT");
     }
     Blueprint blueprint(){
-        return new Blueprint(new WorkflowWrite("Shared patrol",null,"PATROL",true,Map.of()),
+        return new Blueprint(new WorkflowWrite("Shared patrol",null,true,Map.of()),
             List.of(new Task(new TaskWrite("Move","NAVIGATE",null,true,DefinitionStatus.ENABLED),List.of(
                 new StepWrite("Start","NAVIGATE","MOVE_TO_POINT",null,30,0,0,DefinitionStatus.ENABLED,
                     Map.of("schemaVersion",1,"endpointKey",Map.of("$parameter","start"),"maxSpeed",0.15),Map.of(),Map.of())))),Map.of("start",ParameterType.ENDPOINT_KEY));
@@ -237,13 +237,13 @@ class RoleAuthorizationIntegrationTest {
     @Test void sharedVersionBindingAndMemberMissionPreserveLogicalWorkflowRelations(){
         mapping();var v=published();var b=library.bind(owner,hid,null,new BindingWrite(v.getVersionId(),Map.of("start","EP_START"),true,true,0));
         assertThat(b.getWorkflowId()).isNotNull();
-        var m=missions.create(member,hid,new MissionDtos.Create(robotId,"Member run","PATROL",0,null,null,null,b.getBindingId()));
+        var m=missions.create(member,hid,new MissionDtos.Create(robotId,"Member run",null,null,null,b.getBindingId()));
         var saved=missionRepo.findById(m.id()).orElseThrow();assertThat(saved.getWorkflow().getWorkflowId()).isEqualTo(b.getWorkflowId());
         assertThat(saved.getExecutionSnapshot()).containsKeys("workflow","parameters","versionId","bindingId");
         missions.transition(member,m.id(),MissionStatus.RUNNING,null);
         denied(()->missions.transition(other,m.id(),MissionStatus.PAUSED,null),"HOUSE_ACCESS_DENIED");
         library.withdraw(admin,v.getDefinitionId(),v.getVersionId());
-        denied(()->missions.create(member,hid,new MissionDtos.Create(robotId,"Denied","PATROL",0,null,null,null,b.getBindingId())),"VERSION_NOT_PUBLISHED");
+        denied(()->missions.create(member,hid,new MissionDtos.Create(robotId,"Denied",null,null,null,b.getBindingId())),"VERSION_NOT_PUBLISHED");
         missions.transition(member,m.id(),MissionStatus.CANCELLED,"Stop own run");
         assertThat(missionRepo.findById(m.id()).orElseThrow().getExecutionSnapshot()).isEqualTo(saved.getExecutionSnapshot());
         denied(()->library.update(admin,v.getDefinitionId(),v.getVersionId(),blueprint()),"VERSION_IMMUTABLE");
@@ -252,11 +252,11 @@ class RoleAuthorizationIntegrationTest {
         mapping();var v=published();
         denied(()->library.bind(owner,hid,null,new BindingWrite(v.getVersionId(),Map.of("start","OTHER_HOUSE_EP"),true,true,0)),"WORKFLOW_VALIDATION_FAILED");
         var b=library.bind(owner,hid,null,new BindingWrite(v.getVersionId(),Map.of("start","EP_START"),true,false,0));
-        denied(()->missions.create(member,hid,new MissionDtos.Create(robotId,"Denied","PATROL",0,null,null,null,b.getBindingId())),"BINDING_EXECUTION_DENIED");
+        denied(()->missions.create(member,hid,new MissionDtos.Create(robotId,"Denied",null,null,null,b.getBindingId())),"BINDING_EXECUTION_DENIED");
         assertThat(library.bindings(member,hid,0,20).getContent()).isEmpty();
     }
     @Test void memberCannotControlOwnersMissionOrAppendRobotEvents(){
-        var m=missions.create(owner,hid,new MissionDtos.Create(robotId,"Owner run","PATROL",0,null,null,null));
+        var m=missions.create(owner,hid,new MissionDtos.Create(robotId,"Owner run",null,null,null));
         denied(()->missions.transition(member,m.id(),MissionStatus.RUNNING,null),"MISSION_CONTROL_DENIED");
         denied(()->missions.appendEvent(member,m.id(),new MissionDtos.Event(UUID.randomUUID().toString(),"TEST",null,null,null,null,null,null,null,now(),null)),"HOUSE_OWNER_REQUIRED");
     }

@@ -54,11 +54,11 @@ class WorkflowExecutionIntegrationTest extends MissionIntegrationTest {
     Long binding(String action,int count){
         var steps=new ArrayList<StepWrite>();
         for(int i=0;i<count;i++)steps.add(new StepWrite("Move "+i,"NAVIGATE",action,null,30,0,0,DefinitionStatus.ENABLED,Map.of("schemaVersion",1,"DOCK".equals(action)?"dockEndpointKey":"endpointKey",Map.of("$parameter","target"),"maxSpeed",0.15),Map.of(),Map.of()));
-        var blueprint=new Blueprint(new WorkflowWrite("Execution",null,"NAVIGATE",true,Map.of()),List.of(new Task(new TaskWrite("Move","NAVIGATE",null,true,DefinitionStatus.ENABLED),steps)),Map.of("target",ParameterType.ENDPOINT_KEY));
+        var blueprint=new Blueprint(new WorkflowWrite("Execution",null,true,Map.of()),List.of(new Task(new TaskWrite("Move","NAVIGATE",null,true,DefinitionStatus.ENABLED),steps)),Map.of("target",ParameterType.ENDPOINT_KEY));
         var d=library.create(admin,new DefinitionWrite("exec-"+UUID.randomUUID(),"Execution"));var v=library.version(admin,d.getDefinitionId(),blueprint);library.publish(admin,d.getDefinitionId(),v.getVersionId());
         return library.bind(owner,houseId,null,new BindingWrite(v.getVersionId(),Map.of("target","EP_START"),true,true,0)).getBindingId();
     }
-    MissionDtos.Create request(Long binding){return new MissionDtos.Create(robotId,"Run","NAVIGATE",0,"MANUAL",null,null,binding);}
+    MissionDtos.Create request(Long binding){return new MissionDtos.Create(robotId,"Run","MANUAL",null,null,binding);}
     Long run(){return service.create(owner,houseId,request(bindingId)).id();}
     RobotExecutionPort.Result result(String status){return new RobotExecutionPort.Result(sent.dispatchId(),sent.robotId(),sent.request().workflow_id(),sent.request().step_id(),status,Map.of("navigation","done"),"FAILED".equals(status)?"Nav2 rejected":null);}
     void fails(Runnable action,String code){assertThatThrownBy(action::run).isInstanceOfSatisfying(ApiException.class,e->assertThat(e.code()).isEqualTo(code));}
@@ -82,7 +82,7 @@ class WorkflowExecutionIntegrationTest extends MissionIntegrationTest {
     @Test void idempotencyReturnsSameMissionAndRejectsDifferentPayload(){
         var first=service.create(owner,houseId,request(bindingId),"same-run");
         assertThat(service.create(owner,houseId,request(bindingId),"same-run").id()).isEqualTo(first.id());
-        fails(()->service.create(owner,houseId,new MissionDtos.Create(robotId,"Different","NAVIGATE",0,null,null,null,bindingId),"same-run"),"MISSION_REQUEST_KEY_CONFLICT");
+        fails(()->service.create(owner,houseId,new MissionDtos.Create(robotId,"Different",null,null,null,bindingId),"same-run"),"MISSION_REQUEST_KEY_CONFLICT");
         fails(()->run(),"ROBOT_BUSY");
     }
     @Test void simultaneousRequestsOnlyReserveOneMission() throws Exception {

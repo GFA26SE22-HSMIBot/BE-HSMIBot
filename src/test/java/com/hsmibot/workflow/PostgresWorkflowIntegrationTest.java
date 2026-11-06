@@ -92,7 +92,7 @@ class PostgresWorkflowIntegrationTest extends WorkflowIntegrationTest {
 
     private com.hsmibot.workflow.dto.WorkflowDtos.WorkflowView validDraftForDatabaseTest() {
         var workflow = service.create(ownerId, houseId,
-            new com.hsmibot.workflow.dto.WorkflowDtos.WorkflowWrite("DB constraint", null, "PATROL", false, java.util.Map.of()));
+            new com.hsmibot.workflow.dto.WorkflowDtos.WorkflowWrite("DB constraint", null, false, java.util.Map.of()));
         var task = service.addTask(ownerId, houseId, workflow.workflowId(),
             new com.hsmibot.workflow.dto.WorkflowDtos.TaskWrite("Task", "NAVIGATION", null, true,
                 com.hsmibot.workflow.entity.DefinitionStatus.ENABLED));
