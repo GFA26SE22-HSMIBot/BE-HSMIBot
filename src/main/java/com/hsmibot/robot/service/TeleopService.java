@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
@@ -50,6 +51,7 @@ public class TeleopService {
         this.mqttWires = mqttWires;
     }
 
+    @Transactional(readOnly = true)
     public Dispatch dispatchTeleop(Long accountId, Long houseId, TeleopRequest req) {
         access.member(accountId, houseId);
 
@@ -141,6 +143,7 @@ public class TeleopService {
         }
     }
 
+    @Transactional(readOnly = true)
     public TeleopStatus status(Long accountId, Long houseId, String sessionId) {
         access.member(accountId, houseId);
         var session = sessionHouses.get(sessionId);
