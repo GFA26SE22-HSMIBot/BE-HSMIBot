@@ -38,6 +38,7 @@ public class MqttSettings {
     public String cancels() { return topicPrefix + "/cancels"; }
     public String telemetry() { return topicPrefix + "/telemetry"; }
     public String teleop() { return topicPrefix + "/teleop"; }
+    public String teleopAcks() { return topicPrefix + "/teleop-acks"; }
     public String configurationSyncRequests() { return topicPrefix + "/config-sync/requests"; }
 
     public void validate() {

@@ -944,7 +944,9 @@ Mã lỗi Robot có thể gửi: `CONFIG_INVALID`, `SCHEMA_UNSUPPORTED`, `MAP_MI
 - Endpoint: WebSocket thuần `/ws` (không SockJS), origin theo cấu hình allowed origins của auth. Heartbeat 10 s / 10 s.
 - `CONNECT` phải có header `Authorization: Bearer <JWT>` (hoặc `access-token: <JWT>`); thiếu/sai → `UNAUTHORIZED`.
 - `SUBSCRIBE` chỉ cho `/topic/houses/{houseId}/robot`, `/topic/houses/{houseId}/missions`, `/topic/houses/{houseId}/alerts`, và người dùng phải là thành viên House (`FORBIDDEN` nếu không).
-- `SEND` qua WebSocket/STOMP: Mở riêng đích `/app/houses/{houseId}/teleop` cho lệnh lái Teleop thời gian thực (FE gửi `{ linearX, angularZ, robotId? }`). Backend xác thực quyền thành viên qua JWT CONNECT và forward tức thời ra MQTT `hsmibot/v2/robots/hsmibot/teleop`. Mọi đích SEND khác vẫn chặn bằng `CLIENT_SEND_DENIED`. Lệnh REST tương đương: `POST /api/houses/{houseId}/teleop`.
+- `SEND` qua WebSocket/STOMP: Mở riêng đích `/app/houses/{houseId}/teleop` cho lệnh lái Teleop thời gian thực. Payload Teleop là `{ linearX, angularZ, robotId?, sessionId, sequence }` — `sessionId` (1..64 ký tự) và `sequence` (tăng dần, ≥ 0) **bắt buộc** ở cả STOMP và REST. Backend xác thực quyền thành viên qua JWT CONNECT và forward tức thời ra MQTT `hsmibot/v2/robots/hsmibot/teleop`. Mọi đích SEND khác vẫn chặn bằng `CLIENT_SEND_DENIED`. FE Web dùng đường REST `POST /api/houses/{houseId}/teleop` để nhận được lỗi fail-closed; chỉ REST trả về mã lỗi.
+- Teleop fail-closed: Backend **không** trả `2xx` nếu không publish được. `409 TELEOP_SESSION_BUSY` (Robot đang do phiên khác điều khiển), `409 TELEOP_SEQUENCE_REPLAY` (lệnh cũ/trùng), `409 ROBOT_BUSY` (đang có Mission), `503 TELEOP_UNAVAILABLE` (kênh MQTT chưa sẵn sàng), `400 VELOCITY_LIMIT_EXCEEDED`. Lệnh STOP (`linearX=0, angularZ=0`) luôn được nhận: không bị chặn bởi sequence, phiên khác hay Mission đang chạy, và giải phóng quyền điều khiển.
+- `GET /api/houses/{houseId}/teleop/status?sessionId=...` trả ACK mới nhất Robot gửi về: `{sessionId, sequence, accepted, status, observedAt}`; `status = "PENDING"` khi chưa có ACK.
 - Payload `RealtimeEvent{eventId, eventType, timestamp, houseId, missionId, robotId, data}`. Sự kiện Mission/Alert được gửi **sau commit**.
 
 | Kênh | `eventType` | `data` |
@@ -978,7 +980,8 @@ Prefix `P = hsmibot/v2/robots/hsmibot`.
 | `P/step-results` | Robot | BE | 1 | — | `STEP_RESULT` | Kết quả step |
 | `P/result-acks` | BE | Robot | 1 | 86400 s | `RESULT_ACK` | BE đã commit kết quả |
 | `P/cancels` | BE | Robot | 1 | 10 s | `CANCEL` | Hủy step |
-| `P/teleop` | BE | Robot | 0 hoặc 1 | 1 s | `TELEOP` | Lệnh lái di chuyển tức thời (vận tốc dài tiến/lùi và vận tốc góc xoay) |
+| `P/teleop` | BE | Robot | 1 | 1 s | `TELEOP` | Lệnh lái di chuyển tức thời (vận tốc dài tiến/lùi và vận tốc góc xoay) |
+| `P/teleop-acks` | Robot | BE | 1 | — | `TELEOP_ACK` | Robot đã nhận/từ chối một mẫu Teleop |
 | `P/telemetry` | Robot (principal telemetry) | BE | 0 (BE subscribe QoS 0) | 5 s | `TELEMETRY` | Trạng thái hiển thị |
 | `P/config-sync/requests` | BE | Robot (FULL) | 1 | 30 s | `CONFIG_SYNC_REQUEST` | Chuông báo Sync Now |
 
@@ -1070,6 +1073,82 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 ```
 
 `pose`, `batteryMillivolts`, `navigation` bắt buộc có key nhưng có thể `null`; `plan` tùy chọn (2..32 điểm `[x,y]`). Pose lấy từ `/amcl_pose`, plan từ `/plan`.
+
+**TELEOP / TELEOP_ACK**
+
+```json
+{"schemaVersion":2,"type":"TELEOP","robotId":"hsmibot","sessionId":"web-7a8f9c20","sequence":12,
+ "sentAt":"2026-11-06T04:21:07.482Z","expiresAt":"2026-11-06T04:21:07.832Z",
+ "linear":{"x":0.15,"y":0.0,"z":0.0},"angular":{"x":0.0,"y":0.0,"z":0.0}}
+```
+
+```json
+{"schemaVersion":2,"type":"TELEOP_ACK","robotId":"hsmibot","sessionId":"web-7a8f9c20","sequence":12,
+ "accepted":true,"status":"ACTIVE","acceptedAt":"2026-11-06T04:21:07.500Z"}
+```
+
+Khóa phải khớp **chính xác** tập trên (Gateway từ chối `INVALID_TELEOP` nếu thừa/thiếu). `linear.y`, `linear.z`,
+`angular.x`, `angular.y` phải bằng 0. `expiresAt − sentAt` ≤ 0,5 s (Backend đặt 350 ms); mẫu hết hạn hoặc
+lệch đồng hồ bị từ chối (`EXPIRED_TELEOP`) — Pi và Backend **phải** đồng bộ NTP.
+
+`status` của ACK: `ACTIVE`, `STOPPED`, hoặc một mã từ chối (`TELEOP_SESSION_BUSY`,
+`TELEOP_SEQUENCE_REPLAY`, `TELEOP_NOT_READY_OR_NAVIGATION_ACTIVE`, `EXECUTION_AUTHORITY_OR_CLOCK_LOST`,
+`INVALID_TELEOP*`, `EXPIRED_TELEOP`, `QOS_OR_RETAIN_REJECTED`).
+
+Đường đi velocity: Gateway publish `geometry_msgs/Twist` lên `/full/cmd_vel_nav` — **cùng** đường an toàn
+với Nav2: `velocity_smoother` → `collision_monitor` → `/full/cmd_vel_safe` → `minimal_motor_bridge`
+(`NavigationGate`) → `/full/set_motor` → RRC. Cùng một motor lease, cùng watchdog, cùng STOP.
+
+**Loại trừ theo ACTIVE motion ownership, không theo readiness.** Cả TELEOP và NAVIGATE đều sẵn sàng sau
+một lần `./scripts/robot-up`; chỉ bên **đang giữ quyền chuyển động** mới chặn bên kia:
+
+| Điều kiện | Chặn bên kia? |
+|---|---|
+| Nav2 READY/IDLE (graph, lifecycle, AMCL đã verify), không có goal | **Không** chặn TELEOP |
+| TELEOP đã khởi tạo nhưng không có mẫu nào trong cửa sổ 350 ms | **Không** chặn NAVIGATE |
+| Mission `QUEUED` (chưa gửi gì cho Robot) | **Không** chặn TELEOP |
+| Mission `RUNNING` / `CANCEL_REQUESTED` / `RECONCILING` | Chặn TELEOP (`409 ROBOT_BUSY`) |
+| `FullRos.active` / `local` / `patrol` ≠ None, hoặc `execution.idle()` false | Chặn TELEOP (`TELEOP_NOT_READY_OR_NAVIGATION_ACTIVE`) |
+| `teleop_session` ≠ None (trong cửa sổ 350 ms) | Chặn NAVIGATE — Gateway **hoãn** dispatch, không fail Mission |
+
+Khi TELEOP đang ACTIVE, `FullEngine.dispatchable()` trả false qua `ros.idle()` nên step NAVIGATE **vẫn ở
+trạng thái `RECEIVED` và được thử lại mỗi tick 50 ms**, không bị đánh FAILED. Sau khi quyền được giải phóng
+(STOP, hết cửa sổ, completion, cancellation), bên còn lại dùng được ngay ở tick kế tiếp — **không** cần
+restart ROS, Gateway hay Motor Bridge. Một Nav2 execution FAILED chỉ latch Nav2 (`FullRos.faulted` →
+`ready()` false, Mission sau bị chặn tới `clear_fault()`); **TELEOP vẫn lái được** vì `teleop()` không đọc
+latch đó.
+
+TELEOP **không** phụ thuộc AMCL: `teleop()` chỉ gọi `graph_ready()` (motor chain, Collision Monitor,
+velocity_smoother, RRC, không có publisher velocity lạ), **không** gọi `ready()`/`localization.ready()`.
+Hệ quả phải biết: lái thủ công khi localization chưa verify thì **không có geofence theo bản đồ** —
+an toàn lúc đó chỉ dựa vào Collision Monitor và `NavigationGate`. Geofence
+(`configuration.navigation_permitted`) chỉ áp cho goal NAVIGATE.
+
+STOP là STOP chung: một mẫu TELEOP bằng 0 luôn được nhận và nếu đang có Nav2 execution thì **cancel** nó
+(`lease '{}'` zero motor trước, rồi `stop_cleanly`). Nó **không** cấp quyền TELEOP cho ai — trả `STOPPED`.
+Vì vậy FE Web chỉ gửi lệnh 0 khi (a) người vận hành bấm DỪNG KHẨN CẤP / Space, hoặc (b) trang đang thực sự
+giữ TELEOP; rời trang, mất focus hay rê chuột khỏi D-Pad **không** gửi STOP và do đó không huỷ Mission.
+
+Deadman: một mẫu được admit cấp quyền di chuyển 350 ms. Gateway tự gia hạn motor lease ở 20 Hz trong cửa sổ
+đó (lease deadline 250 ms, dưới `NavigationGate.LEASE_SECONDS` 0,3 s) nên nhiễu mạng không làm lease hết hạn
+giữa chừng; hết cửa sổ thì publish lease rỗng + `Twist` 0 → motor về 0. Mất kết nối MQTT, STOP, hoặc Gateway
+đóng cũng đưa output về 0.
+
+Giới hạn vận tốc (`linear.x`):
+
+| Lớp | Giá trị | Ghi chú |
+|---|---|---|
+| FE slider | 0,05–0,20 m/s | Trần vận hành; mặc định khởi tạo 0,10 m/s |
+| BE `TeleopRequest` + `TeleopService` | ±0,50 m/s | Trần cơ khí (hard ceiling) |
+| Gateway `validate_teleop` | ±0,50 m/s | Trần cơ khí |
+| Gateway `FullRos.teleop` | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Từ chối mẫu vượt giới hạn cấu hình |
+| `velocity_smoother` | ±0,50 m/s | Trần cơ khí, đối xứng |
+| `NavigationGate` (motor bridge) | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Clamp mọi lệnh motor, kể cả Nav2 |
+| Nav2 `FollowPath` (DWB) | 0,20 m/s | Chỉ áp cho Mission |
+
+`angular.z` giới hạn ±0,50 rad/s ở mọi lớp. Nâng trần vận hành lên 0,50 m/s **chỉ** sau khi có số đo
+motor/encoder thực tế; `HSMIBOT_MAX_LINEAR_SPEED` nhận giá trị trong `[0.05, 0.5]` và process từ chối khởi
+động nếu ngoài khoảng.
 
 ### I4. Tương thích & rủi ro
 
@@ -1220,7 +1299,7 @@ IDs, key và tọa độ dưới đây là minh họa.
 | P0-10 | ~~Chặn `onDetect` khi `FACE_ANALYSIS_ENABLED=false`~~ — **xong** (PR #42) | BE | — |
 | P0-11 | ~~Quan hệ Zone–Endpoint có thứ tự (bảng + API + UI)~~ — **xong ở BE & FE** (UI gán/sắp xếp thứ tự Endpoint cho Zone trên SLAM Studio hoàn thiện; PR #45) | BE + FE | K17, J17 |
 | P0-12 | ~~Editor `PATROL_ZONE` theo contract mới và Cron Engine tự động dispatch~~ — **xong** (BE bật Cron Engine, tự khắc phục lỗi và tính lại kỳ chạy tiếp theo) | BE + FE | J16 |
-| P0-13 | ~~WebSocket Teleop Bridge (Web → BE WebSocket/STOMP → MQTT → ROS2 `/controller/cmd_vel`)~~ — **xong** (hỗ trợ phím WASD / D-Pad trên Web, giới hạn an toàn 0.20 m/s & 0.50 rad/s kèm watchdog 500ms) | FE + BE + Robot | I2, I3 |
+| P0-13 | ~~Teleop Bridge (Web → BE REST/STOMP → MQTT `P/teleop` → Gateway → `/full/cmd_vel_nav` → smoother/collision monitor → Motor Bridge)~~ — **xong ở mức code/test offline** (WASD / D-Pad, stream 10 Hz, session + sequence, deadman 350 ms, trần vận hành 0,20 m/s & 0,50 rad/s). **Chưa nghiệm thu motor thực tế.** | FE + BE + Robot | I2, I3 |
 
 ### P1 — Nên hoàn thiện
 
