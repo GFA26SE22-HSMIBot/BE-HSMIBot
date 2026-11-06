@@ -14,7 +14,6 @@ public class ScheduleService {
  private void apply(Schedule s,Write b,Long houseId){String type=upper(b.scheduleType()==null?"CRON":b.scheduleType());String selection=upper(b.robotSelection()==null?"FIXED":b.robotSelection());String tz=b.timezone()==null?"Asia/Ho_Chi_Minh":b.timezone();try{ZoneId.of(tz);}catch(Exception e){throw err(400,"INVALID_TIMEZONE","Timezone phải là IANA ZoneId hợp lệ.");}if(!Set.of("CRON","INTERVAL").contains(type))throw err(400,"INVALID_SCHEDULE_TYPE","scheduleType chỉ nhận CRON hoặc INTERVAL.");if(!"FIXED".equals(selection))throw err(400,"INVALID_ROBOT_SELECTION","robotSelection chỉ nhận FIXED.");if("CRON".equals(type)){if(b.cronExpression()==null||!CronExpression.isValidExpression(b.cronExpression()))throw err(400,"INVALID_CRON","cronExpression không hợp lệ.");}else if(b.repeatInterval()==null)throw err(400,"INVALID_REPEAT_INTERVAL","INTERVAL cần repeatInterval.");if(b.workflowId()==null)throw err(400,"WORKFLOW_REQUIRED","Cần workflowId.");var w=workflows.findByHouseHouseIdAndWorkflowId(houseId,b.workflowId()).orElseThrow(()->err(404,"WORKFLOW_NOT_FOUND","Workflow không thuộc House."));if(w.getStatus()!=WorkflowStatus.ACTIVE)throw err(409,"WORKFLOW_NOT_ACTIVE","Workflow phải ACTIVE.");s.setWorkflow(w);Long robotId=fixedRobot(houseId,b.robotId());s.setScheduleName(b.name());s.setDescription(b.description());s.setScheduleType(type);s.setRobotSelection("FIXED");s.setRobotId(robotId);s.setCronExpression(b.cronExpression());s.setTimezone(tz);s.setStartAt(toUtc(b.startAt(),tz));s.setEndAt(toUtc(b.endAt(),tz));s.setRepeatInterval(b.repeatInterval());s.setEnabled(b.enabled()==null||b.enabled());s.setStatus(s.getEnabled()?"ACTIVE":"PAUSED");s.setMisfirePolicy(upper(b.misfirePolicy()==null?"SKIP":b.misfirePolicy()));if(!Set.of("SKIP","FIRE_NOW").contains(s.getMisfirePolicy()))throw err(400,"INVALID_MISFIRE_POLICY","misfirePolicy chỉ nhận SKIP hoặc FIRE_NOW.");s.setMaxRetries(b.maxRetries()==null?0:b.maxRetries());s.setRetryCount(0);s.setNextRunAt(s.getEnabled()?firstUpcoming(s):null);}
  private static final int CATCH_UP_BATCH=500;
  private static final java.time.Duration GRACE=java.time.Duration.ofMinutes(5);
- private static final java.util.Set<String> BUSY=java.util.Set.of("QUEUED","RUNNING","PAUSED","CANCEL_REQUESTED","RECONCILING");
  @Transactional public void processDue(){for(Schedule s:schedules.lockDue(utcNow(),50))catchUp(s);}
  /** One due slot per pass: expired slots are recorded and skipped, and at most one Mission is created. */
  private void catchUp(Schedule s){
@@ -77,7 +76,6 @@ public class ScheduleService {
   var robot=resolveRobot(s);if(robot==null||robot.getStatus()==null)return "ROBOT_STATUS_UNKNOWN";
   if("OFFLINE".equals(robot.getStatus()))return "ROBOT_OFFLINE";
   if(!"ONLINE".equals(robot.getStatus()))return "ROBOT_ERROR";
-  if(missions.existsByRobotRobotIdAndStatusIn(robot.getRobotId(),BUSY))return "ROBOT_BUSY";
   return null;
  }
  private Long robotId(Schedule s){var robot=resolveRobot(s);if(robot==null)throw err(409,"ROBOT_STATUS_UNKNOWN","Không xác định được Robot.");return robot.getRobotId();}
