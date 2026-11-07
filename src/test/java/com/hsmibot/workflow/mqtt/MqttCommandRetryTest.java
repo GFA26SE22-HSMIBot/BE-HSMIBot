@@ -36,7 +36,8 @@ class MqttCommandRetryTest {
     final MissionExecutionService execution = mock(MissionExecutionService.class);
     final JsonMapper json = JsonMapper.builder().build();
     final MqttCommandService mqtt = new MqttCommandService(commands, mock(GatewayMessageRepository.class),
-            mock(com.hsmibot.media.repository.MediaRepository.class), execution, settings, new MqttContract(json), clock);
+            mock(com.hsmibot.media.repository.MediaRepository.class), execution, settings, new MqttContract(json),
+            mock(MqttMediaCoordinator.class), clock);
     GatewayCommand command;
 
     @BeforeEach void commandDueAtStart() {
