@@ -5,7 +5,7 @@ import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import io.swagger.v3.oas.annotations.media.Schema;
 
-@Schema(description = "Metadata/reference media; không chứa bytes và không thực hiện upload.")
+@Schema(description = "Metadata/reference media; không chứa bytes và không thực hiện upload. Media ID được Backend cấp trong data.id.")
 public record MediaRequest(@NotBlank String mediaType, @NotBlank String fileName,
                            @NotBlank String mimeType, @PositiveOrZero Long fileSize,
                            @Size(max = 2048) String filePath, @Size(max = 2048) String thumbnailPath,

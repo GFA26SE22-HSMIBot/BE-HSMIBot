@@ -4,13 +4,14 @@ import com.hsmibot.media.entity.Media;
 import java.time.LocalDateTime;
 import io.swagger.v3.oas.annotations.media.Schema;
 
-@Schema(description = "Metadata media; AVAILABLE từ gateway nghĩa là Backend đã lưu bytes. Các field chưa biết có thể null.")
+@Schema(description = "Metadata media; AVAILABLE từ gateway nghĩa là Backend đã lưu bytes. Dùng id với /api/media/{id}/content để đọc; filePath/objectKey chỉ là reference không thể tải trực tiếp.")
 public record MediaResponse(
     @Schema(description="ID media", example="7", requiredMode=Schema.RequiredMode.REQUIRED) Long id,
     @Schema(description="Loại media", allowableValues={"IMAGE","VIDEO"}, example="IMAGE") String mediaType,
     @Schema(description="Tên file do Backend chuẩn hóa đuôi theo MIME thực tế", example="capture.jpg") String fileName,
     @Schema(description="MIME của file đã upload", example="image/jpeg") String mimeType,
     @Schema(description="Kích thước bytes; upload mặc định tối đa 26.214.400 byte", example="48211", format="int64") Long fileSize,
+    @Schema(description="SHA-256 lowercase của bytes canonical; null trước khi AVAILABLE", pattern="[0-9a-f]{64}") String sha256,
     @Schema(description="Reference tương thích; không phải filesystem path hoặc URL public", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String filePath,
     @Schema(description="Reference thumbnail nếu có; capture hiện chưa tạo thumbnail") String thumbnailPath,
     @Schema(description="Thời lượng video đã thực thi, làm tròn tới giây gần nhất; null cho ảnh", example="5") Integer duration,
@@ -31,7 +32,7 @@ public record MediaResponse(
     @Schema(description="Thời điểm evidence ROBOT_EVENT có thể bị tự động xóa (UTC); null nếu không tự xóa", type="string", format="date-time") LocalDateTime expiresAt,
     @Schema(description="Thời điểm file đã được xóa khỏi Storage (UTC)", type="string", format="date-time") LocalDateTime deletedAt) {
     public static MediaResponse from(Media m) { String key = safeReference(m.getObjectKey()); return new MediaResponse(m.getMediaId(), m.getMediaType(), m.getFileName(),
-            m.getMimeType(), m.getFileSize(), key, null, m.getDuration(),
+            m.getMimeType(), m.getFileSize(), m.getStorageSha256(), key, null, m.getDuration(),
             m.getAlert() == null ? null : m.getAlert().getAlertId(),
             m.getMissionEvent() == null ? null : m.getMissionEvent().getMissionEventId(), m.getCapturedAt(), m.getCreatedAt(),
             m.getUploadStatus(), m.getUploadError(), m.getUploadedAt(), key,
