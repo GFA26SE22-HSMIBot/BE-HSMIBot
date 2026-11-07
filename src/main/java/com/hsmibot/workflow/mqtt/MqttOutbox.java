@@ -23,9 +23,12 @@ public class MqttOutbox {
         for (Long missionId:service.pending()) {
             try {
                 var publication=service.prepare(missionId,connected); // database commit before any network I/O
-                if (publication!=null) wire.publish(settings.commands(),publication.payload(),publication.expirySeconds());
+                if (publication!=null) {
+                    log.info("MQTT commands mission {} payload {}",missionId,publication.payload());
+                    wire.publish(settings.commands(),publication.payload(),publication.expirySeconds());
+                }
             } catch (RuntimeException e) {
-                // Never log payloads, credentials or arbitrary exception text. Retry the committed rows.
+                // Do not log credentials or arbitrary exception text. Retry the committed rows.
                 log.warn("MQTT mission {} delivery deferred ({})",missionId,e.getClass().getSimpleName());
             }
         }

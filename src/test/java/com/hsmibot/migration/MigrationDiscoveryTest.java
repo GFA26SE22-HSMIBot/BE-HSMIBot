@@ -13,7 +13,7 @@ class MigrationDiscoveryTest {
     /** Exactly the history applied to the canonical Supabase database (V1–V17, V17.1, V18–V47). */
     static final List<String> APPLIED = Stream.concat(Stream.concat(IntStream.rangeClosed(1,17).mapToObj(String::valueOf),
             Stream.of("17.1")), IntStream.rangeClosed(18,47).mapToObj(String::valueOf)).toList();
-    /** Packaged after APPLIED; V56 and V57 add upload intent. */
+    /** Packaged after APPLIED; pending V48 through V58 migrations are outside the pinned Supabase history. */
     static final List<String> PENDING = List.of("48","49","50","51","52","53","54","55","56","57","58");
 
     @Test void packagedMigrationsHaveUniqueOrderedVersionsAndKeepAppliedAdminV34() {

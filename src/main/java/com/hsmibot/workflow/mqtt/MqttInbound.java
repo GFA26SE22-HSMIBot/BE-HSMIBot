@@ -1,6 +1,7 @@
 package com.hsmibot.workflow.mqtt;
 
 import com.hsmibot.robot.service.RobotTelemetryService;
+import com.hsmibot.robot.service.TeleopService;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -10,14 +11,16 @@ public class MqttInbound {
     private final MqttCommandService service;
     private final MqttCancelPublisher cancels;
     private final RobotTelemetryService telemetry;
+    private final TeleopService teleop;
     public MqttInbound(MqttSettings settings, MqttContract contract, MqttCommandService service,
-            MqttCancelPublisher cancels, RobotTelemetryService telemetry) {
-        this.settings=settings; this.contract=contract; this.service=service; this.cancels=cancels; this.telemetry=telemetry;
+            MqttCancelPublisher cancels, RobotTelemetryService telemetry, TeleopService teleop) {
+        this.settings=settings; this.contract=contract; this.service=service; this.cancels=cancels; this.telemetry=telemetry; this.teleop=teleop;
     }
     @org.springframework.transaction.annotation.Transactional(propagation=org.springframework.transaction.annotation.Propagation.NEVER)
     public void accept(String topic, byte[] payload, boolean retained, int qos, MqttWire wire) {
         // Telemetry is QoS 0 latest-state and never touches execution state.
         if (settings.telemetry().equals(topic)) { telemetry.accept(payload, retained); return; }
+        if (settings.teleopAcks().equals(topic)) { teleop.acceptAck(payload, retained, qos); return; }
         if (retained || qos != 1) throw MqttContract.invalid();
         String type;
         if (settings.commandAcks().equals(topic)) type="COMMAND_ACK";

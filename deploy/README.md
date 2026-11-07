@@ -33,7 +33,7 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 - Cổng `enabled` trong file config, hostname, quyền 0600 của `.env`.
 - DB đúng project, cổng 5432, bắt buộc TLS.
 - Journal, container hiện tại đang chạy và healthy (HTTP + MQTT), không có Backend thứ hai.
-- Đã biết schema của image cũ.
+- Đã biết schema của image cũ: label `com.hsmibot.schema`, hoặc với container không do deploy tạo thì image phải đúng `bootstrap_old_image` và schema lấy từ `bootstrap_old_schema`.
 - Flyway history không có bản ghi lỗi.
 - Admission: không có Mission RUNNING/PAUSED…, command chưa xong, schedule đang bật, ảnh đang chờ phân tích, config-sync chưa duyệt.
 - Migration policy.
@@ -48,7 +48,12 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 - `verify-backend-mqtt.sh` PASS: pin DNS trong `ExtraHosts`, phân giải tên bên trong container, TCP `ESTABLISHED`, subscription `GRANTED`.
 - Ổn định 30 giây, không restart.
 
-**Rollback** chỉ khởi động lại container cũ khi đủ cả ba điều kiện: migration được đánh dấu tương thích, schema không đổi sau khi verify, và container mới chưa nhận công việc nào.
+**Rollback** chỉ khởi động lại container cũ khi đủ cả bốn điều kiện:
+
+- migration được đánh dấu tương thích;
+- schema không đổi sau khi verify;
+- container mới chưa nhận công việc nào;
+- container cũ có pin DNS MQTT (§6). Thiếu pin thì nó không bao giờ qua được health MQTT, nên không được khởi động lại.
 
 Bảo đảm chung:
 
@@ -123,12 +128,29 @@ Bước này cần phê duyệt production riêng.
 - File này được `deploy_backend.py` và `verify-backend-mqtt.sh` cùng đọc (đọc dạng dữ liệu, không `source`).
 - Preflight bắt buộc `MQTT_URI` trong `.env` phải là `ssl://hsmibot-vps.tailefcec3.ts.net:8883` (TLS).
 - Mỗi lần deploy, container mới nhận đúng pin này. Pin cũ hoặc pin sai của container trước bị thay; container cũ (điểm rollback) không bị sửa.
+- **Container cũ tạo tay thiếu pin.** Chỉ chấp nhận khi container không có label `com.hsmibot.schema` và image đúng bằng `bootstrap_old_image` mà người vận hành đã xác minh. Khi đó:
+  - Preflight vẫn kiểm tra HTTP và độ ổn định của container cũ, in `PREVIOUS_MQTT=UNVERIFIED reason=dns_pin_missing` và `BACKEND_MQTT=UNVERIFIED`.
+  - Admission, backup, Flyway và migration policy vẫn áp dụng như bình thường.
+  - Container mới luôn nhận pin và phải PASS MQTT đầy đủ.
+  - **Rollback tự động bị tắt**: nếu container mới lỗi sau cutover, nó bị dừng, container cũ không được khởi động lại, kết quả `ROLLBACK=NO-GO` và journal `needs_review` (xem §7).
+
+  Container do deploy tạo ra (có label schema) mà thiếu pin vẫn bị từ chối như cũ.
 - **Đổi IP broker** = sửa file này qua PR. Container cũ không còn qua được health với pin mới, nên preflight sẽ dừng. Khi đó cần chuyển đổi thủ công có phê duyệt.
 
 ## 7. Vận hành
 
 - **Retry** khi outcome cho phép: `gh workflow run deploy-vps.yml --ref main`.
 - **Dọn dẹp thủ công** (cần phê duyệt production): những gì §8 không tự xóa, gồm `hsmibot-be.failed-*` (sau khi đã xem `failure-*.log`), container không có label deployment, image `hsmibot-be:<sha>` chưa từng deploy thành công, và thư mục `state_dir/releases/`. Luôn giữ bản `previous` mới nhất làm điểm rollback.
+- **Không tạo lại `hsmibot-be` bằng tay.** Container tạo tay mất label và pin, nên lần deploy sau không còn điểm rollback tự động. Cần đổi env thì sửa `.env` rồi chạy lại workflow deploy.
+- **`ROLLBACK=NO-GO` vì container cũ thiếu pin.** Không có Backend nào chạy. Sau khi xem `failure-*.log`, người vận hành tự quyết định. Ví dụ, chạy tạm container cũ chỉ phục vụ HTTP, biết rằng MQTT của nó không hoạt động:
+
+  ```sh
+  docker rename hsmibot-be hsmibot-be.failed-manual
+  docker rename hsmibot-be.previous-<UTC> hsmibot-be
+  docker update --restart=unless-stopped hsmibot-be && docker start hsmibot-be
+  ```
+
+  Sau đó sửa `active.json`, rồi deploy lại.
 - **Khôi phục DB** từ `auto-*.dump`: chỉ làm thủ công, sau khi có phê duyệt (`pg_restore` vào DB/project đích đã kiểm tra).
 
 ## 8. Tự động dọn Docker sau `DEPLOY_SUCCESS`
@@ -167,6 +189,7 @@ Hệ quả: `hsmibot-be.failed-*`, container staging/debug, container cũ tạo 
 - Object đã bị xóa từ trước thì bỏ qua. Chạy lại cleanup không có tác dụng phụ (idempotent).
 - Mọi lỗi cleanup, kể cả không xác minh được container hiện tại hay previous, đều chỉ in `BE_CLEANUP_WARNING reason=...` rồi dừng. Deploy vẫn `DEPLOY_SUCCESS` (exit 0), journal vẫn `success`, không rollback. Lần deploy sau sẽ dọn tiếp.
 - Log chỉ in tên container, tag image và lý do, không in env hay secret.
+- Dung lượng: trước và sau cleanup in `BE_CLEANUP_STORAGE before_free_bytes=N` và `BE_CLEANUP_STORAGE after_free_bytes=N reclaimed_bytes=N`, đo bằng free space của filesystem chứa Docker root.
 - Kết quả: `BE_CLEANUP=PASS removed_containers=N removed_images=N`.
 
 **Kiểm tra điểm rollback đang được giữ** (chỉ đọc):

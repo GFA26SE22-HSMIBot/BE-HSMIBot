@@ -72,15 +72,15 @@ class MissionNavigationIntegrationTest {
    var s=new TaskStep();s.setWorkflowTask(t);s.setSequenceNo(1);s.setStepName("Move to door");s.setStepType("NAVIGATE");s.setAction("MOVE_TO_POINT");s.setStatus(DefinitionStatus.ENABLED);
    s.setStaticConfig(Map.of("schemaVersion",1,"endpointKey","EP_DOOR","maxSpeed",0.5));s.setInputContract(Map.of());s.setOutputMapping(Map.of());s.setTimeoutSeconds(30);s.setRetryCount(0);definitions.saveAndFlush(s);
   });
-  settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
+  settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   settings.setTelemetryPersistSeconds(1);settings.setTelemetryHistorySeconds(10);settings.setTelemetryOnlineSeconds(5);
   when(wire.ready()).thenReturn(true);
   when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
  }
- @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
+ @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Long started(){
-  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","PATROL",0,"MANUAL",null,null,workflow)).id();
+  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
   execution.start(owner,id);return id;
  }
  GatewayCommand command(Long mission){return commands.forMission(mission).getFirst();}
@@ -160,16 +160,17 @@ class MissionNavigationIntegrationTest {
   inbound.accept(settings.results(),result(id,c,false,"NAVIGATION_EXECUTION_TIMEOUT"),false,1,wire);
   assertThat(missionStatus(id)).isEqualTo("FAILED");
  }
- @Test void navigationRequiresReviewedAuthorityAndAnActiveEndpoint(){
+ @Test void navigationRequiresTheEnabledSwitchAndAnActiveEndpoint(){
   settings.setNavigationEnabled(false);
-  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","PATROL",0,"MANUAL",null,null,workflow)).id();
+  assertThat(settings.navigationAuthorized()).isFalse();
+  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
   settings.setNavigationEnabled(true);
   new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findById(endpoint).orElseThrow().setStatus("INACTIVE"));
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Endpoint");
   assertThat(commands.forMission(id)).isEmpty();
-  settings.setNavigationAuthorityUntil(Instant.now().minusSeconds(1));
-  assertThat(settings.navigationAuthorized()).isFalse();
+  // The switch alone authorizes navigation: there is no expiring window left to renew.
+  assertThat(settings.navigationAuthorized()).isTrue();
  }
 
  String telemetryJson(String bootId,long sequence,String pose,String battery,String nav){
@@ -243,8 +244,8 @@ class MissionNavigationIntegrationTest {
   mvc.perform(get("/api/robots/"+robot+"/status")).andExpect(status().isUnauthorized());
  }
  @Test void commandSubscriptionsRequireQos1WhileTelemetryMayBeDenied(){
-  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0})).isTrue();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0x87})).isTrue();
-  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,0,0})).isFalse();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1})).isFalse();
+  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,1})).isTrue();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0x87,1})).isTrue();
+  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,0,0,1})).isFalse();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,0x87})).isFalse();
  }
  @Test void openApiExposesRobotEndpoints() throws Exception{
   var api=json.readTree(mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("paths");

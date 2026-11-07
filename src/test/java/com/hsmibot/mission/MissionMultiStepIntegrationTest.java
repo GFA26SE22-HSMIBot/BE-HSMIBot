@@ -82,13 +82,13 @@ class MissionMultiStepIntegrationTest {
    e.setPositionX(new BigDecimal("1.4"));e.setPositionY(new BigDecimal("2.0"));e.setOrientation(new BigDecimal("0.5"));endpoints.saveAndFlush(e);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
   });
-  settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);settings.setNavigationAuthorityUntil(Instant.now().plusSeconds(120));
+  settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   when(wire.ready()).thenReturn(true);
   when(storage.exists(anyString())).thenReturn(true);
   when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->new com.hsmibot.media.service.MediaStorage.StoredObject((String)call.getArgument(0),(String)call.getArgument(1),(Long)call.getArgument(3),"c".repeat(64)));
   when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
  }
- @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);settings.setNavigationAuthorityUntil(null);}
+ @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Long workflow(Spec... specs){
   return new TransactionTemplate(manager).execute(tx->{
@@ -104,7 +104,7 @@ class MissionMultiStepIntegrationTest {
    return w.getWorkflowId();
   });
  }
- Long mission(Spec... specs){return service.create(owner,house,new MissionDtos.Create(robot,"Multi","PATROL",0,"MANUAL",null,null,workflow(specs))).id();}
+ Long mission(Spec... specs){return service.create(owner,house,new MissionDtos.Create(robot,"Multi","MANUAL",null,null,workflow(specs))).id();}
  Long started(Spec... specs){var id=mission(specs);execution.start(owner,id);return id;}
  List<GatewayCommand> sent(Long id){return commands.forMission(id);}
  GatewayCommand last(Long id){return sent(id).getLast();}
@@ -185,7 +185,7 @@ class MissionMultiStepIntegrationTest {
   var waitDefinition=new TransactionTemplate(manager).execute(tx->definitions.findAll().stream().filter(d->d.getWorkflowTask().getWorkflow().getWorkflowId().equals(wf)&&"Chờ".equals(d.getStepName())).findFirst().orElseThrow().getTaskStepId());
   new TransactionTemplate(manager).executeWithoutResult(tx->definitions.findAll().stream().filter(d->d.getWorkflowTask().getWorkflow().getWorkflowId().equals(wf)&&"Kiểm tra".equals(d.getStepName()))
    .forEach(d->{var c=new LinkedHashMap<>(d.getStaticConfig());c.put("leftOperand","steps."+waitDefinition+".output.duration_seconds");d.setStaticConfig(c);}));
-  var id=service.create(owner,house,new MissionDtos.Create(robot,"Multi","PATROL",0,"MANUAL",null,null,wf)).id();execution.start(owner,id);
+  var id=service.create(owner,house,new MissionDtos.Create(robot,"Multi","MANUAL",null,null,wf)).id();execution.start(owner,id);
   robotResult(id,last(id),true,null);
   assertThat(missionStatus(id)).isEqualTo("FAILED");assertThat(service.get(owner,id).errorMessage()).contains("Kiểm tra");
   assertThat(stepStatus(id)).containsExactly(entry("Chờ","COMPLETED"),entry("Kiểm tra","COMPLETED"),entry("Sau","SKIPPED"));
@@ -296,6 +296,16 @@ class MissionMultiStepIntegrationTest {
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("MQTT");
   assertThat(missionStatus(id)).isEqualTo("QUEUED");
  }
+ @Test void waitAfterMoveAddsItsOwnBudgetOntoTheEarlierCommand(){
+  settings.setRetrySeconds(5);
+  var id=started(move("Tới cửa"),waitStep("Chờ"));
+  var batch=sent(id);
+  assertThat(batch).extracting(GatewayCommand::getAction).containsExactly("MOVE_TO_POINT","WAIT");
+  var move=batch.get(0);var wait=batch.get(1);
+  assertThat(Duration.between(move.getCreatedAt(),move.getExpiresAt())).isEqualTo(Duration.ofSeconds(40));
+  assertThat(Duration.between(move.getExpiresAt(),wait.getExpiresAt())).isEqualTo(Duration.ofSeconds(10));
+  assertThat(publish(wait).path("input").path("duration_seconds").asInt()).isEqualTo(1);
+ }
  @Test void navigationStepsTravelInTheWorkflowMessageWithoutALease(){
   var id=started(move("Tới cửa"),log("Đến nơi"),move("Quay lại"));
   assertThat(sent(id)).hasSize(2);
@@ -321,8 +331,8 @@ class MissionMultiStepIntegrationTest {
   report(id,second,true,null);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
  }
- @Test void navigationStillNeedsTheReviewedAuthorityWindowAtStart(){
-  settings.setNavigationAuthorityUntil(Instant.now().minusSeconds(1));
+ @Test void navigationStillNeedsItsEnabledSwitchAtStart(){
+  settings.setNavigationEnabled(false);
   var id=mission(move("Tới cửa"));
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
   assertThat(missionStatus(id)).isEqualTo("QUEUED");assertThat(sent(id)).isEmpty();
@@ -337,11 +347,11 @@ class MissionMultiStepIntegrationTest {
   var nav=workflow(move("Tới cửa"));var wait=workflow(waitStep("Chờ"));
   new TransactionTemplate(manager).executeWithoutResult(tx->definitions.findAll().stream()
    .filter(d->List.of(nav,wait).contains(d.getWorkflowTask().getWorkflow().getWorkflowId())).forEach(d->d.setRetryCount(1)));
-  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","PATROL",0,"MANUAL",null,null,nav)).id();
+  var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,nav)).id();
   execution.start(owner,id);
   assertThat(missionStatus(id)).isEqualTo("RUNNING");assertThat(sent(id)).hasSize(1);
   execution.cancel(owner,id,null);
-  var waiting=service.create(owner,house,new MissionDtos.Create(robot,"Wait","PATROL",0,"MANUAL",null,null,wait)).id();
+  var waiting=service.create(owner,house,new MissionDtos.Create(robot,"Wait","MANUAL",null,null,wait)).id();
   assertThatThrownBy(()->execution.start(owner,waiting)).hasMessageContaining("retry");
  }
  @Test void anUnsentCommandThatExpiresCancelsTheMissionThroughTheOutbox(){

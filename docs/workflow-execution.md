@@ -97,7 +97,7 @@ The internal command has dispatch ID and robot ID outside the ROS payload:
 }
 ```
 
-BE `endpointKey` becomes ROS `endpoint_id`; optional `maxSpeed` becomes
+Workflow `staticConfig` uses `endpointKey` and optional `maxSpeed` (0,01–0,20 m/s). The Backend resolves the key to a pose, then the transport payload becomes ROS/Robot `endpoint_id`; optional `maxSpeed` becomes
 `max_speed`. Timeout defaults to 120 seconds if the definition omits it. Result
 wait deadline adds 10 seconds network grace. Map ID/key/frame and the resolved
 Binding/workflow definition are frozen at creation. This is not proof the robot

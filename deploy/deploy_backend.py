@@ -178,9 +178,11 @@ class Deployment:
         self.new_id = None
         self.old = None
         self.rollback_safe = False
+        self.previous_restorable = True
         self.secrets = []
         self.already_current = False
         self.env = {}
+        self.docker_root = self.state_dir
         self.stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     def redact(self, value):
@@ -355,6 +357,7 @@ COMMIT;"""
         require(self.c.get("backup_keep", 7) >= 2, "Keep at least two automatic backups")
         self.docker("info", "--format", "{{.ServerVersion}}")
         docker_root = self.docker("info", "--format", "{{.DockerRootDir}}").strip()
+        self.docker_root = docker_root
         require(shutil.disk_usage(docker_root).free >= self.c.get("minimum_free_bytes", 2 * 1024**3), "Insufficient Docker disk space")
         require(shutil.disk_usage(self.state_dir).free >= self.c.get("minimum_free_bytes", 2 * 1024**3), "Insufficient Docker/build disk space")
         previous = self.state_dir / "active.json"
@@ -412,9 +415,17 @@ COMMIT;"""
                 "Incompatible migration: explicit release-scoped maintenance approval required")
         self.flyway("info")
         self.flyway("validate", pending=True)
+        # A Backend recreated outside this deployer is accepted only through the verified bootstrap image/schema
+        # above. Without the broker pin it can never pass the MQTT check, so it is not a rollback target: its HTTP
+        # readiness and stability are still proven now, and the candidate always gets the pin and full MQTT health.
+        pin = self.broker["host"] + ":" + self.broker["ip"]
+        self.previous_restorable = bool(labels.get("com.hsmibot.schema")) or pin in (self.old["HostConfig"].get("ExtraHosts") or [])
+        if not self.previous_restorable:
+            self.log("PREVIOUS_MQTT=UNVERIFIED reason=dns_pin_missing image=" + self.old["Config"]["Image"]
+                     + "; automatic rollback to it disabled")
         # A long-running Backend's startup lines may be rotated/tailed away; HTTP + MQTT prove it now.
-        self.health(self.old["Id"], self.old["Config"]["Image"], fresh=False,
-                    legacy=(self.old["Config"].get("Labels") or {}).get("com.hsmibot.readiness") != "v1")
+        self.health(self.old["Id"], self.old["Config"]["Image"], fresh=False, verify_mqtt=self.previous_restorable,
+                    legacy=labels.get("com.hsmibot.readiness") != "v1")
         self.log("DEPLOY_PREFLIGHT=PASS sha=" + self.sha + " target=" + self.expected_version)
 
     def extract_release(self, repo):
@@ -480,7 +491,7 @@ COMMIT;"""
         finally:
             connection.close()
 
-    def health(self, container, image, *, legacy=False, fresh=True):
+    def health(self, container, image, *, legacy=False, fresh=True, verify_mqtt=True):
         initial = self.inspect(container)
         require(initial["Config"]["Image"] == image, "Health checked wrong image")
         started = initial["State"]["StartedAt"]
@@ -509,7 +520,8 @@ COMMIT;"""
         mqtt_env = {**os.environ, "CONTAINER_NAME": container, "EXPECTED_IMAGE": image,
                     "MQTT_BROKER_HOST": self.broker["host"], "MQTT_BROKER_IP": self.broker["ip"],
                     "MQTT_BROKER_PORT": str(self.broker["port"])}
-        self.log(self.run(["bash", str(self.release / "deploy/verify-backend-mqtt.sh")], env=mqtt_env))
+        if verify_mqtt:
+            self.log(self.run(["bash", str(self.release / "deploy/verify-backend-mqtt.sh")], env=mqtt_env))
         until = time.monotonic() + self.c.get("stability_seconds", 30)
         while time.monotonic() < until:
             time.sleep(2)
@@ -518,9 +530,10 @@ COMMIT;"""
                     and current["RestartCount"] == count, "Backend unstable")
             body = self.run(["curl", "--fail", "--silent", "--max-time", "5", url])
             require(legacy or json.loads(body).get("status") == "UP", "Database/readiness became unhealthy")
-            self.run(["bash", str(self.release / "deploy/verify-backend-mqtt.sh")],
-                     env={**mqtt_env, "MQTT_VERIFY_TIMEOUT_SECONDS": "0"})
-        self.log("BACKEND_MQTT=PASS stable_restarts=" + str(count))
+            if verify_mqtt:
+                self.run(["bash", str(self.release / "deploy/verify-backend-mqtt.sh")],
+                         env={**mqtt_env, "MQTT_VERIFY_TIMEOUT_SECONDS": "0"})
+        self.log(("BACKEND_MQTT=PASS" if verify_mqtt else "BACKEND_MQTT=UNVERIFIED") + " stable_restarts=" + str(count))
 
     def cut_over(self):
         self.stage = "cutover"
@@ -552,6 +565,8 @@ COMMIT;"""
             path.write_text(self.redact(logs))
             path.chmod(0o600)
         require(self.rollback_safe, "NO-GO rollback: schema not approved for previous image")
+        # Starting it would only bring back a Backend that cannot pass MQTT health; it stays stopped for review.
+        require(self.previous_restorable, "NO-GO rollback: previous Backend lacks the MQTT DNS pin")
         current = self.db_state()
         require(current["history"] == self.history_after, "NO-GO rollback: schema changed after migration verification")
         if self.new_id:
@@ -627,6 +642,8 @@ COMMIT;"""
                 and current["Config"]["Image"] == self.image, "current Backend identity not verified")
         require(not previous["State"]["Running"], "rollback Backend is running")
         keep_images = {current["Image"], previous["Image"]}
+        before = shutil.disk_usage(self.docker_root).free
+        self.log("BE_CLEANUP_STORAGE before_free_bytes=" + str(before))
         others = []
         for identifier in self.docker(*ALL_CONTAINERS).split():
             if identifier in (current["Id"], previous["Id"]):
@@ -666,6 +683,8 @@ COMMIT;"""
                 continue
             if self.remove(("image", "rm"), image_id, ALL_IMAGES):
                 removed_images += 1
+        after = shutil.disk_usage(self.docker_root).free
+        self.log("BE_CLEANUP_STORAGE after_free_bytes=" + str(after) + " reclaimed_bytes=" + str(max(0, after - before)))
         self.log("BE_CLEANUP=PASS removed_containers=" + str(removed) + " removed_images=" + str(removed_images))
 
     def execute(self):

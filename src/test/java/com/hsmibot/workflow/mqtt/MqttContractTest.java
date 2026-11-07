@@ -13,6 +13,17 @@ class MqttContractTest {
         s.setUri("ssl://localhost:8883");s.validate();s.setTopicPrefix("robots/+/commands");
         assertThatThrownBy(s::validate).isInstanceOf(IllegalStateException.class);
     }
+    @Test void navigationNeedsOnlyItsSwitchAndNoExpiringAuthorityWindow() {
+        var s=new MqttSettings();
+        s.setEnabled(true);s.setRobotDatabaseId(7L);s.setUsername("backend-test");s.setPassword("test-only");
+        s.setUri("ssl://localhost:8883");
+        assertThat(s.navigationAuthorized()).isFalse();
+        s.setNavigationEnabled(true);
+        s.validate(); // no deadline to supply, so an enabled deployment is valid as it stands
+        assertThat(s.navigationAuthorized()).isTrue();
+        s.setEnabled(false);
+        assertThat(s.navigationAuthorized()).isFalse();
+    }
     @Test void mqtt5OptionsKeepTlsHostnameVerificationAndDurableBrokerSession() {
         var o=PahoMqttWire.options(new MqttSettings());
         assertThat(o.getMqttVersion()).isEqualTo(5);

@@ -4,6 +4,7 @@ import com.hsmibot.common.api.ApiException;
 import com.hsmibot.house.service.HouseAccess;
 import com.hsmibot.robot.api.TeleopRequest;
 import com.hsmibot.robot.repository.RobotRepository;
+import com.hsmibot.mission.repository.MissionRepository;
 import com.hsmibot.workflow.mqtt.MqttSettings;
 import com.hsmibot.workflow.mqtt.MqttWire;
 import org.slf4j.Logger;
@@ -11,43 +12,96 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class TeleopService {
     private static final Logger log = LoggerFactory.getLogger(TeleopService.class);
+    /** Every Web page load opens a new session id, so both session maps must stay bounded. */
+    private static final int MAX_SESSIONS = 256;
+    private static final Duration SESSION_RETENTION = Duration.ofMinutes(5);
+    /** Mission states in which the Robot already holds, or may still hold, motion authority. */
+    private static final List<String> MOTION_OWNED = List.of("RUNNING", "CANCEL_REQUESTED", "RECONCILING");
     private final HouseAccess access;
     private final RobotRepository robots;
+    private final MissionRepository missions;
     private final MqttSettings mqttSettings;
     private final ObjectProvider<MqttWire> mqttWires;
     private final JsonMapper json = JsonMapper.builder().build();
 
-    public TeleopService(HouseAccess access, RobotRepository robots,
+    private final ConcurrentHashMap<Long, Control> controls = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Session> sessionHouses = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, TeleopStatus> acknowledgements = new ConcurrentHashMap<>();
+
+    public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires) {
         this.access = access;
         this.robots = robots;
+        this.missions = missions;
         this.mqttSettings = mqttSettings;
         this.mqttWires = mqttWires;
     }
 
-    public void dispatchTeleop(Long accountId, Long houseId, TeleopRequest req) {
+    @Transactional(readOnly = true)
+    public Dispatch dispatchTeleop(Long accountId, Long houseId, TeleopRequest req) {
         access.member(accountId, houseId);
 
         double lx = req.linearX();
         double az = req.angularZ();
-        if (Math.abs(lx) > 0.2001 || Math.abs(az) > 0.5001) {
+        if (!Double.isFinite(lx) || !Double.isFinite(az) || Math.abs(lx) > 0.5001 || Math.abs(az) > 0.5001) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VELOCITY_LIMIT_EXCEEDED",
-                    "Vận tốc vượt quá giới hạn an toàn (|linear.x| <= 0.20 m/s, |angular.z| <= 0.50 rad/s).");
+                    "Vận tốc vượt quá hard ceiling (|linear.x| <= 0.50 m/s, |angular.z| <= 0.50 rad/s).");
         }
+
+        var robot = req.robotId() == null
+                ? robots.findByHouseHouseIdOrderByRobotId(houseId).stream().findFirst().orElseThrow(() ->
+                    new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "House chưa có Robot."))
+                : robots.findByRobotIdAndHouseHouseId(req.robotId(), houseId).orElseThrow(() ->
+                    new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "Robot không thuộc House."));
+        boolean stop = lx == 0.0 && az == 0.0;
+        // Only an execution that already owns motion excludes Teleop. A QUEUED Mission has sent the
+        // Robot nothing yet, so it never blocks manual driving; if it starts while Teleop is live the
+        // Gateway defers its dispatch until the Teleop authority is released.
+        if (!stop && missions.existsByRobotRobotIdAndStatusIn(robot.getRobotId(), MOTION_OWNED)) {
+            throw new ApiException(HttpStatus.CONFLICT, "ROBOT_BUSY",
+                    "Robot đang chạy Mission; Teleop không được tranh quyền Navigation.");
+        }
+
+        var now = Instant.now();
+        controls.compute(robot.getRobotId(), (id, old) -> {
+            if (stop) return null;
+            if (old != null && old.deadline().isAfter(now) &&
+                    (!old.accountId().equals(accountId) || !old.sessionId().equals(req.sessionId()))) {
+                throw new ApiException(HttpStatus.CONFLICT, "TELEOP_SESSION_BUSY",
+                        "Robot đang được điều khiển bởi một phiên Teleop khác.");
+            }
+            if (old != null && old.sessionId().equals(req.sessionId()) && req.sequence() <= old.sequence()) {
+                throw new ApiException(HttpStatus.CONFLICT, "TELEOP_SEQUENCE_REPLAY",
+                        "Lệnh Teleop cũ hoặc trùng đã bị từ chối.");
+            }
+            return new Control(accountId, req.sessionId(), req.sequence(), now.plusMillis(350));
+        });
+        sessionHouses.put(req.sessionId(), new Session(houseId, now));
+        retainRecentSessions(now);
 
         // Build wire payload
         var node = json.createObjectNode()
                 .put("schemaVersion", 2)
                 .put("type", "TELEOP")
                 .put("robotId", "hsmibot")
-                .put("sentAt", Instant.now().toString());
+                .put("sessionId", req.sessionId())
+                .put("sequence", req.sequence())
+                .put("sentAt", now.toString())
+                .put("expiresAt", now.plus(350, ChronoUnit.MILLIS).toString());
         var lin = node.putObject("linear");
         lin.put("x", lx).put("y", 0.0).put("z", 0.0);
         var ang = node.putObject("angular");
@@ -56,10 +110,70 @@ public class TeleopService {
         String payload = node.toString();
 
         var wire = mqttWires.getIfAvailable();
-        if (wire != null && wire.ready()) {
-            wire.publish(mqttSettings.teleop(), payload, 1);
-        } else {
-            log.debug("Teleop MQTT wire unavailable; teleop command not forwarded over MQTT.");
+        if (wire == null || !wire.ready()) {
+            if (!stop) controls.remove(robot.getRobotId());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "TELEOP_UNAVAILABLE",
+                    "Kênh MQTT tới Robot chưa sẵn sàng.");
+        }
+        try { wire.publish(mqttSettings.teleop(), payload, 1); }
+        catch (RuntimeException error) {
+            if (!stop) controls.remove(robot.getRobotId());
+            log.warn("Teleop MQTT publication failed");
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "TELEOP_UNAVAILABLE",
+                    "Không thể chuyển lệnh Teleop tới Robot.");
+        }
+        return new Dispatch(robot.getRobotId());
+    }
+
+    public void acceptAck(byte[] payload, boolean retained, int qos) {
+        if (retained || qos != 1 || payload == null || payload.length > 4096) return;
+        try {
+            var node = json.readTree(payload);
+            String session = node.path("sessionId").asText("");
+            long sequence = node.path("sequence").asLong(-1);
+            boolean accepted = node.path("accepted").asBoolean(false);
+            String status = node.path("status").asText("");
+            if (node.path("schemaVersion").asInt() != 2 || !"TELEOP_ACK".equals(node.path("type").asText()) ||
+                    !"hsmibot".equals(node.path("robotId").asText()) || !sessionHouses.containsKey(session) ||
+                    sequence < 0 || status.isBlank() || status.length() > 80) return;
+            acknowledgements.compute(session, (key, old) -> old == null || sequence >= old.sequence()
+                    ? new TeleopStatus(session, sequence, accepted, status, Instant.now()) : old);
+        } catch (Exception ignored) {
+            log.warn("Invalid Teleop ACK discarded");
         }
     }
+
+    @Transactional(readOnly = true)
+    public TeleopStatus status(Long accountId, Long houseId, String sessionId) {
+        access.member(accountId, houseId);
+        var session = sessionHouses.get(sessionId);
+        if (session == null || !houseId.equals(session.houseId())) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "TELEOP_SESSION_NOT_FOUND", "Không tìm thấy phiên Teleop.");
+        }
+        return acknowledgements.getOrDefault(sessionId,
+                new TeleopStatus(sessionId, -1, false, "PENDING", Instant.now()));
+    }
+
+    /** Drop idle sessions, then the oldest ones, so neither map can grow without bound. */
+    private void retainRecentSessions(Instant now) {
+        if (sessionHouses.size() <= MAX_SESSIONS) return;
+        var cutoff = now.minus(SESSION_RETENTION);
+        sessionHouses.entrySet().stream()
+                .filter(entry -> entry.getValue().seenAt().isBefore(cutoff))
+                .toList().forEach(this::forget);
+        int excess = sessionHouses.size() - MAX_SESSIONS;
+        if (excess <= 0) return;
+        sessionHouses.entrySet().stream()
+                .sorted(Comparator.comparing(entry -> entry.getValue().seenAt()))
+                .limit(excess).toList().forEach(this::forget);
+    }
+
+    private void forget(Map.Entry<String, Session> entry) {
+        if (sessionHouses.remove(entry.getKey(), entry.getValue())) acknowledgements.remove(entry.getKey());
+    }
+
+    private record Session(Long houseId, Instant seenAt) {}
+    private record Control(Long accountId, String sessionId, long sequence, Instant deadline) {}
+    public record Dispatch(Long robotId) {}
+    public record TeleopStatus(String sessionId, long sequence, boolean accepted, String status, Instant observedAt) {}
 }

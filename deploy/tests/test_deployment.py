@@ -6,11 +6,13 @@ checks exercise the production plan, admission, configuration cloning and lock.
 import contextlib
 import copy
 import fcntl
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -51,7 +53,7 @@ def container(identifier="old", image="hsmibot-be:previous", labels=None):
 
 
 class FakeDeployment(deploy.Deployment):
-    def __init__(self, root, failure=None, compatible=True):
+    def __init__(self, root, failure=None, compatible=True, restorable=True):
         env_path = root / "app.env"
         env_path.write_text("MAIL_PASSWORD=" + SECRET + "\n")
         env_path.chmod(0o600)
@@ -61,6 +63,7 @@ class FakeDeployment(deploy.Deployment):
         self.calls = []
         self.failure = failure
         self.compatible = compatible
+        self.restorable = restorable
         self.secrets = [SECRET]
         self.containers = {"old": container()}
         self.images = {}
@@ -90,6 +93,10 @@ class FakeDeployment(deploy.Deployment):
         self.expected_version = "54"
         self.pending = ["54"]
         self.rollback_safe = self.compatible
+        if not self.restorable:  # recreated by hand: verified bootstrap image/schema, no broker pin
+            self.containers["old"]["HostConfig"]["ExtraHosts"] = ["other.example:10.0.0.1"]
+            self.old = self.inspect("old")
+        self.previous_restorable = self.restorable
         self.history_before = copy.deepcopy(self.history)
         self.env = {"MQTT_ENABLED": "true", "MAIL_PASSWORD": SECRET}
         import hashlib
@@ -198,8 +205,10 @@ class FakeDeployment(deploy.Deployment):
         self.containers["new"]["State"].update(Running=False, Status="created")
         return "new"
 
-    def health(self, identifier, image, *, legacy=False, fresh=True):
+    def health(self, identifier, image, *, legacy=False, fresh=True, verify_mqtt=True):
         self.calls.append(("health", identifier))
+        if not verify_mqtt and identifier == "new" or not verify_mqtt and self.cutover:
+            raise AssertionError("candidate and rollback health must include MQTT")
         if identifier == "new" and self.failure in ("http", "mqtt", "auth", "rollback", "stop_candidate", "candidate_accepted_work"):
             if self.failure in ("mqtt", "auth"):
                 self.log("BACKEND_HTTP=PASS")
@@ -216,8 +225,8 @@ class LifecycleTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def execute(self, failure=None, compatible=True):
-        runner = FakeDeployment(self.root, failure, compatible)
+    def execute(self, failure=None, compatible=True, restorable=True):
+        runner = FakeDeployment(self.root, failure, compatible, restorable)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = runner.execute()
@@ -374,6 +383,50 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(r.containers["old"]["State"]["Running"])
         self.assertFalse(any(call[0] in ("rm", "rmi", "prune") for call in r.calls))
         self.assertEqual(r.backup_path.stat().st_mode & 0o777, 0o600)
+
+    def test_upgrade_from_hand_recreated_unpinned_backend_gives_the_candidate_the_pin(self):
+        r, code, output = self.execute(restorable=False)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        self.assertEqual(r.created_spec["HostConfig"]["ExtraHosts"], ["other.example:10.0.0.1", PIN])
+        self.assertIn(("health", "new"), r.calls)  # the fake refuses a candidate check without MQTT
+        self.assertTrue(r.containers["new"]["State"]["Running"])
+        self.assertNotIn(("start", "old"), r.calls)
+
+    def test_failed_candidate_never_restarts_an_unpinned_previous_backend(self):
+        for failure in ("http", "mqtt", "auth"):
+            with self.subTest(failure=failure):
+                root = Path(tempfile.mkdtemp(dir=self.root))
+                r = FakeDeployment(root, failure, restorable=False)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = r.execute()
+                output = out.getvalue()
+                self.assertEqual(code, 1)
+                self.assertIn("ROLLBACK=NO-GO reason=NO-GO rollback: previous Backend lacks the MQTT DNS pin", output)
+                self.assertNotIn("ROLLBACK=PASS", output)
+                self.assertNotIn("DEPLOY_SUCCESS", output)
+                self.assertNotIn(("start", "old"), r.calls)
+                self.assertFalse(any(c["State"]["Running"] for c in r.containers.values()))
+                self.assertEqual(json.loads((root / "active.json").read_text())["outcome"], "needs_review")
+                self.assertTrue(next(root.glob("failure-*.log")).exists())  # candidate evidence kept
+
+    def test_admission_race_never_restarts_an_unpinned_previous_backend(self):
+        r, code, output = self.execute("race", restorable=False)
+        self.assertEqual(code, 1)
+        self.assertIn("previous Backend lacks the MQTT DNS pin", output)
+        self.assertNotIn(("start", "old"), r.calls)
+        self.assertFalse(r.containers["old"]["State"]["Running"])
+        self.assertEqual(json.loads((self.root / "active.json").read_text())["outcome"], "needs_review")
+
+    def test_failures_before_cutover_leave_an_unpinned_previous_backend_serving(self):
+        for failure in ("build", "backup", "busy_after_build", "partial_migration", "busy_at_cutover"):
+            with self.subTest(failure=failure):
+                root = Path(tempfile.mkdtemp(dir=self.root))
+                r = FakeDeployment(root, failure, restorable=False)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(r.execute(), 1)
+                self.assertTrue(r.containers["old"]["State"]["Running"])
+                self.assertNotIn(("stop", "--time", "30", "old"), r.calls)
 
     def test_secret_values_are_redacted_from_output_and_failure_evidence(self):
         _, code, output = self.execute("http")
@@ -633,6 +686,21 @@ class CleanupTests(unittest.TestCase):
                     self.clean_after_success(r)
                 self.assertEqual(self.removals(r), [])
                 self.assertIn("g1", r.containers)
+
+    def test_successful_cleanup_reports_docker_disk_space_before_and_after(self):
+        r = self.runner()
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        before = int(re.search(r"BE_CLEANUP_STORAGE before_free_bytes=(\d+)", output).group(1))
+        after, reclaimed = re.search(r"BE_CLEANUP_STORAGE after_free_bytes=(\d+) reclaimed_bytes=(\d+)", output).groups()
+        self.assertGreater(before, 0)
+        self.assertEqual(int(reclaimed), max(0, int(after) - before))
+        self.assertLess(output.index("before_free_bytes"), output.index("after_free_bytes"))
+        self.assertLess(output.index("after_free_bytes"), output.index("BE_CLEANUP=PASS"))
+
+    def test_failed_deployment_reports_no_storage_numbers(self):
+        r = self.runner("build")
+        self.assertEqual(self.run_deployment(r)[1].count("BE_CLEANUP_STORAGE"), 0)
 
     def test_repeated_cleanup_is_idempotent(self):
         r = self.runner()
@@ -954,11 +1022,11 @@ esac
 class DnsPinHealthTests(unittest.TestCase):
     """Real Deployment.health() and the real verify-backend-mqtt.sh; only docker and curl are fake binaries."""
 
-    def health(self, extra_hosts):
+    def health(self, extra_hosts, curl="echo '{\"status\":\"UP\"}'", **kwargs):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp)
             (bin_dir / "docker").write_text(FAKE_DOCKER)
-            (bin_dir / "curl").write_text("#!/usr/bin/env bash\necho '{\"status\":\"UP\"}'\n")
+            (bin_dir / "curl").write_text("#!/usr/bin/env bash\n" + curl + "\n")
             for tool in ("docker", "curl"):
                 (bin_dir / tool).chmod(0o755)
             a, b, c, d = (int(n) for n in BROKER["ip"].split("."))
@@ -973,7 +1041,7 @@ class DnsPinHealthTests(unittest.TestCase):
                    "FAKE_EXTRA_HOSTS": "\n".join(extra_hosts), "MQTT_VERIFY_TIMEOUT_SECONDS": "0"}
             with patch.dict(os.environ, env), contextlib.redirect_stdout(out):
                 try:
-                    r.health("new", r.image)
+                    r.health("new", r.image, **kwargs)
                     return True, out.getvalue()
                 except deploy.DeployError:
                     return False, out.getvalue()
@@ -987,6 +1055,19 @@ class DnsPinHealthTests(unittest.TestCase):
         self.assertIn("dns_pin=OK " + PIN, output)
         self.assertIn("BACKEND_MQTT=PASS", output)
 
+    def test_http_only_check_of_unpinned_previous_backend_reports_mqtt_unverified(self):
+        ok, output = self.health(["other.example:10.0.0.1"], fresh=False, verify_mqtt=False)
+        self.assertTrue(ok, output)
+        self.assertIn("BACKEND_HTTP=PASS", output)
+        self.assertIn("BACKEND_MQTT=UNVERIFIED", output)
+        self.assertNotIn("MQTT_HEALTH", output)
+        self.assertNotIn("BACKEND_MQTT=PASS", output)
+        for curl in ("exit 22", "echo '{\"status\":\"DOWN\"}'"):
+            with self.subTest(curl=curl):
+                ok, output = self.health(["other.example:10.0.0.1"], curl=curl, fresh=False, verify_mqtt=False)
+                self.assertFalse(ok, output)
+                self.assertNotIn("BACKEND_HTTP=PASS", output)
+
     def test_missing_or_wrong_pin_fails_deployment_health(self):
         for hosts, reason in ((["other.example:10.0.0.1"], "DNS_PIN=MISSING"),
                               ([BROKER["host"] + ":103.48.81.200"], "DNS_PIN=MISSING")):
@@ -998,6 +1079,7 @@ class DnsPinHealthTests(unittest.TestCase):
 
 
 PROJECT = "abcdefghijklmnopqrst"
+E5BD = "e5bd00d113ada5e41ccd31148e73124d64587e7b"
 POOLER = "aws-0-ap-southeast-1.pooler.supabase.com"
 
 
@@ -1008,6 +1090,7 @@ class PreflightHarness(deploy.Deployment):
         super().__init__(config, SHA)
         self.containers, self.history, self.runtime, self.calls = containers, history, runtime, []
         self.pin_text = PIN_FILE.read_text()  # the tracked release pin unless a test replaces it
+        self.files, self.policy, self.http_ok = ("V1__base.sql", "V53__endpoint_zone_order.sql"), {}, True
 
     def docker(self, *args, **kwargs):
         self.calls.append(args)
@@ -1029,10 +1112,10 @@ class PreflightHarness(deploy.Deployment):
     def extract_release(self, repo):
         migrations = self.release / "src/main/resources/db/migration"
         migrations.mkdir(parents=True)
-        for name in ("V1__base.sql", "V53__endpoint_zone_order.sql"):
+        for name in self.files:
             (migrations / name).write_text("SELECT 1;")
         (self.release / "deploy").mkdir()
-        (self.release / "deploy/migration-policy.json").write_text("{}")
+        (self.release / "deploy/migration-policy.json").write_text(json.dumps(self.policy))
         if self.pin_text is not None:
             (self.release / "deploy/mqtt-broker.conf").write_text(self.pin_text)
 
@@ -1043,8 +1126,14 @@ class PreflightHarness(deploy.Deployment):
     def flyway(self, goal, *, pending=False):
         self.calls.append(("flyway", goal))
 
-    def health(self, container, image, *, legacy=False, fresh=True):
-        self.calls.append(("health", container, image, legacy, fresh))
+    def health(self, container, image, *, legacy=False, fresh=True, verify_mqtt=True):
+        self.calls.append(("health", container, image, legacy, fresh, verify_mqtt))
+        self.log("BACKEND_HTTP=PASS" if self.http_ok else "BACKEND_HTTP=FAIL")
+        deploy.require(self.http_ok, "HTTP readiness timeout")
+        # verify-backend-mqtt.sh step 2: the container's ExtraHosts must hold the release pin.
+        hosts = self.inspect(container)["HostConfig"].get("ExtraHosts") or []
+        deploy.require(not verify_mqtt or self.broker["host"] + ":" + self.broker["ip"] in hosts,
+                       "Command failed: bash exit=1 (MQTT_HEALTH=FAIL DNS_PIN=MISSING)")
 
 
 class RealPreflightTests(unittest.TestCase):
@@ -1076,6 +1165,7 @@ class RealPreflightTests(unittest.TestCase):
                         {"installed_rank": 2, "version": "53", "checksum": 2, "success": True}]
         self.runtime = {"active_executions": 0, "pending_commands": 0, "enabled_schedules": 0,
                         "awaiting_analysis": 0, "sync_requests": []}
+        self.files, self.policy, self.http_ok = ("V1__base.sql", "V53__endpoint_zone_order.sql"), {}, True
 
     def preflight(self, mode=0o600):
         env_path = Path(self.config["env_file"])
@@ -1083,13 +1173,32 @@ class RealPreflightTests(unittest.TestCase):
         env_path.chmod(mode)
         Path(self.config["state_dir"]).mkdir(exist_ok=True)
         r = PreflightHarness(self.config, self.containers, self.history, self.runtime)
-        r.pin_text = self.pin_text
+        r.pin_text, r.files, r.policy, r.http_ok = self.pin_text, self.files, self.policy, self.http_ok
+        out = io.StringIO()
         with patch.object(deploy.socket, "gethostname", return_value="vps-test"), \
                 patch.object(deploy.shutil, "which", return_value="/usr/bin/tool"), \
                 patch.object(deploy.shutil, "disk_usage", return_value=SimpleNamespace(free=10**12)), \
-                contextlib.redirect_stdout(io.StringIO()):
-            r.preflight()
+                contextlib.redirect_stdout(out):
+            try:
+                r.preflight()
+            finally:
+                r.output = out.getvalue()
         return r
+
+    def hand_recreated_e5bd00d(self):
+        """Production on 2026-11-03: hsmibot-be recreated by hand from e5bd00d (no labels, no broker pin),
+        operator-verified bootstrap image/schema 54, V55 pending."""
+        old = container("0123456789abcdef", "hsmibot-be:" + E5BD, labels={})
+        old["HostConfig"]["ExtraHosts"] = ["other.example:10.0.0.1"]
+        self.containers["old"] = old
+        self.config.update(bootstrap_old_image="hsmibot-be:" + E5BD, bootstrap_old_schema="54")
+        self.history.append({"installed_rank": 3, "version": "54", "checksum": 3, "success": True})
+        self.files = ("V1__base.sql", "V53__endpoint_zone_order.sql", "V54__safety_evaluation.sql", "V55__map_key_sequences.sql")
+        digest = hashlib.sha256(b"SELECT 1;").hexdigest()
+        self.policy = {"V54__safety_evaluation.sql": {"sha256": digest, "backward_compatible": True,
+                                                      "compatible_from": ["50", "51", "52", "53"]},
+                       "V55__map_key_sequences.sql": {"sha256": digest, "backward_compatible": True,
+                                                      "compatible_from": ["50", "51", "52", "53", "54"]}}
 
     def refused(self, message, **kwargs):
         with self.assertRaises(deploy.DeployError) as error:
@@ -1100,7 +1209,8 @@ class RealPreflightTests(unittest.TestCase):
         r = self.preflight()
         self.assertEqual((r.expected_version, r.pending, r.rollback_safe, r.previous_schema), ("53", [], True, "53"))
         self.assertEqual(r.broker, BROKER)
-        self.assertIn(("health", "0123456789abcdef", "hsmibot-be:ba45991", True, False), r.calls)
+        self.assertTrue(r.previous_restorable)  # pinned bootstrap Backend: full MQTT check, rollback target
+        self.assertIn(("health", "0123456789abcdef", "hsmibot-be:ba45991", True, False, True), r.calls)
         self.assertEqual([c[1] for c in r.calls if c[0] == "flyway"], ["info", "validate"])
         self.assertIn(SECRET, r.secrets)
         self.assertFalse(any(SECRET in json.dumps(c) for c in r.calls))
@@ -1171,6 +1281,49 @@ class RealPreflightTests(unittest.TestCase):
     def test_busy_runtime_holds_deployment_before_any_change(self):
         self.runtime["active_executions"] = 1
         self.refused("NO-GO runtime admission: active_executions")
+
+    def test_hand_recreated_bootstrap_backend_without_pin_passes_with_http_only_and_no_rollback_target(self):
+        self.hand_recreated_e5bd00d()
+        r = self.preflight()
+        self.assertEqual((r.previous_schema, r.expected_version, r.pending, r.rollback_safe), ("54", "55", ["55"], True))
+        self.assertFalse(r.previous_restorable)
+        self.assertIn(("health", "0123456789abcdef", "hsmibot-be:" + E5BD, True, False, False), r.calls)
+        self.assertIn("PREVIOUS_MQTT=UNVERIFIED reason=dns_pin_missing", r.output)
+        self.assertEqual([c[1] for c in r.calls if c[0] == "flyway"], ["info", "validate"])
+        self.assertTrue(any(c[0] == "psql" for c in r.calls))  # runtime admission still read
+        spec = deploy.clone_spec(r.old, IMAGE_CONFIG, r.image, SHA, r.env, r.broker, r.expected_version)
+        self.assertIn(PIN, spec["HostConfig"]["ExtraHosts"])  # the candidate always gets the pin
+
+    def test_unpinned_backend_of_another_image_is_refused_before_any_check(self):
+        self.hand_recreated_e5bd00d()
+        self.containers["old"]["Config"]["Image"] = "hsmibot-be:" + "f" * 40
+        self.refused("Previous image schema is unknown")
+
+    def test_unpinned_backend_created_by_this_deployer_still_fails_mqtt_health(self):
+        # Only the bootstrap path is relaxed: a labelled deployment generation must keep its pin.
+        self.hand_recreated_e5bd00d()
+        self.containers["old"]["Config"]["Labels"].update({"com.hsmibot.schema": "54", "com.hsmibot.readiness": "v1"})
+        self.refused("DNS_PIN=MISSING")
+
+    def test_unpinned_bootstrap_backend_keeps_http_admission_and_migration_gates(self):
+        for change, message in (("http", "HTTP readiness timeout"),
+                                ("busy", "NO-GO runtime admission: active_executions"),
+                                ("unreviewed", "lacks checksum-bound compatibility review: V55__map_key_sequences.sql"),
+                                ("schema", "Migration not reviewed against previous image schema 53")):
+            with self.subTest(change=change):
+                self.setUp()
+                self.hand_recreated_e5bd00d()
+                if change == "http":
+                    self.http_ok = False
+                elif change == "busy":
+                    self.runtime["active_executions"] = 1
+                elif change == "unreviewed":
+                    del self.policy["V55__map_key_sequences.sql"]
+                else:  # bootstrap schema older than V55's reviewed range would need V54 pending
+                    self.history.pop()
+                    self.config["bootstrap_old_schema"] = "53"
+                    self.policy["V54__safety_evaluation.sql"]["compatible_from"] = ["52"]
+                self.refused(message)
 
     def test_pending_migration_needs_checksum_bound_review(self):
         self.history.pop()

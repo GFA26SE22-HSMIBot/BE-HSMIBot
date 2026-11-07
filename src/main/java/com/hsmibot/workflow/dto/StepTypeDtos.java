@@ -22,11 +22,11 @@ public final class StepTypeDtos {
 
     @Schema(name = "StepFieldView", description = "Một trường trong schema tham số Action.")
     public record StepFieldView(
-        @Schema(description = "Tên trường JSON.", example = "endpoint_id") String name,
+        @Schema(description = "Tên trường JSON trong staticConfig; MOVE_TO_POINT dùng endpointKey và maxSpeed.", example = "endpointKey") String name,
         @Schema(description = "Kiểu JSON.", example = "string") String type,
         @Schema(description = "Có bắt buộc hay không.", example = "true") boolean required,
         @Schema(description = "Các giá trị được chấp nhận, nếu là enum.", example = "[\"ZIGZAG\",\"WALL_FOLLOWING\"]") List<String> allowedValues,
         @Schema(description = "Giá trị nhỏ nhất, nếu có.", example = "0.01") Double minimum,
-        @Schema(description = "Giá trị lớn nhất, nếu có.", example = "2.0") Double maximum,
+        @Schema(description = "Giá trị lớn nhất, nếu có; maxSpeed không vượt quá 0,2 m/s.", example = "0.2") Double maximum,
         @Schema(description = "Độ dài tối đa, nếu có.", example = "500") Integer maxLength) {}
 }

@@ -55,12 +55,12 @@
 1. **BE gửi các Robot step theo lô, Robot báo kết quả từng step.** Ở Robot step đầu tiên, BE tạo `GatewayCommand` cho mọi Robot step còn lại **tới `CHECK_IF` kế tiếp** và gửi chung một message MQTT `WORKFLOW` (expiry 1 s, gửi lại mỗi `MQTT_RETRY_SECONDS` = 5 s tới khi có `COMMAND_ACK`). Robot xếp hàng, chạy **lần lượt** và gửi `STEP_RESULT` **cho từng step**. Sau `CHECK_IF`, BE gửi lô `WORKFLOW` tiếp theo (nhánh đúng + phần còn lại của luồng). Mẫu "tuần tra gặp người → chạy nhánh → tuần tra tiếp": E5. Chi tiết: E6, I3.
 2. **Mission có `MOVE_TO_POINT` không còn cần Sync Now.** BE resolve `endpointKey` từ **DB** (Endpoint `ACTIVE` trên Map `READY` của House) lúc start. Robot chỉ kiểm tra goal là **ô FREE trên map chính thức** (`target_permitted`), không còn đối chiếu World Model. BE **không còn** trả `ROBOT_CONFIGURATION_NOT_APPLIED` / `MAP_MISMATCH` khi start. Sync vẫn chặn start khi đang `SYNCING` (`CONFIG_SYNC_IN_PROGRESS`).
 3. **Sync Now vẫn có code ở cả ba repo** (BE V48 + API, Robot worker trong FULL Gateway, Web panel trong SLAM Studio): MQTT chỉ mang **notification nhỏ**, Robot tải snapshot và ACK qua **HTTPS** bằng `X-Robot-Gateway-Key`. Hiện Sync chỉ cập nhật World Model (metadata), **không** là điều kiện navigation. Chưa nghiệm thu live (V48, ACL broker, cấu hình Pi: **UNVERIFIED**).
-4. **Navigation Ready** cần: START Pose hợp lệ trên Pi, AMCL ACTIVE, operator xác nhận localization (`/full/verify_localization`), và BE bật `MQTT_NAVIGATION_ENABLED` + `MQTT_NAVIGATION_AUTHORITY_UNTIL` (≤ 24 h).
+4. **Navigation Ready** cần: START Pose hợp lệ trên Pi, AMCL ACTIVE, localization đã xác minh trong phiên Gateway hiện tại (`/full/verify_localization`), và BE bật `MQTT_NAVIGATION_ENABLED`. **Không còn** cửa sổ authority 24 h ở cả hai phía: `MQTT_NAVIGATION_AUTHORITY_UNTIL` trên BE và `authority-full-review.json` trên Pi không còn được đọc cho profile FULL (profile WAIT-only/C8 vẫn giữ review file của nó).
 5. **Zone trên Robot chỉ là metadata ngữ nghĩa.** `KEEP_OUT`/`SPEED`/`NO_STOP` **không** được áp vào Nav2 costmap và **không** được dùng khi admission. Zone không chặn chuyển động vật lý.
 6. **`PATROL_ZONE` tuần tra theo Endpoint của Zone (code ở branch `feat/patrol-zone-endpoints` của BE + Robot, chưa nghiệm thu live).** BE lấy các Endpoint `ACTIVE` đã **gán cho Zone** (quan hệ `endpoint.zone_id` + `zone_sequence_no`, cấu hình qua `PUT /api/maps/{mapId}/zones/{zoneId}/endpoints`) theo đúng thứ tự, rồi gửi danh sách pose trong một `COMMAND`; hình dạng Zone không ảnh hưởng. Robot không nhận polygon: chạy lần lượt từ Endpoint đầu tới cuối rồi về Endpoint đầu; tại mỗi Endpoint đọc cảm biến một lần và kiểm tra người, có người thì chụp một ảnh BEST_SHOT, upload rồi tuần tra tiếp. Kiểu ZIGZAG/WALL_FOLLOWING (`pathPattern`, `coverageRequired`) đã bỏ. Chi tiết: E7. **FE editor chưa cập nhật** (J16). `DOCK` vẫn chưa thực thi được (FE ẩn; start → `409 WORKFLOW_ACTION_NOT_EXECUTABLE`).
 7. **BE và FE chưa kiểm tra occupancy FREE cho Endpoint; Robot thì có** (khi Sync và khi admission navigation). Endpoint trên ô OCCUPIED/UNKNOWN: Sync thất bại `WAYPOINT_INVALID`, còn `MOVE_TO_POINT` tới đó bị Robot từ chối khi admission (`FULL_ADMISSION_FAILED` nội bộ; BE nhận `STEP_RESULT.error = "ROS_PUBLICATION_UNCERTAIN"`, xem D3 bước 6).
 8. **Khoảng trống BE ↔ Robot (cần xử lý):** (a) Robot từ chối `WORKFLOW` > 32 command hoặc > 32 KB, BE **chưa** giới hạn; (b) một step lỗi làm Robot hủy các step còn lại trong lô (`PREVIOUS_STEP_FAILED`), nên Task `required = false` không giúp chạy tiếp Robot step cùng lô. *(Đã sửa: lỗi khi tạo lô sau `CHECK_IF` không còn làm mất `STEP_RESULT` — xem E6.)*
-9. **`/api/step-types` vẫn mô tả sai field NAVIGATE** (`endpoint_id`, `max_speed` 0.01–2.0) so với handler (`endpointKey`, `maxSpeed` ≤ 0.20). FE phải theo handler (E3).
+9. **Contract NAVIGATE đã thống nhất:** `/api/step-types`, validator và Workflow handler dùng `endpointKey` và `maxSpeed` (0,01–0,20 m/s). Khi Backend gửi MQTT tới Robot, lớp transport mới chuyển thành `endpoint_id` và `max_speed`.
 10. **Realtime cho FE qua STOMP** (`/ws`, `/topic/houses/{houseId}/{robot|missions|alerts}`) — xem H4. REST vẫn là nguồn sự thật; STOMP chỉ để cập nhật UI.
 11. **MQTT chỉ còn v2.** BE runtime và Robot gateway đều dùng `schemaVersion: 2`, topic `hsmibot/v2/robots/hsmibot/*`. BE `MQTT_TOPIC_PREFIX` là **đầy đủ** `hsmibot/v2/robots/hsmibot`, còn Robot `topic_prefix` là `hsmibot/v2` và code tự nối `/robots/hsmibot/`.
 
@@ -536,7 +536,7 @@ Mọi Step: `schemaVersion` (nếu có) phải bằng `1`; `inputContract`/`outp
 | PUSH_ALERT | `{"schemaVersion":1,"alertType":"PERSON_DETECTED","severity":"HIGH","message":"..."}` | `alertType` `[A-Z0-9_]`; `message` ≤ 1000; `recipientScope` chỉ `HOUSE_MEMBERS` | Form | MissionEvent + Alert IN_APP | — | `{action:"PUSH_ALERT", alert_id, mission_event_id, recipients}` |
 | CHECK_IF | `{"schemaVersion":1,"leftOperand":"detected","operator":"EQ","rightOperand":true,"onTrue":"CONTINUE","onFalse":"END"}` | `operator` `EQ/NE/GT/GTE/LT/LTE/IN/NOT_IN`; target `CONTINUE/END/FAIL/<tên Step sau>/step:<id>`; chỉ nhảy tiến | Form | Đánh giá trong transaction | — | output Backend |
 
-**Lưu ý FE:** `GET /api/step-types` hiện mô tả `MOVE_TO_POINT`/`DOCK` bằng `endpoint_id`, `max_speed` 0.01–2.0… — **không khớp** handler. FE phải dùng bảng trên. (BE cần sửa catalog — K13.) Riêng `PATROL_ZONE` đã đúng handler: `zoneKey`, `maxSpeed` (≤ 0.2), `sensors`.
+**Lưu ý FE:** `GET /api/step-types` là nguồn contract cho Workflow editor. `MOVE_TO_POINT` dùng `endpointKey` và `maxSpeed` (0,01–0,20 m/s); `DOCK` dùng `dockEndpointKey`. Chỉ payload MQTT tới Robot dùng tên transport `endpoint_id`/`max_speed`.
 
 ### E4. Workflow tham chiếu Zone/Endpoint như thế nào
 
@@ -944,7 +944,9 @@ Mã lỗi Robot có thể gửi: `CONFIG_INVALID`, `SCHEMA_UNSUPPORTED`, `MAP_MI
 - Endpoint: WebSocket thuần `/ws` (không SockJS), origin theo cấu hình allowed origins của auth. Heartbeat 10 s / 10 s.
 - `CONNECT` phải có header `Authorization: Bearer <JWT>` (hoặc `access-token: <JWT>`); thiếu/sai → `UNAUTHORIZED`.
 - `SUBSCRIBE` chỉ cho `/topic/houses/{houseId}/robot`, `/topic/houses/{houseId}/missions`, `/topic/houses/{houseId}/alerts`, và người dùng phải là thành viên House (`FORBIDDEN` nếu không).
-- `SEND` qua WebSocket/STOMP: Mở riêng đích `/app/houses/{houseId}/teleop` cho lệnh lái Teleop thời gian thực (FE gửi `{ linearX, angularZ, robotId? }`). Backend xác thực quyền thành viên qua JWT CONNECT và forward tức thời ra MQTT `hsmibot/v2/robots/hsmibot/teleop`. Mọi đích SEND khác vẫn chặn bằng `CLIENT_SEND_DENIED`. Lệnh REST tương đương: `POST /api/houses/{houseId}/teleop`.
+- `SEND` qua WebSocket/STOMP: Mở riêng đích `/app/houses/{houseId}/teleop` cho lệnh lái Teleop thời gian thực. Payload Teleop là `{ linearX, angularZ, robotId?, sessionId, sequence }` — `sessionId` (1..64 ký tự) và `sequence` (tăng dần, ≥ 0) **bắt buộc** ở cả STOMP và REST. Backend xác thực quyền thành viên qua JWT CONNECT và forward tức thời ra MQTT `hsmibot/v2/robots/hsmibot/teleop`. Mọi đích SEND khác vẫn chặn bằng `CLIENT_SEND_DENIED`. FE Web dùng đường REST `POST /api/houses/{houseId}/teleop` để nhận được lỗi fail-closed; chỉ REST trả về mã lỗi.
+- Teleop fail-closed: Backend **không** trả `2xx` nếu không publish được. `409 TELEOP_SESSION_BUSY` (Robot đang do phiên khác điều khiển), `409 TELEOP_SEQUENCE_REPLAY` (lệnh cũ/trùng), `409 ROBOT_BUSY` (đang có Mission), `503 TELEOP_UNAVAILABLE` (kênh MQTT chưa sẵn sàng), `400 VELOCITY_LIMIT_EXCEEDED`. Lệnh STOP (`linearX=0, angularZ=0`) luôn được nhận: không bị chặn bởi sequence, phiên khác hay Mission đang chạy, và giải phóng quyền điều khiển.
+- `GET /api/houses/{houseId}/teleop/status?sessionId=...` trả ACK mới nhất Robot gửi về: `{sessionId, sequence, accepted, status, observedAt}`; `status = "PENDING"` khi chưa có ACK.
 - Payload `RealtimeEvent{eventId, eventType, timestamp, houseId, missionId, robotId, data}`. Sự kiện Mission/Alert được gửi **sau commit**.
 
 | Kênh | `eventType` | `data` |
@@ -978,7 +980,8 @@ Prefix `P = hsmibot/v2/robots/hsmibot`.
 | `P/step-results` | Robot | BE | 1 | — | `STEP_RESULT` | Kết quả step |
 | `P/result-acks` | BE | Robot | 1 | 86400 s | `RESULT_ACK` | BE đã commit kết quả |
 | `P/cancels` | BE | Robot | 1 | 10 s | `CANCEL` | Hủy step |
-| `P/teleop` | BE | Robot | 0 hoặc 1 | 1 s | `TELEOP` | Lệnh lái di chuyển tức thời (vận tốc dài tiến/lùi và vận tốc góc xoay) |
+| `P/teleop` | BE | Robot | 1 | 1 s | `TELEOP` | Lệnh lái di chuyển tức thời (vận tốc dài tiến/lùi và vận tốc góc xoay) |
+| `P/teleop-acks` | Robot | BE | 1 | — | `TELEOP_ACK` | Robot đã nhận/từ chối một mẫu Teleop |
 | `P/telemetry` | Robot (principal telemetry) | BE | 0 (BE subscribe QoS 0) | 5 s | `TELEMETRY` | Trạng thái hiển thị |
 | `P/config-sync/requests` | BE | Robot (FULL) | 1 | 30 s | `CONFIG_SYNC_REQUEST` | Chuông báo Sync Now |
 
@@ -1071,6 +1074,82 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 
 `pose`, `batteryMillivolts`, `navigation` bắt buộc có key nhưng có thể `null`; `plan` tùy chọn (2..32 điểm `[x,y]`). Pose lấy từ `/amcl_pose`, plan từ `/plan`.
 
+**TELEOP / TELEOP_ACK**
+
+```json
+{"schemaVersion":2,"type":"TELEOP","robotId":"hsmibot","sessionId":"web-7a8f9c20","sequence":12,
+ "sentAt":"2026-11-06T04:21:07.482Z","expiresAt":"2026-11-06T04:21:07.832Z",
+ "linear":{"x":0.15,"y":0.0,"z":0.0},"angular":{"x":0.0,"y":0.0,"z":0.0}}
+```
+
+```json
+{"schemaVersion":2,"type":"TELEOP_ACK","robotId":"hsmibot","sessionId":"web-7a8f9c20","sequence":12,
+ "accepted":true,"status":"ACTIVE","acceptedAt":"2026-11-06T04:21:07.500Z"}
+```
+
+Khóa phải khớp **chính xác** tập trên (Gateway từ chối `INVALID_TELEOP` nếu thừa/thiếu). `linear.y`, `linear.z`,
+`angular.x`, `angular.y` phải bằng 0. `expiresAt − sentAt` ≤ 0,5 s (Backend đặt 350 ms); mẫu hết hạn hoặc
+lệch đồng hồ bị từ chối (`EXPIRED_TELEOP`) — Pi và Backend **phải** đồng bộ NTP.
+
+`status` của ACK: `ACTIVE`, `STOPPED`, hoặc một mã từ chối (`TELEOP_SESSION_BUSY`,
+`TELEOP_SEQUENCE_REPLAY`, `TELEOP_NOT_READY_OR_NAVIGATION_ACTIVE`, `EXECUTION_AUTHORITY_OR_CLOCK_LOST`,
+`INVALID_TELEOP*`, `EXPIRED_TELEOP`, `QOS_OR_RETAIN_REJECTED`).
+
+Đường đi velocity: Gateway publish `geometry_msgs/Twist` lên `/full/cmd_vel_nav` — **cùng** đường an toàn
+với Nav2: `velocity_smoother` → `collision_monitor` → `/full/cmd_vel_safe` → `minimal_motor_bridge`
+(`NavigationGate`) → `/full/set_motor` → RRC. Cùng một motor lease, cùng watchdog, cùng STOP.
+
+**Loại trừ theo ACTIVE motion ownership, không theo readiness.** Cả TELEOP và NAVIGATE đều sẵn sàng sau
+một lần `./scripts/robot-up`; chỉ bên **đang giữ quyền chuyển động** mới chặn bên kia:
+
+| Điều kiện | Chặn bên kia? |
+|---|---|
+| Nav2 READY/IDLE (graph, lifecycle, AMCL đã verify), không có goal | **Không** chặn TELEOP |
+| TELEOP đã khởi tạo nhưng không có mẫu nào trong cửa sổ 350 ms | **Không** chặn NAVIGATE |
+| Mission `QUEUED` (chưa gửi gì cho Robot) | **Không** chặn TELEOP |
+| Mission `RUNNING` / `CANCEL_REQUESTED` / `RECONCILING` | Chặn TELEOP (`409 ROBOT_BUSY`) |
+| `FullRos.active` / `local` / `patrol` ≠ None, hoặc `execution.idle()` false | Chặn TELEOP (`TELEOP_NOT_READY_OR_NAVIGATION_ACTIVE`) |
+| `teleop_session` ≠ None (trong cửa sổ 350 ms) | Chặn NAVIGATE — Gateway **hoãn** dispatch, không fail Mission |
+
+Khi TELEOP đang ACTIVE, `FullEngine.dispatchable()` trả false qua `ros.idle()` nên step NAVIGATE **vẫn ở
+trạng thái `RECEIVED` và được thử lại mỗi tick 50 ms**, không bị đánh FAILED. Sau khi quyền được giải phóng
+(STOP, hết cửa sổ, completion, cancellation), bên còn lại dùng được ngay ở tick kế tiếp — **không** cần
+restart ROS, Gateway hay Motor Bridge. Một Nav2 execution FAILED chỉ latch Nav2 (`FullRos.faulted` →
+`ready()` false, Mission sau bị chặn tới `clear_fault()`); **TELEOP vẫn lái được** vì `teleop()` không đọc
+latch đó.
+
+TELEOP **không** phụ thuộc AMCL: `teleop()` chỉ gọi `graph_ready()` (motor chain, Collision Monitor,
+velocity_smoother, RRC, không có publisher velocity lạ), **không** gọi `ready()`/`localization.ready()`.
+Hệ quả phải biết: lái thủ công khi localization chưa verify thì **không có geofence theo bản đồ** —
+an toàn lúc đó chỉ dựa vào Collision Monitor và `NavigationGate`. Geofence
+(`configuration.navigation_permitted`) chỉ áp cho goal NAVIGATE.
+
+STOP là STOP chung: một mẫu TELEOP bằng 0 luôn được nhận và nếu đang có Nav2 execution thì **cancel** nó
+(`lease '{}'` zero motor trước, rồi `stop_cleanly`). Nó **không** cấp quyền TELEOP cho ai — trả `STOPPED`.
+Vì vậy FE Web chỉ gửi lệnh 0 khi (a) người vận hành bấm DỪNG KHẨN CẤP / Space, hoặc (b) trang đang thực sự
+giữ TELEOP; rời trang, mất focus hay rê chuột khỏi D-Pad **không** gửi STOP và do đó không huỷ Mission.
+
+Deadman: một mẫu được admit cấp quyền di chuyển 350 ms. Gateway tự gia hạn motor lease ở 20 Hz trong cửa sổ
+đó (lease deadline 250 ms, dưới `NavigationGate.LEASE_SECONDS` 0,3 s) nên nhiễu mạng không làm lease hết hạn
+giữa chừng; hết cửa sổ thì publish lease rỗng + `Twist` 0 → motor về 0. Mất kết nối MQTT, STOP, hoặc Gateway
+đóng cũng đưa output về 0.
+
+Giới hạn vận tốc (`linear.x`):
+
+| Lớp | Giá trị | Ghi chú |
+|---|---|---|
+| FE slider | 0,05–0,20 m/s | Trần vận hành; mặc định khởi tạo 0,15 m/s (kéo về 0,10 cho lần kiểm thử motor đầu tiên) |
+| BE `TeleopRequest` + `TeleopService` | ±0,50 m/s | Trần cơ khí (hard ceiling) |
+| Gateway `validate_teleop` | ±0,50 m/s | Trần cơ khí |
+| Gateway `FullRos.teleop` | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Từ chối mẫu vượt giới hạn cấu hình |
+| `velocity_smoother` | ±0,50 m/s | Trần cơ khí, đối xứng |
+| `NavigationGate` (motor bridge) | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Clamp mọi lệnh motor, kể cả Nav2 |
+| Nav2 `FollowPath` (DWB) | 0,20 m/s | Chỉ áp cho Mission |
+
+`angular.z` giới hạn ±0,50 rad/s ở mọi lớp. Nâng trần vận hành lên 0,50 m/s **chỉ** sau khi có số đo
+motor/encoder thực tế; `HSMIBOT_MAX_LINEAR_SPEED` nhận giá trị trong `[0.05, 0.5]` và process từ chối khởi
+động nếu ngoài khoảng.
+
 ### I4. Tương thích & rủi ro
 
 | Hạng mục | Kết luận |
@@ -1125,7 +1204,7 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 | K11 | Robot status/telemetry | `RobotTelemetryService` | — |
 | K12 | Execution & StepResult | `MissionExecutionService` (`dispatchWorkflow`), `workflow/mqtt/*` (`MqttCommandService.prepare`, `MqttContract.workflow`) | **P0:** giới hạn lô `WORKFLOW` ≤ 32 command / 32 KB như Robot. (Lỗi `prepare()` khi tạo lô sau `CHECK_IF`: đã xử lý — fail step khi tới lượt, `STEP_RESULT` vẫn được ACK.) |
 | K13 | Step catalog | `StepTypeCatalogService` | P1: sửa field `MOVE_TO_POINT`/`DOCK` (`endpointKey`, `maxSpeed` ≤ 0.2, `dockEndpointKey`); `PATROL_ZONE` đã đúng |
-| K14 | Deploy | Merge PR → CI chạy lại → cổng `BE_VPS_DEPLOY_ENABLED` (mặc định tắt) → `deploy/deploy_backend.py` (runbook `deploy/README.md`). Các bước: preflight chỉ đọc (admission: không Mission chạy/command chờ/schedule bật) → build image → `pg_dump --schema=public` → Flyway migrate theo `deploy/migration-policy.json` → dừng container cũ, giữ lại để rollback, rồi tạo container mới → readiness `/actuator/health/readiness` (gồm DB) + MQTT `GRANTED`; pin DNS broker luôn đặt từ `deploy/mqtt-broker.conf`, `MQTT_URI` phải là `ssl://` tới đúng host/cổng đó. Lỗi sau cutover chỉ rollback khi migration tương thích; DB không bao giờ tự rollback. Sau `DEPLOY_SUCCESS` (và chỉ khi đó) tự xóa container `hsmibot-be.previous-*` cũ hơn bản previous cùng image không còn dùng, chỉ khi có đủ label/tên/trạng thái do deploy ghi; luôn giữ bản hiện tại + previous (rollback), không `-f`/prune/xóa volume; lỗi cleanup chỉ `BE_CLEANUP_WARNING`, không rollback; tắt bằng `cleanup_enabled: false` (runbook §8). Flyway lúc khởi động app vẫn tắt (`FLYWAY_ENABLED=false`) | **P0 (vận hành):** cài đặt VPS một lần (`/etc/hsmibot/deploy.json`, `.env` 0600, chạy `DEPLOY_PREFLIGHT_ONLY=1`) cần phê duyệt riêng; trước khi bật cổng, migration vẫn áp thủ công có backup. Mỗi migration mới cần entry policy (CI kiểm tra). Production đã ở V53 (người dùng xác nhận 2026-11-03); cấu hình `MQTT_ROBOT_DATABASE_ID`, `ROBOT_GATEWAY_SHARED_SECRET`, ACL có topic config-sync (UNVERIFIED) |
+| K14 | Deploy | Merge PR → CI chạy lại → cổng `BE_VPS_DEPLOY_ENABLED` (mặc định tắt) → `deploy/deploy_backend.py` (runbook `deploy/README.md`). Các bước: preflight chỉ đọc (admission: không Mission chạy/command chờ/schedule bật) → build image → `pg_dump --schema=public` → Flyway migrate theo `deploy/migration-policy.json` → dừng container cũ, giữ lại để rollback, rồi tạo container mới → readiness `/actuator/health/readiness` (gồm DB) + MQTT `GRANTED`; pin DNS broker luôn đặt từ `deploy/mqtt-broker.conf`, `MQTT_URI` phải là `ssl://` tới đúng host/cổng đó. Lỗi sau cutover chỉ rollback khi migration tương thích và container cũ có pin DNS (container tạo tay thiếu pin, chỉ chấp nhận qua `bootstrap_old_image`: preflight kiểm HTTP, in `PREVIOUS_MQTT=UNVERIFIED`, container mới vẫn phải PASS MQTT, rollback tự động tắt); DB không bao giờ tự rollback. Không tạo lại `hsmibot-be` bằng tay. Sau `DEPLOY_SUCCESS` (và chỉ khi đó) tự xóa container `hsmibot-be.previous-*` cũ hơn bản previous cùng image không còn dùng, chỉ khi có đủ label/tên/trạng thái do deploy ghi; luôn giữ bản hiện tại + previous (rollback), không `-f`/prune/xóa volume; lỗi cleanup chỉ `BE_CLEANUP_WARNING`, không rollback; tắt bằng `cleanup_enabled: false` (runbook §8). Flyway lúc khởi động app vẫn tắt (`FLYWAY_ENABLED=false`) | **P0 (vận hành):** cài đặt VPS một lần (`/etc/hsmibot/deploy.json`, `.env` 0600, chạy `DEPLOY_PREFLIGHT_ONLY=1`) cần phê duyệt riêng; trước khi bật cổng, migration vẫn áp thủ công có backup. Mỗi migration mới cần entry policy (CI kiểm tra). Production đã ở V53 (người dùng xác nhận 2026-11-03); cấu hình `MQTT_ROBOT_DATABASE_ID`, `ROBOT_GATEWAY_SHARED_SECRET`, ACL có topic config-sync (UNVERIFIED) |
 | K15 | KEEP_OUT/NO_STOP semantic | — | P1 **PROPOSED:** từ chối Endpoint enabled nằm trong `KEEP_OUT`/`NO_STOP` |
 | K16 | Realtime cho FE | `realtime/*` (`HouseRealtimePublisher`, `StompAuthChannelInterceptor`) | — |
 | K17 | Endpoint của Zone cho `PATROL_ZONE` | V52/V53, `Endpoint.zoneId/zoneSequenceNo`, `MappingService.setZoneEndpoints`, `ZoneEndpointResolver`, `PatrolZoneHandler` | Xong ở PR #45. **Vận hành:** V51–V53 phải được áp lên DB production **trước** khi deploy BE này (K14) |
@@ -1220,7 +1299,7 @@ IDs, key và tọa độ dưới đây là minh họa.
 | P0-10 | ~~Chặn `onDetect` khi `FACE_ANALYSIS_ENABLED=false`~~ — **xong** (PR #42) | BE | — |
 | P0-11 | ~~Quan hệ Zone–Endpoint có thứ tự (bảng + API + UI)~~ — **xong ở BE & FE** (UI gán/sắp xếp thứ tự Endpoint cho Zone trên SLAM Studio hoàn thiện; PR #45) | BE + FE | K17, J17 |
 | P0-12 | ~~Editor `PATROL_ZONE` theo contract mới và Cron Engine tự động dispatch~~ — **xong** (BE bật Cron Engine, tự khắc phục lỗi và tính lại kỳ chạy tiếp theo) | BE + FE | J16 |
-| P0-13 | ~~WebSocket Teleop Bridge (Web → BE WebSocket/STOMP → MQTT → ROS2 `/controller/cmd_vel`)~~ — **xong** (hỗ trợ phím WASD / D-Pad trên Web, giới hạn an toàn 0.20 m/s & 0.50 rad/s kèm watchdog 500ms) | FE + BE + Robot | I2, I3 |
+| P0-13 | ~~Teleop Bridge (Web → BE REST/STOMP → MQTT `P/teleop` → Gateway → `/full/cmd_vel_nav` → smoother/collision monitor → Motor Bridge)~~ — **xong ở mức code/test offline** (WASD / D-Pad, stream 10 Hz, session + sequence, deadman 350 ms, trần vận hành 0,20 m/s & 0,50 rad/s). **Chưa nghiệm thu motor thực tế.** | FE + BE + Robot | I2, I3 |
 
 ### P1 — Nên hoàn thiện
 
@@ -1311,7 +1390,7 @@ Không thiết kế multi-robot/fleet: hiện một Robot wire ID `hsmibot` ↔ 
 | `CONFIG_SYNC_IN_PROGRESS` | 409 | Start Mission khi đang SYNCING | Thử lại sau |
 | `ROBOT_MAP_UNAVAILABLE` | 409 | Sync khi Robot chưa gán Map READY; hoặc start `MOVE_TO_POINT` khi House không có Map READY | Import/kích hoạt Map |
 | ~~`ROBOT_CONFIGURATION_NOT_APPLIED`~~ | — | **Không còn được BE trả** (từ `d67e0de`) | FE bỏ thông điệp "nhấn Sync Now" |
-| `NAVIGATION_DISABLED` | 409 | Navigation authority tắt/hết hạn | Liên hệ operator |
+| `NAVIGATION_DISABLED` | 409 | `MQTT_NAVIGATION_ENABLED` đang tắt | Liên hệ operator |
 | `ROBOT_EXECUTION_UNAVAILABLE` | 503 | MQTT chưa bật cho Robot | — |
 | `WORKFLOW_NOT_ACTIVE` | 409 | Tạo Mission từ Workflow chưa ACTIVE | Activate Workflow |
 | `MISSION_PARAMETERS_DENIED` | 400 | Gửi `targetX`/`targetY` khi tạo Mission | Bỏ field |

@@ -43,12 +43,10 @@ public class MissionExecutionService {
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.MqttMediaCoordinator> mediaCoordinator;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
- public static final List<String> ACTIVE=List.of("QUEUED","RUNNING","PAUSED","CANCEL_REQUESTED","RECONCILING");
+ /** A Mission the Robot has already been given. QUEUED waits its turn and does not occupy the Robot. */
+ public static final List<String> EXECUTING=List.of("RUNNING","PAUSED","CANCEL_REQUESTED","RECONCILING");
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
- public void requireFree(Long robotId){
-  robots.lock(robotId).orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Không tìm thấy Robot."));
-  if(missions.existsByRobotRobotIdAndStatusIn(robotId,ACTIVE))throw error(409,"ROBOT_BUSY","Robot có Mission đang chờ, chạy hoặc cần đối soát.");
- }
+ public boolean executing(Long robotId){return missions.existsByRobotRobotIdAndStatusIn(robotId,EXECUTING);}
  public void initialize(Mission m,WorkflowView workflow){
   for(var def:workflow.tasks()){
    var task=new MissionTask();task.setMission(m);task.setWorkflowTask(definitions.getReferenceById(def.taskId()));
@@ -76,6 +74,23 @@ public class MissionExecutionService {
  public void start(Long accountId,Long id){
   var m=lock(id);control(accountId,m);
   if(!"QUEUED".equals(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Chỉ bắt đầu Mission QUEUED.");
+  if(executing(m.getRobot().getRobotId()))throw error(409,"ROBOT_BUSY","Robot đang chạy Mission khác.");
+  var head=missions.findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(m.getRobot().getRobotId(),"QUEUED");
+  if(head.isEmpty()||!id.equals(head.get().getMissionId()))throw error(409,"MISSION_QUEUE_BLOCKED","Mission này chưa tới lượt.");
+  run(m);
+ }
+ /** Starts the oldest QUEUED Mission once the Robot is idle. A Mission that cannot start is failed and the next one is tried. */
+ public void releaseQueue(Long robotId){
+  if(executing(robotId))return;
+  var head=missions.findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(robotId,"QUEUED");
+  if(head.isEmpty())return;
+  var m=lock(head.get().getMissionId());
+  if(!"QUEUED".equals(m.getStatus())||executing(robotId))return;
+  try{run(m);}
+  catch(com.hsmibot.common.api.ApiException e){if("QUEUED".equals(m.getStatus()))finish(m,"FAILED",e.getMessage());}
+ }
+ private void run(Mission m){
+  Long id=m.getMissionId();
   var enabled=steps.ordered(id).stream().filter(s->"PENDING".equals(s.getStatus())).toList();
   if(enabled.isEmpty())throw error(409,"WORKFLOW_NOT_EXECUTABLE","Mission không có Step thực thi.");
   var views=enabled.stream().map(this::view).toList();
@@ -89,7 +104,7 @@ public class MissionExecutionService {
   if(!robotSteps.isEmpty()&&(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId())))
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
   if(robotSteps.stream().anyMatch(v->robot(v).navigation())&&!mqtt.navigationAuthorized())
-   throw error(409,"NAVIGATION_DISABLED","Điều hướng MQTT chưa được cấp quyền có thời hạn.");
+   throw error(409,"NAVIGATION_DISABLED","Điều hướng MQTT chưa được bật.");
   if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
@@ -266,12 +281,13 @@ public class MissionExecutionService {
   realtime.missionStatus(m);
   cancelOutstanding(m); // the Robot still holds the rest of the workflow
   for(var s:steps.ordered(m.getMissionId()))if(!STEP_DONE.contains(s.getStatus())){s.setStatus("CANCELLED".equals(status)?"CANCELLED":"SKIPPED");s.setCompletedAt(now());}
-  if("COMPLETED".equals(status)){settleTasks(m);safety.onMissionCompleted(m);return;}
+  if("COMPLETED".equals(status)){settleTasks(m);safety.onMissionCompleted(m);releaseQueue(m.getRobot().getRobotId());return;}
   for(var t:tasks.findByMissionMissionIdOrderBySequenceNo(m.getMissionId()))if(!STEP_DONE.contains(t.getStatus())){t.setStatus(status);t.setCompletedAt(now());}
+  releaseQueue(m.getRobot().getRobotId());
  }
  @Transactional(readOnly=true) public com.hsmibot.mission.api.MissionDtos.View currentView(Long accountId,Long id){
   var m=missions.findById(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));control(accountId,m);
-  return new com.hsmibot.mission.api.MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getMissionType(),m.getPriority(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());
+  return new com.hsmibot.mission.api.MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());
  }
  @Schema(description="Step của Mission; input là definition snapshot, output là kết quả robot")
  public record StepDetail(Long id,Long taskId,Integer sequenceNo,String type,String action,String status,String inputData,String outputData,String errorMessage,LocalDateTime startedAt,LocalDateTime completedAt){}

@@ -198,7 +198,7 @@ class WorkflowIntegrationTest {
     }
 
     private WorkflowWrite workflow(String name) {
-        return new WorkflowWrite(name, null, "PATROL", false, Map.of());
+        return new WorkflowWrite(name, null, false, Map.of());
     }
 
     private TaskWrite task(String name) {
@@ -256,7 +256,6 @@ class WorkflowIntegrationTest {
         var req = new com.hsmibot.workflow.dto.WorkflowDtos.WorkflowCompositeWrite(
             "Tuần tra một chạm",
             "Mô tả quy trình",
-            "PATROL",
             false,
             true,
             Map.of(),
