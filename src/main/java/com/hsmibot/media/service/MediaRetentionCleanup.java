@@ -2,8 +2,6 @@ package com.hsmibot.media.service;
 
 import com.hsmibot.media.entity.Media;
 import com.hsmibot.media.repository.MediaRepository;
-import com.hsmibot.media.repository.MediaStorageOperationRepository;
-import com.hsmibot.media.repository.MediaUploadIntentRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,25 +30,21 @@ public class MediaRetentionCleanup {
     private static final Set<String> STEP_DONE = Set.of("COMPLETED", "FAILED", "CANCELLED", "SKIPPED");
     public record Report(int candidates, int deleted, int failed, boolean dryRun) {}
     private final MediaRepository media;
-    private final MediaUploadIntentRepository intents;
-    private final MediaStorageOperationRepository operations;
-    private final MediaStorage storage;
+    private final MediaService mediaService;
     private final Clock clock;
-    private final TransactionTemplate read, write;
-    private final MediaOperationLock operationLock;
+    private final TransactionTemplate read;
     private final boolean enabled, dryRun;
     private final int batchSize;
 
-    public MediaRetentionCleanup(MediaRepository media, MediaUploadIntentRepository intents, MediaStorageOperationRepository operations,
-                                 MediaStorage storage, Clock clock, PlatformTransactionManager manager, MediaOperationLock operationLock,
+    public MediaRetentionCleanup(MediaRepository media, MediaService mediaService,
+                                 Clock clock, PlatformTransactionManager manager,
                                  @Value("${app.media.retention.enabled:false}") boolean enabled,
                                  @Value("${app.media.retention.dry-run:true}") boolean dryRun,
                                  @Value("${app.media.retention.batch-size:50}") int batchSize) {
         if (batchSize < 1 || batchSize > 500) throw new IllegalStateException("app.media.retention.batch-size must be 1..500");
-        this.media = media; this.intents = intents; this.operations = operations; this.storage = storage; this.clock = clock;
-        this.enabled = enabled; this.dryRun = dryRun; this.batchSize = batchSize; this.operationLock = operationLock;
+        this.media = media; this.mediaService=mediaService; this.clock = clock;
+        this.enabled = enabled; this.dryRun = dryRun; this.batchSize = batchSize;
         read = new TransactionTemplate(manager); read.setReadOnly(true);
-        write = new TransactionTemplate(manager);
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -80,33 +74,18 @@ public class MediaRetentionCleanup {
         int candidates = 0, deleted = 0, failed = 0;
         for (var id : due) {
             if (dryRun) { if (Boolean.TRUE.equals(read.execute(s -> media.findById(id).filter(m -> eligible(m, now)).isPresent()))) candidates++; continue; }
-            var outcome = operationLock.withLock(id, () -> write.execute(s -> remove(id, now)));
+            var outcome = mediaService.deleteForRetention(id,now);
             if (outcome == null) continue;
             candidates++;
-            if (outcome) deleted++; else failed++;
+            if (outcome) {
+                deleted++;
+                log.info("Media {} removed by retention",id);
+            } else {
+                failed++;
+                log.warn("Media {} retention delete failed; will retry",id);
+            }
         }
         return new Report(candidates, deleted, failed, dryRun);
-    }
-
-    /** null: no longer eligible; true: removed from Storage and marked DELETED; false: Storage failed, retry later. */
-    private Boolean remove(Long id, LocalDateTime now) {
-        var m = media.lockById(id).orElse(null);
-        if (m == null || !eligible(m, now)) return null;
-        var intent = intents.lockByMediaId(id).orElse(null);
-        if (intent != null && !"FINALIZED".equals(intent.getStatus())) return null;
-        if (operations.lockByMediaId(id).stream().anyMatch(o ->
-                !"FINALIZED".equals(o.getStatus()) && !"ABORTED".equals(o.getStatus()))) return null;
-        try {
-            storage.delete(m.getObjectKey());
-            m.setUploadStatus("DELETED"); m.setDeletedAt(now); m.setStorageUrl(null); m.setCleanupAttemptedAt(now);
-            log.info("Media {} removed by retention ({})", id, m.getRetentionClass() == null ? "UNCLASSIFIED" : m.getRetentionClass());
-            return true;
-        } catch (Exception e) {
-            // Keep AVAILABLE metadata; never claim a deletion Storage did not confirm. No URLs or keys in the log.
-            m.setCleanupAttemptedAt(now);
-            log.warn("Media {} retention delete failed ({}); will retry", id, e.getClass().getSimpleName());
-            return false;
-        }
     }
 
     /**

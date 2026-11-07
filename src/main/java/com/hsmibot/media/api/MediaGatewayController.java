@@ -2,8 +2,9 @@ package com.hsmibot.media.api;
 
 import com.hsmibot.common.api.ApiResponse;
 import com.hsmibot.common.api.ApiError;
-import com.hsmibot.media.service.MediaUploadService;
-import com.hsmibot.workflow.service.GatewayCredentials;
+import com.hsmibot.media.service.DurableMediaUploadService;
+import com.hsmibot.media.service.MediaUploadAdmission;
+import com.hsmibot.media.service.UploadAttemptContext;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -13,6 +14,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.MediaType;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -21,12 +23,10 @@ import org.springframework.web.multipart.MultipartFile;
 @Tag(name = "Alert, Media & History")
 @SecurityRequirements
 public class MediaGatewayController {
-    private final MediaUploadService uploads;
-    private final GatewayCredentials gateway;
+    private final DurableMediaUploadService uploads;
 
-    public MediaGatewayController(MediaUploadService uploads, GatewayCredentials gateway) {
+    public MediaGatewayController(DurableMediaUploadService uploads) {
         this.uploads = uploads;
-        this.gateway = gateway;
     }
 
     @Schema(description = "Kết quả upload; data.uploadStatus=AVAILABLE khi bytes đã được lưu.")
@@ -47,9 +47,12 @@ public class MediaGatewayController {
     public ApiResponse<MediaResponse> upload(
             @Parameter(description="ID database của robot gắn với MissionEvent/Alert; không phải wire ID hsmibot", required=true, example="2") @PathVariable Long robotId,
             @Parameter(description="Media ID Backend đã đặt trước cho bước; retry dùng cùng ID và file", required=true, example="7") @PathVariable Long mediaId,
-            @Parameter(description="Shared secret Robot Gateway; không dùng JWT tài khoản. Chỉ truyền qua HTTPS hoặc mạng riêng đã mã hóa", required=true) @RequestHeader(value="X-Robot-Gateway-Key", required=false) String key,
-            @Parameter(description="File bắt buộc, không rỗng, tối đa 26.214.400 byte mặc định. IMAGE: JPEG/PNG/WebP; VIDEO: MP4/WebM/QuickTime. Mission gửi JPEG hoặc MP4/WebM. MIME phải khớp mediaType", required=true) @RequestPart("file") MultipartFile file) {
-        gateway.validateKey(key);
-        return ApiResponse.of(uploads.uploadFromGateway(robotId, mediaId, file));
+            @Parameter(description="File bắt buộc, không rỗng, tối đa 26.214.400 byte mặc định. IMAGE: JPEG/PNG/WebP; VIDEO: MP4/WebM/QuickTime. Mission gửi JPEG hoặc MP4/WebM. MIME phải khớp mediaType", required=true) @RequestPart("file") MultipartFile file,
+            HttpServletRequest request) {
+        Object value=request.getAttribute(MediaUploadAdmissionFilter.ATTEMPT_ATTRIBUTE);
+        if(!(value instanceof MediaUploadAdmission.Attempt admitted))
+            throw new com.hsmibot.common.api.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                    "MEDIA_UPLOAD_ADMISSION_MISSING","Không thể tiếp nhận upload media.");
+        return ApiResponse.of(uploads.upload(robotId,UploadAttemptContext.from(admitted),file));
     }
 }

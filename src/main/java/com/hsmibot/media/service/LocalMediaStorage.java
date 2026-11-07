@@ -192,6 +192,24 @@ public class LocalMediaStorage implements MediaStorage {
         ensureRootReady(); return identify(resolve(key), key, type);
     }
 
+    @Override public DeleteEvidence inspectForDelete(String key, String type) throws IOException {
+        StoredObject object = inspect(key, type);
+        Path path = resolve(key);
+        long deviceId = 0, inode = 0;
+        try {
+            var attributes = Files.readAttributes(path, "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
+            deviceId = ((Number) attributes.get("dev")).longValue();
+            inode = ((Number) attributes.get("ino")).longValue();
+        } catch (UnsupportedOperationException | IllegalArgumentException ignored) {
+            // Non-Unix filesystems retain byte verification but do not expose device/inode identifiers.
+        }
+        FileStore fileStore = Files.getFileStore(path);
+        String identity = fileStore.name() + "|" + fileStore.type();
+        if (identity.length() > 256) identity = identity.substring(0, 256);
+        if (identity.isBlank()) identity = "unknown";
+        return new DeleteEvidence(object, deviceId, inode, identity);
+    }
+
     @Override public StoredObject publish(String key, String type, StagedObject staged) throws IOException {
         if (staged == null) throw new IOException("Missing staging evidence");
         ensureRootReady(); Path temp = stagingPath(staged.token()); Path target = resolve(key);

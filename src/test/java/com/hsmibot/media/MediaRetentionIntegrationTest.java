@@ -28,6 +28,7 @@ import com.hsmibot.workflow.repository.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
@@ -41,6 +42,12 @@ import tools.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Instant;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -54,7 +61,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 // Analysis is enabled (onDetect requires it); poll-ms of a day leaves only the immediate first poll, which fixture()
 // waits out, so the tests drive the worker themselves.
-@SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false",
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false",
     "app.robot.gateway.shared-secret=retention-test-key","app.face.analysis.enabled=true","app.face.analysis.poll-ms=86400000"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
 class MediaRetentionIntegrationTest {
@@ -69,12 +76,19 @@ class MediaRetentionIntegrationTest {
  @Autowired MediaService mediaService;
  @Autowired MediaOperationLock operationLock;
  @Autowired MediaUploadService uploads;
+ @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+ @Autowired com.hsmibot.media.service.MediaUploadReadiness uploadReadiness;
+ @Autowired com.hsmibot.auth.config.AuthProperties authProperties;
+ @Autowired org.springframework.security.oauth2.jwt.JwtEncoder jwtEncoder;
+ @LocalServerPort int serverPort;
  @MockitoBean MqttWire wire;
  @MockitoBean MediaStorage storage;
+ @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
  @MockitoBean FaceAiClient ai;
  @Autowired @org.springframework.beans.factory.annotation.Qualifier("faceAnalysisScheduler") org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler poller;
  final Map<String,byte[]> mediaBytes=new java.util.concurrent.ConcurrentHashMap<>();
+ final Map<String,byte[]> stagedBytes=new java.util.concurrent.ConcurrentHashMap<>();
  Long owner,memberAccount,house,robot;
  static final String FP="0123456789abcdef01234567";
 
@@ -83,6 +97,10 @@ class MediaRetentionIntegrationTest {
 
  @BeforeEach void fixture() throws Exception {
   awaitFirstPoll();
+  ensureUploadLedgerSchema();
+  uploadReadiness.markReady();
+  if(jdbc.queryForObject("select count(*) from media_quota_account where account_id='vps'",Integer.class)==0)
+   jdbc.update("insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at) values ('vps',5368709120,0,0,?)",LocalDateTime.now(ZoneOffset.UTC));
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=account("owner");owner=a.getAccountId();var b=account("member");memberAccount=b.getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Retention house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
@@ -96,10 +114,80 @@ class MediaRetentionIntegrationTest {
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);
   when(wire.ready()).thenReturn(true);
   mediaBytes.clear();
+  stagedBytes.clear();
+  when(storage.stage(anyString(),any(),anyLong())).thenAnswer(call->{
+   var token=(String)call.getArgument(0);var bytes=((java.io.InputStream)call.getArgument(1)).readAllBytes();long expected=call.getArgument(2);
+   if(bytes.length!=expected)throw new java.io.IOException("size mismatch");
+   if(stagedBytes.putIfAbsent(token,bytes)!=null)throw new java.nio.file.FileAlreadyExistsException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,sha256(bytes));
+  });
+  when(storage.inspectStaging(anyString())).thenAnswer(call->{
+   var token=(String)call.getArgument(0);var bytes=stagedBytes.get(token);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,sha256(bytes));
+  });
+  when(storage.publish(anyString(),anyString(),any())).thenAnswer(call->{
+   var key=(String)call.getArgument(0);var type=(String)call.getArgument(1);
+   var staged=(MediaStorage.StagedObject)call.getArgument(2);var bytes=stagedBytes.get(staged.token());
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(staged.token());
+   var previous=mediaBytes.putIfAbsent(key,bytes);
+   if(previous!=null && !java.util.Arrays.equals(previous,bytes))throw new java.nio.file.FileAlreadyExistsException(key);
+   return new MediaStorage.StoredObject(key,type,bytes.length,sha256(bytes));
+  });
+  when(storage.inspect(anyString(),anyString())).thenAnswer(call->{
+   var key=(String)call.getArgument(0);var type=(String)call.getArgument(1);var bytes=mediaBytes.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);
+   return new MediaStorage.StoredObject(key,type,bytes.length,sha256(bytes));
+  });
+  when(storage.inspectForDelete(anyString(),anyString())).thenAnswer(call->{
+   var key=(String)call.getArgument(0);var type=(String)call.getArgument(1);var bytes=mediaBytes.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);
+   return new MediaStorage.DeleteEvidence(new MediaStorage.StoredObject(key,type,bytes.length,sha256(bytes)),0,0,"test");
+  });
+  when(storage.exists(anyString())).thenAnswer(call->mediaBytes.containsKey((String)call.getArgument(0)));
+  doAnswer(call->{mediaBytes.remove((String)call.getArgument(0));return null;}).when(storage).delete(anyString());
+  doAnswer(call->{stagedBytes.remove((String)call.getArgument(0));return null;}).when(storage).cleanup(anyString());
   when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->{var key=(String)call.getArgument(0);var type=(String)call.getArgument(1);var bytes=((java.io.InputStream)call.getArgument(2)).readAllBytes();mediaBytes.put(key,bytes);return new MediaStorage.StoredObject(key,type,bytes.length,java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));});
   when(storage.open(anyString())).thenAnswer(call->new java.io.ByteArrayInputStream(mediaBytes.get((String)call.getArgument(0))));
   // The H2 schema is shared by the class: clear anything an earlier test left due, then count only this test's calls.
   cleanup.run(days(1000),false);clearInvocations(storage);
+ }
+ private void ensureUploadLedgerSchema() {
+  jdbc.execute("""
+   create table if not exists media_storage_operation(
+    operation_id uuid primary key,media_id bigint not null references media(media_id),generation bigint not null,
+    attempt_token uuid not null unique,operation_type varchar(6) not null,object_key varchar(512) not null,
+    staging_token uuid unique,status varchar(32) not null,accounting_status varchar(7) not null default 'PENDING',
+    expected_size bigint,expected_sha256 varchar(64),content_type varchar(128),device_id bigint,inode bigint,
+    mount_identity varchar(256),journal_generation bigint,journal_sequence bigint,receipt_sha256 varchar(64),
+    created_at timestamp not null,updated_at timestamp not null,completed_at timestamp,accounting_applied_at timestamp,
+    unique(media_id,generation))
+   """);
+  jdbc.execute("alter table media_storage_operation add column if not exists device_id bigint");
+  jdbc.execute("alter table media_storage_operation add column if not exists inode bigint");
+  jdbc.execute("alter table media_storage_operation add column if not exists mount_identity varchar(256)");
+  jdbc.execute("alter table media_storage_operation add column if not exists journal_generation bigint");
+  jdbc.execute("alter table media_storage_operation add column if not exists journal_sequence bigint");
+  jdbc.execute("alter table media_storage_operation add column if not exists receipt_sha256 varchar(64)");
+  jdbc.execute("alter table media_storage_operation alter column accounting_status set default 'PENDING'");
+  jdbc.execute("""
+    create table if not exists media_quota_account(
+    account_id varchar(64) primary key,max_bytes bigint not null,published_bytes bigint not null,
+    reserved_bytes bigint not null,updated_at timestamp not null)
+   """);
+  jdbc.execute("""
+   create table if not exists media_quota_reservation(
+    operation_id uuid primary key references media_storage_operation(operation_id),
+    account_id varchar(64) not null references media_quota_account(account_id),
+    spool_bytes bigint not null,staging_bytes bigint not null,status varchar(8) not null,
+    created_at timestamp not null,updated_at timestamp not null)
+   """);
+  jdbc.execute("""
+   create table if not exists media_upload_intent(
+    media_id bigint primary key references media(media_id),object_key varchar(512) not null,
+    staging_token varchar(36) not null,content_type varchar(128),size_bytes bigint,sha256 varchar(64),
+    status varchar(16) not null,created_at timestamp not null,updated_at timestamp not null)
+   """);
  }
  @AfterEach void disable(){settings.setEnabled(false);}
  Account account(String name){var a=new Account();a.setEmail(name+UUID.randomUUID()+"@example.com");a.setFullName(name);a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());return accounts.saveAndFlush(a);}
@@ -126,6 +214,31 @@ class MediaRetentionIntegrationTest {
  void upload(long mediaId,int size) throws Exception {
   mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,mediaId)
     .file(new MockMultipartFile("file","f.jpg","image/jpeg",new byte[size])).header("X-Robot-Gateway-Key","retention-test-key")).andExpect(status().isOk());
+ }
+
+ @Test void gatewayUploadCommitsLedgerAndQuotaOnlyAfterCanonicalPublication() throws Exception {
+  long publishedBefore=jdbc.queryForObject("select published_bytes from media_quota_account where account_id='vps'",Long.class);
+  long reservedBefore=jdbc.queryForObject("select reserved_bytes from media_quota_account where account_id='vps'",Long.class);
+  long id=capture();
+  var operation=jdbc.queryForMap("""
+    select o.status,o.accounting_status,o.expected_size,o.expected_sha256,r.status reservation_status,
+           r.spool_bytes,r.staging_bytes,q.published_bytes,q.reserved_bytes
+    from media_storage_operation o join media_quota_reservation r on r.operation_id=o.operation_id
+    join media_quota_account q on q.account_id=r.account_id where o.media_id=?
+    """,id);
+  assertThat(operation.get("status")).isEqualTo("FINALIZED");
+  assertThat(operation.get("accounting_status")).isEqualTo("APPLIED");
+  assertThat(((Number)operation.get("expected_size")).longValue()).isEqualTo(3000);
+  assertThat(operation.get("reservation_status")).isEqualTo("RELEASED");
+  assertThat(((Number)operation.get("spool_bytes")).longValue()).isZero();
+  assertThat(((Number)operation.get("staging_bytes")).longValue()).isZero();
+  assertThat(((Number)operation.get("published_bytes")).longValue()).isEqualTo(publishedBefore+3000);
+  assertThat(((Number)operation.get("reserved_bytes")).longValue()).isEqualTo(reservedBefore);
+  var stored=row(id);
+  assertThat(stored.getUploadStatus()).isEqualTo("AVAILABLE");
+  assertThat(stored.getStorageSha256()).isEqualTo(sha256(new byte[3000]));
+  assertThat(mediaBytes.get(stored.getObjectKey())).hasSize(3000);
+  assertThat(stagedBytes).isEmpty();
  }
  void succeed(Long id,GatewayCommand c,ObjectNode output){
   var n=json.createObjectNode().put("schemaVersion",2).put("type","STEP_RESULT").put("robotId","hsmibot").put("commandId",c.getCommandId())
@@ -154,6 +267,27 @@ class MediaRetentionIntegrationTest {
    .put("size_bytes",3000).putNull("duration_seconds").put("upload_status","AVAILABLE"));
   return mediaId;
  }
+
+ @Test void missionCaptureIsListedByEventAndContentMatchesUpload() throws Exception {
+  long missionId=mission("EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("schemaVersion",1,"mode","SNAPSHOT"));
+  var c=command(missionId);long stepId=stepId(c);long mediaId=input(c).path("media_id").asLong();
+  long eventId=new TransactionTemplate(manager).execute(tx->{
+   var event=media.findById(mediaId).orElseThrow().getMissionEvent();
+   assertThat(event.getMission().getMissionId()).isEqualTo(missionId);
+   assertThat(event.getMissionStep().getMissionStepId()).isEqualTo(stepId);
+   return event.getMissionEventId();
+  });
+  upload(mediaId,3000);
+  succeed(missionId,c,json.createObjectNode().put("action","CAPTURE_MEDIA").put("mode","SNAPSHOT").put("media_id",mediaId)
+   .put("mime_type","image/jpeg").put("size_bytes",3000).putNull("duration_seconds").put("upload_status","AVAILABLE"));
+  mvc.perform(get("/api/media/event/{eventId}",eventId).with(jwt().jwt(j->j.subject(owner.toString()))))
+   .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+   .andExpect(jsonPath("$.data[0].id").value(mediaId)).andExpect(jsonPath("$.data[0].missionEventId").value(eventId))
+   .andExpect(jsonPath("$.data[0].uploadStatus").value("AVAILABLE")).andExpect(jsonPath("$.data[0].sha256").value(sha256(new byte[3000])));
+  var response=mvc.perform(get("/api/media/{id}/content",mediaId).with(jwt().jwt(j->j.subject(owner.toString()))))
+   .andExpect(status().isOk()).andReturn().getResponse();
+  assertThat(response.getContentAsByteArray()).containsExactly(new byte[3000]);
+ }
  /** Stored media of another origin on a finished Mission's event, uploaded long ago. */
  long stored(long besideMediaId,String source){
   return new TransactionTemplate(manager).execute(tx->{
@@ -165,6 +299,10 @@ class MediaRetentionIntegrationTest {
  }
  Media row(long id){return new TransactionTemplate(manager).execute(tx->media.findById(id).orElseThrow());}
  LocalDateTime days(int n){return LocalDateTime.now(ZoneOffset.UTC).plusDays(n).plusMinutes(1);}
+ static String sha256(byte[] bytes) {
+  try{return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
+  catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+ }
 
  @Test void robotEvidenceIsClassifiedAndExpiresFromItsUpload() throws Exception {
   var awaiting=evidence(false);
@@ -192,7 +330,7 @@ class MediaRetentionIntegrationTest {
   var known=evidence(true);retentionTx(known.media(),"KNOWN");
   var unknown=evidence(true);retentionTx(unknown.media(),"UNKNOWN");
   var kept=evidence(true);retentionTx(kept.media(),"UNKNOWN");
-  mvc.perform(put("/api/media/{id}/pin",kept.media()).with(jwt().jwt(j->j.subject(owner.toString())))).andExpect(status().isOk()).andExpect(jsonPath("$.pinned").value(true));
+  mvc.perform(put("/api/media/{id}/pin",kept.media()).with(jwt().jwt(j->j.subject(owner.toString())))).andExpect(status().isOk()).andExpect(jsonPath("$.data.pinned").value(true));
   long user=capture();long legacy=stored(user,null);long face=stored(user,"FACE_REGISTRATION");long olderUser=stored(user,"USER_REQUEST");
   var early=cleanup.run(days(2),false);
   assertThat(early.deleted()).isZero();
@@ -220,7 +358,7 @@ class MediaRetentionIntegrationTest {
   assertThat(failed.failed()).isEqualTo(1);assertThat(failed.deleted()).isZero();
   var kept=row(e.media());
   assertThat(kept.getUploadStatus()).isEqualTo("AVAILABLE");assertThat(kept.getObjectKey()).isNotNull();assertThat(kept.getCleanupAttemptedAt()).isNotNull();
-  doNothing().when(storage).delete(anyString());
+  doAnswer(call->{mediaBytes.remove((String)call.getArgument(0));return null;}).when(storage).delete(anyString());
   assertThat(cleanup.run(days(8),false).deleted()).as("an object Storage reports missing is verified absent").isEqualTo(1);
   assertThat(row(e.media()).getUploadStatus()).isEqualTo("DELETED");
  }
@@ -230,7 +368,7 @@ class MediaRetentionIntegrationTest {
   var entered=new java.util.concurrent.CountDownLatch(1);
   var release=new java.util.concurrent.CountDownLatch(1);
   var started=new java.util.concurrent.CountDownLatch(1);
-  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");return null;})
+  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");mediaBytes.remove((String)call.getArgument(0));return null;})
     .when(storage).delete(anyString());
   var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
   try {
@@ -250,7 +388,7 @@ class MediaRetentionIntegrationTest {
 
  @Test void pinWaitingForRetentionRechecksDeletedState() throws Exception {
   var e=evidence(true);var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
-  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");return null;})
+  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");mediaBytes.remove((String)call.getArgument(0));return null;})
     .when(storage).delete(anyString());
   var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
   try {
@@ -266,7 +404,7 @@ class MediaRetentionIntegrationTest {
 
  @Test void missingDownloadWaitingForDeleteCannotOverwriteDeletedState() throws Exception {
   long id=capture();var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
-  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");return null;})
+  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");mediaBytes.remove((String)call.getArgument(0));return null;})
     .when(storage).delete(anyString());
   var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
   try {
@@ -285,7 +423,7 @@ class MediaRetentionIntegrationTest {
   var entered=new java.util.concurrent.CountDownLatch(1);
   var release=new java.util.concurrent.CountDownLatch(1);
   var started=new java.util.concurrent.CountDownLatch(1);
-  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");return null;})
+  doAnswer(call->{entered.countDown();if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new java.io.IOException("test timeout");mediaBytes.remove((String)call.getArgument(0));return null;})
     .when(storage).delete(anyString());
   var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
   try {
@@ -385,6 +523,18 @@ class MediaRetentionIntegrationTest {
   mvc.perform(put("/api/media/{id}/pin",e.media()).with(jwt().jwt(j->j.subject(owner.toString())))).andExpect(status().isConflict());
  }
 
+ @Test void retentionSkipsMediaWithoutFinalizedUploadAccounting() throws Exception {
+  var e=evidence(true);
+  jdbc.update("delete from media_quota_reservation where operation_id in (select operation_id from media_storage_operation where media_id=?)",e.media());
+  jdbc.update("delete from media_storage_operation where media_id=?",e.media());
+
+  var report=cleanup.run(days(8),false);
+
+  assertThat(report.candidates()).isZero();
+  assertThat(row(e.media()).getUploadStatus()).isEqualTo("AVAILABLE");
+  verify(storage,never()).delete(anyString());
+ }
+
  @Test void evidenceStillUploadingOrAwaitingAnalysisIsNeverCleaned() throws Exception {
   var awaiting=evidence(false);
   var report=cleanup.run(days(30),false);
@@ -413,5 +563,81 @@ class MediaRetentionIntegrationTest {
   var e=evidence(true);
   mvc.perform(put("/api/media/{id}/pin",e.media()).with(jwt().jwt(j->j.subject(memberAccount.toString())))).andExpect(status().isForbidden());
   assertThat(row(e.media()).isPinned()).isFalse();
+ }
+
+ @Test void httpDownloadStreamsLargeObjectAndClosesSourceWhenClientDisconnects() throws Exception {
+  long id=capture();
+  upload(id,3000);
+  String key=row(id).getObjectKey();
+  long total=16L*1024*1024;
+  jdbc.update("update media set storage_size_bytes=? where media_id=?",total,id);
+  var opened=new java.util.concurrent.CopyOnWriteArrayList<TrackingInputStream>();
+  doAnswer(call->{var stream=new TrackingInputStream(total);opened.add(stream);return stream;})
+    .when(storage).open(key);
+  var client=HttpClient.newHttpClient();
+  var request=HttpRequest.newBuilder(URI.create("http://localhost:"+serverPort+"/api/media/"+id+"/content"))
+    .header("Authorization","Bearer "+accessToken(owner)).GET().build();
+
+  var response=client.send(request,HttpResponse.BodyHandlers.ofInputStream());
+
+  assertThat(response.statusCode()).isEqualTo(200);
+  assertThat(response.headers().firstValueAsLong("Content-Length")).hasValue(total);
+  try(var body=response.body()) {
+   assertThat(body.read()).isEqualTo(0);
+   assertThat(opened.getFirst().bytesRead()).isLessThan(total);
+   byte[] buffer=new byte[32*1024];long count=1;int read;
+   while((read=body.read(buffer))!=-1)count+=read;
+   assertThat(count).isEqualTo(total);
+  }
+  assertThat(opened.getFirst().isClosed()).isTrue();
+
+  var disconnected=client.send(request,HttpResponse.BodyHandlers.ofInputStream());
+  assertThat(disconnected.statusCode()).isEqualTo(200);
+  try(var body=disconnected.body()){assertThat(body.read()).isEqualTo(0);}
+  long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+  while(!opened.getLast().isClosed()&&System.nanoTime()<deadline)Thread.sleep(10);
+  assertThat(opened.getLast().isClosed()).isTrue();
+ }
+
+ @Test void httpDownloadOfMissingMediaReturnsNotFound() throws Exception {
+  var request=HttpRequest.newBuilder(URI.create("http://localhost:"+serverPort+
+      "/api/media/9223372036854775807/content"))
+    .header("Authorization","Bearer "+accessToken(owner)).GET().build();
+
+  var response=HttpClient.newHttpClient().send(request,HttpResponse.BodyHandlers.discarding());
+
+  assertThat(response.statusCode()).isEqualTo(404);
+ }
+
+ String accessToken(Long accountId) {
+  var now=Instant.now();
+  var claims=org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+    .issuer(authProperties.issuer()).issuedAt(now).expiresAt(now.plusSeconds(60))
+    .subject(accountId.toString()).claim("token_use","access").build();
+  return jwtEncoder.encode(org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+    org.springframework.security.oauth2.jwt.JwsHeader.with(
+      org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),claims)).getTokenValue();
+ }
+
+ private static final class TrackingInputStream extends InputStream {
+  private final long total;
+  private volatile long bytesRead;
+  private volatile boolean closed;
+  private TrackingInputStream(long total){this.total=total;}
+  @Override public int read(){
+   if(bytesRead>=total)return -1;
+   bytesRead++;
+   return 0;
+  }
+  @Override public int read(byte[] bytes,int offset,int length){
+   if(bytesRead>=total)return -1;
+   int count=(int)Math.min(length,total-bytesRead);
+   Arrays.fill(bytes,offset,offset+count,(byte)0);
+   bytesRead+=count;
+   return count;
+  }
+  @Override public void close(){closed=true;}
+  long bytesRead(){return bytesRead;}
+  boolean isClosed(){return closed;}
  }
 }

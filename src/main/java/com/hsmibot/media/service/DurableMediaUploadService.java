@@ -5,7 +5,6 @@ import com.hsmibot.media.api.MediaResponse;
 import com.hsmibot.media.entity.Media;
 import com.hsmibot.media.repository.MediaRepository;
 import com.hsmibot.media.repository.MediaStorageOperationTransitions;
-import com.hsmibot.robot.entity.Robot;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,8 +20,9 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.HexFormat;
+import java.nio.file.FileAlreadyExistsException;
 
-/** Fenced upload path; not connected to HTTP until admission recovery and quota reconstruction are ready. */
+/** Fenced upload path invoked by the gateway after admission and startup recovery. */
 @Service
 public class DurableMediaUploadService {
     private final MediaRepository media;
@@ -41,7 +41,7 @@ public class DurableMediaUploadService {
         this.jdbc=jdbc;this.transaction=new TransactionTemplate(manager);this.maxBytes=maxBytes;
     }
 
-    public MediaResponse upload(long robotId,UploadAttemptContext attempt,MultipartFile file) throws IOException {
+    public MediaResponse upload(long robotId,UploadAttemptContext attempt,MultipartFile file) {
         Objects.requireNonNull(attempt);
         if(robotId<=0 || file==null || file.isEmpty() || file.getSize()>maxBytes)
             throw error(HttpStatus.BAD_REQUEST,"MEDIA_FILE_INVALID");
@@ -55,30 +55,47 @@ public class DurableMediaUploadService {
                     try{return retry(robotId,attempt,file,type,prior);}
                     catch(IOException e){throw new java.io.UncheckedIOException(e);}
                 }
-                final MediaStorage.StagedObject staged;
-                try(var input=file.getInputStream()){staged=storage.stage(attempt.stagingToken().toString(),input,file.getSize());}
-                catch(IOException e){throw new java.io.UncheckedIOException(e);}
+                MediaStorage.StagedObject staged;
+                try(var input=file.getInputStream()){
+                    try {
+                        staged=storage.stage(attempt.stagingToken().toString(),input,file.getSize());
+                    } catch(FileAlreadyExistsException existingStage) {
+                        var existing=storage.inspectStaging(attempt.stagingToken().toString());
+                        String incomingSha=sha256(file);
+                        if(existing.size()!=file.getSize() || !existing.sha256().equals(incomingSha))
+                            throw error(HttpStatus.CONFLICT,"MEDIA_STAGING_MISMATCH");
+                        staged=existing;
+                    }
+                } catch(IOException e){throw new java.io.UncheckedIOException(e);}
+                final MediaStorage.StagedObject preparedStage=staged;
                 boolean prepared=Boolean.TRUE.equals(transaction.execute(tx->{
                     validateReceiving(robotId,attempt,type);
-                    return transitions.prepareUpload(attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),staged.size(),staged.sha256(),type,now());
+                    return transitions.prepareUpload(attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),preparedStage.size(),preparedStage.sha256(),type,now());
                 }));
                 if(!prepared)throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_STALE");
-                final boolean finalized;
-                try{finalized=finalizer.publishAndFinalize(attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),
-                        attempt.objectKey(),type,staged,now(),()->validateOwner(robotId,attempt.mediaId(),type));}
-                catch(IOException e){throw new java.io.UncheckedIOException(e);}
-                if(!finalized)throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_STALE");
-                return Objects.requireNonNull(transaction.execute(tx->{
-                    Media row=validateOwner(robotId,attempt.mediaId(),type);
-                    var verified=jdbc.queryForList("""
-                        select operation_id from media_storage_operation where media_id=? and operation_id=? and generation=?
-                          and attempt_token=? and staging_token=? and object_key=? and status='FINALIZED' and accounting_status='APPLIED' for update
-                        """,java.util.UUID.class,attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),attempt.stagingToken(),attempt.objectKey());
-                    if(verified.size()!=1 || !"AVAILABLE".equals(row.getUploadStatus()))throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_STALE");
-                    return MediaResponse.from(row);
-                }));
+                return completePrepared(robotId,attempt,type,preparedStage);
             });
-        }catch(java.io.UncheckedIOException e){throw e.getCause();}
+        }catch(java.io.UncheckedIOException e){
+            throw error(HttpStatus.BAD_GATEWAY,"MEDIA_STORAGE_UPLOAD_FAILED");
+        }
+    }
+
+    private MediaResponse completePrepared(long robotId,UploadAttemptContext attempt,String type,
+                                           MediaStorage.StagedObject staged) {
+        final boolean finalized;
+        try{finalized=finalizer.publishAndFinalize(attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),
+                attempt.objectKey(),type,staged,now(),()->validateOwner(robotId,attempt.mediaId(),type));}
+        catch(IOException e){throw new java.io.UncheckedIOException(e);}
+        if(!finalized)throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_STALE");
+        return Objects.requireNonNull(transaction.execute(tx->{
+            Media row=validateOwner(robotId,attempt.mediaId(),type);
+            var verified=jdbc.queryForList("""
+                select operation_id from media_storage_operation where media_id=? and operation_id=? and generation=?
+                  and attempt_token=? and staging_token=? and object_key=? and status='FINALIZED' and accounting_status='APPLIED' for update
+                """,java.util.UUID.class,attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),attempt.stagingToken(),attempt.objectKey());
+            if(verified.size()!=1 || !"AVAILABLE".equals(row.getUploadStatus()))throw error(HttpStatus.CONFLICT,"MEDIA_ATTEMPT_STALE");
+            return MediaResponse.from(row);
+        }));
     }
 
     private record AttemptState(String status,long size,String sha256) {}
@@ -151,12 +168,7 @@ public class DurableMediaUploadService {
 
     private Media validateOwner(long robotId,long mediaId,String type){
         Media row=media.lockById(mediaId).orElseThrow(()->error(HttpStatus.NOT_FOUND,"MEDIA_NOT_FOUND"));
-        Robot robot=row.getMissionEvent()==null?null:row.getMissionEvent().getRobot();
-        if(robot==null && row.getMissionEvent()!=null && row.getMissionEvent().getMission()!=null)robot=row.getMissionEvent().getMission().getRobot();
-        if(robot==null && row.getAlert()!=null && row.getAlert().getMissionEvent()!=null){
-            var event=row.getAlert().getMissionEvent();robot=event.getRobot()!=null?event.getRobot():event.getMission()==null?null:event.getMission().getRobot();
-        }
-        if(robot==null || !Objects.equals(robot.getRobotId(),robotId))throw error(HttpStatus.FORBIDDEN,"MEDIA_ROBOT_MISMATCH");
+        MediaOwnershipValidator.requireRobotHouse(row,robotId);
         if("DELETED".equals(row.getUploadStatus()))throw error(HttpStatus.CONFLICT,"MEDIA_DELETED");
         var accepted="VIDEO".equalsIgnoreCase(row.getMediaType())?Set.of("video/mp4","video/webm","video/quicktime"):Set.of("image/jpeg","image/png","image/webp");
         if(!accepted.contains(type))throw error(HttpStatus.BAD_REQUEST,"MEDIA_TYPE_MISMATCH");

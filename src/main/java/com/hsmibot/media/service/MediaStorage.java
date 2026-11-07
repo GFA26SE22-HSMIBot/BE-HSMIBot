@@ -16,7 +16,9 @@ public interface MediaStorage {
     void cleanup(String token) throws IOException;
     StagedObject inspectStaging(String token) throws IOException;
     StoredObject inspect(String objectKey, String contentType) throws IOException;
+    DeleteEvidence inspectForDelete(String objectKey, String contentType) throws IOException;
 
     record StoredObject(String objectKey, String contentType, long size, String sha256) {}
     record StagedObject(String token, long size, String sha256) {}
+    record DeleteEvidence(StoredObject object, long deviceId, long inode, String mountIdentity) {}
 }
