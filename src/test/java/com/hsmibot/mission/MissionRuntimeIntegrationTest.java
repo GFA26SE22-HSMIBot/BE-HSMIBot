@@ -161,8 +161,10 @@ class MissionRuntimeIntegrationTest {
   schedules.processDue();
   var occurrences=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
   assertThat(occurrences).hasSize(1);
-  assertThat(occurrences.getFirst().getStatus()).isEqualTo("FAILED");
-  assertThat(occurrences.getFirst().getMissionId()).isNull();
+  assertThat(occurrences.getFirst().getStatus()).isEqualTo("TRIGGERED");
+  Long scheduledMission=occurrences.getFirst().getMissionId();
+  assertThat(scheduledMission).isNotNull();
+  assertThat(service.get(owner,scheduledMission).status()).isEqualTo("FAILED");
   assertThat(service.create(owner,house,request()).status()).isEqualTo("QUEUED");
  }
 

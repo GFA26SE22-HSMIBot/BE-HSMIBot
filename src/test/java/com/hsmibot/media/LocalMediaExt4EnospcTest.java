@@ -2,6 +2,7 @@ package com.hsmibot.media;
 
 import com.hsmibot.media.service.LocalMediaStorage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -11,6 +12,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.*;
 
 /** Run only with MEDIA_ENOSPC_TEST_ROOT on a dedicated, disposable, size-limited ext4 mount. */
+@EnabledIfEnvironmentVariable(named="MEDIA_ENOSPC_TEST_ROOT", matches=".+")
 class LocalMediaExt4EnospcTest {
     @Test void realDiskFullDuringStagingLeavesNoCanonicalObjectAndCanRetry() throws Exception {
         String configured=System.getenv("MEDIA_ENOSPC_TEST_ROOT");

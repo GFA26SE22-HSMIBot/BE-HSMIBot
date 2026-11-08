@@ -71,6 +71,7 @@ class MissionPersonEvidenceIntegrationTest {
  static final String FP1="0123456789abcdef01234567", FP2="fedcba9876543210fedcba98";
  static final Map<String,Object> ON_DETECT=Map.of("captureEvidence",true,"captureMode","BEST_SHOT","durationSeconds",4,"maxImages",3,"upload",true);
  final Map<String,byte[]> stored=new ConcurrentHashMap<>();
+ final Map<String,byte[]> stagedObjects=new ConcurrentHashMap<>();
  String fingerprint=FP1;
  Long owner,house,robot,profile,galleryImage;
 
@@ -95,11 +96,40 @@ class MissionPersonEvidenceIntegrationTest {
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);
   when(wire.ready()).thenReturn(true);
-  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->{var key=(String)call.getArgument(0);var type=(String)call.getArgument(1);var bytes=((java.io.InputStream)call.getArgument(2)).readAllBytes();stored.put(key,bytes);return new MediaStorage.StoredObject(key,type,bytes.length,java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));});
-  when(storage.open(anyString())).thenAnswer(call->new java.io.ByteArrayInputStream(stored.get((String)call.getArgument(0))));
+  configureStorage();
   // First byte selects what the (mocked) Python service sees: a=registered Anna, A=Anna on camera, S=stranger, N=no face, M=two faces.
   when(ai.analyze(any(),anyString())).thenAnswer(call->analysis(((byte[])call.getArgument(0))[0]));
  }
+ void configureStorage() throws Exception {
+  stagedObjects.clear();stored.clear();
+  when(storage.stage(anyString(),any(),anyLong())).thenAnswer(call->{
+   String token=call.getArgument(0);byte[] bytes=((java.io.InputStream)call.getArgument(1)).readAllBytes();
+   if(bytes.length!=(long)call.getArgument(2))throw new java.io.IOException("size mismatch");
+   if(stagedObjects.putIfAbsent(token,bytes)!=null)throw new java.nio.file.FileAlreadyExistsException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));
+  });
+  when(storage.inspectStaging(anyString())).thenAnswer(call->{String token=call.getArgument(0);byte[] bytes=stagedObjects.get(token);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));});
+  when(storage.publish(anyString(),anyString(),any())).thenAnswer(call->{
+   String key=call.getArgument(0),type=call.getArgument(1);MediaStorage.StagedObject staged=call.getArgument(2);
+   byte[] bytes=stagedObjects.get(staged.token());if(bytes==null)throw new java.nio.file.NoSuchFileException(staged.token());
+   if(bytes.length!=staged.size() || !hash(bytes).equals(staged.sha256()))throw new java.io.IOException("staging changed");
+   byte[] existing=stored.putIfAbsent(key,bytes);
+   if(existing!=null && !Arrays.equals(existing,bytes))throw new java.nio.file.FileAlreadyExistsException(key);
+   return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspect(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=stored.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspectForDelete(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=stored.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);
+   return new MediaStorage.DeleteEvidence(new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes)),0,0,"test");});
+  when(storage.exists(anyString())).thenAnswer(call->stored.containsKey((String)call.getArgument(0)));
+  when(storage.open(anyString())).thenAnswer(call->{String key=call.getArgument(0);byte[] bytes=stored.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new java.io.ByteArrayInputStream(bytes);});
+  doAnswer(call->{stagedObjects.remove((String)call.getArgument(0));return null;}).when(storage).cleanup(anyString());
+  doAnswer(call->{stored.remove((String)call.getArgument(0));return null;}).when(storage).delete(anyString());
+ }
+ private static String hash(byte[] bytes) throws Exception {return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
  @AfterEach void disable(){settings.setEnabled(false);}
 
  static float[] axis(int i,double c){var v=new float[512];v[i]=(float)c;v[511]=(float)Math.sqrt(1-c*c);return v;}

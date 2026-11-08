@@ -91,10 +91,21 @@ public class MediaUploadAdmission {
 
     public void initializeQuotaAccount() {
         LocalDateTime now=LocalDateTime.now(ZoneOffset.UTC);
-        transaction.executeWithoutResult(status->jdbc.update("""
-            insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at)
-            values (?,?,0,0,?) on conflict(account_id) do nothing
-            """,account,quotaBytes,now));
+        transaction.executeWithoutResult(status-> {
+            Boolean h2=jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection ->
+                    "H2".equals(connection.getMetaData().getDatabaseProductName()));
+            if (Boolean.TRUE.equals(h2)) {
+                jdbc.update("""
+                    insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at)
+                    select ?,?,0,0,? where not exists (select 1 from media_quota_account where account_id=?)
+                    """,account,quotaBytes,now,account);
+            } else {
+                jdbc.update("""
+                    insert into media_quota_account(account_id,max_bytes,published_bytes,reserved_bytes,updated_at)
+                    values (?,?,0,0,?) on conflict(account_id) do nothing
+                    """,account,quotaBytes,now);
+            }
+        });
     }
 
     private static boolean hasSqlState(Throwable failure,String expected){
