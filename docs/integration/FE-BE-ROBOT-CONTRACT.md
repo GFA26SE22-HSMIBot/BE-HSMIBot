@@ -1088,12 +1088,14 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
 ```
 
 Khóa phải khớp **chính xác** tập trên (Gateway từ chối `INVALID_TELEOP` nếu thừa/thiếu). `linear.y`, `linear.z`,
-`angular.x`, `angular.y` phải bằng 0. `expiresAt − sentAt` ≤ 0,5 s (Backend đặt 350 ms); mẫu hết hạn hoặc
-lệch đồng hồ bị từ chối (`EXPIRED_TELEOP`) — Pi và Backend **phải** đồng bộ NTP.
+`angular.x`, `angular.y` phải bằng 0. `expiresAt − sentAt` ≤ 0,5 s (Backend đặt 350 ms). Pi và Backend so đồng hồ tường.
+Gateway ghi một dòng `TELEOP_TIME` với `sentAt`, `expiresAt`, giờ Pi, `skewSeconds` (`giờ Pi − sentAt`) và kết quả từng so sánh.
+Cùng một lần từ chối trả một mã: cửa sổ dài hơn 500 ms là `INVALID_TELEOP_VALIDITY_WINDOW`; `sentAt` muộn hơn giờ Pi là
+`TELEOP_CLOCK_SKEW`; giờ Pi đã tới `expiresAt` là `EXPIRED_TELEOP`.
 
 `status` của ACK: `ACTIVE`, `STOPPED`, hoặc một mã từ chối (`TELEOP_SESSION_BUSY`,
-`TELEOP_SEQUENCE_REPLAY`, `TELEOP_NOT_READY_OR_NAVIGATION_ACTIVE`, `EXECUTION_AUTHORITY_OR_CLOCK_LOST`,
-`INVALID_TELEOP*`, `EXPIRED_TELEOP`, `QOS_OR_RETAIN_REJECTED`).
+`TELEOP_SEQUENCE_REPLAY`, `TELEOP_NOT_READY`, `NAVIGATION_ACTIVE`, `EXECUTION_AUTHORITY_OR_CLOCK_LOST`,
+`INVALID_TELEOP*`, `INVALID_TELEOP_VALIDITY_WINDOW`, `TELEOP_CLOCK_SKEW`, `EXPIRED_TELEOP`, `QOS_OR_RETAIN_REJECTED`).
 
 Đường đi velocity: Gateway publish `geometry_msgs/Twist` lên `/full/cmd_vel_nav` — **cùng** đường an toàn
 với Nav2: `velocity_smoother` → `collision_monitor` → `/full/cmd_vel_safe` → `minimal_motor_bridge`
@@ -1108,7 +1110,8 @@ một lần `./scripts/robot-up`; chỉ bên **đang giữ quyền chuyển đ�
 | TELEOP đã khởi tạo nhưng không có mẫu nào trong cửa sổ 350 ms | **Không** chặn NAVIGATE |
 | Mission `QUEUED` (chưa gửi gì cho Robot) | **Không** chặn TELEOP |
 | Mission `RUNNING` / `CANCEL_REQUESTED` / `RECONCILING` | Chặn TELEOP (`409 ROBOT_BUSY`) |
-| `FullRos.active` / `local` / `patrol` ≠ None, hoặc `execution.idle()` false | Chặn TELEOP (`TELEOP_NOT_READY_OR_NAVIGATION_ACTIVE`) |
+| `FullRos.active` / `local` / `patrol` ≠ None, hoặc `execution.idle()` false | Chặn TELEOP (`NAVIGATION_ACTIVE`) |
+| Đồ hình FULL hoặc motor chưa sẵn sàng, hoặc vận tốc vượt trần cấu hình | Chặn TELEOP (`TELEOP_NOT_READY`) |
 | `teleop_session` ≠ None (trong cửa sổ 350 ms) | Chặn NAVIGATE — Gateway **hoãn** dispatch, không fail Mission |
 
 Khi TELEOP đang ACTIVE, `FullEngine.dispatchable()` trả false qua `ros.idle()` nên step NAVIGATE **vẫn ở

@@ -191,8 +191,20 @@ class TeleopServiceTest {
         // An older acknowledgement never overwrites a newer one.
         service.acceptAck(ack("web-one", 0, false, "TELEOP_SESSION_BUSY"), false, 1);
         assertEquals("ACTIVE", service.status(ACCOUNT, HOUSE, "web-one").status());
-        service.acceptAck(ack("web-one", 2, false, "TELEOP_NOT_READY_OR_NAVIGATION_ACTIVE"), false, 1);
+        service.acceptAck(ack("web-one", 2, false, "NAVIGATION_ACTIVE"), false, 1);
         assertFalse(service.status(ACCOUNT, HOUSE, "web-one").accepted());
+        assertEquals("NAVIGATION_ACTIVE", service.status(ACCOUNT, HOUSE, "web-one").status());
+    }
+
+    @Test void storesEachSplitTeleopRejectionWithoutChangingTheRequest() {
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-one", 1, 0.15));
+        for (var code : java.util.List.of(
+                "EXPIRED_TELEOP", "TELEOP_CLOCK_SKEW", "INVALID_TELEOP_VALIDITY_WINDOW", "TELEOP_NOT_READY")) {
+            service.acceptAck(ack("web-one", 3, false, code), false, 1);
+            var status = service.status(ACCOUNT, HOUSE, "web-one");
+            assertFalse(status.accepted());
+            assertEquals(code, status.status());
+        }
     }
 
     @Test void discardsAcknowledgementsThatAreRetainedQosZeroOrOffContract() {
