@@ -937,7 +937,9 @@ Mã lỗi Robot có thể gửi: `CONFIG_INVALID`, `SCHEMA_UNSUPPORTED`, `MAP_MI
 
 **`GET /api/missions/{missionId}/execution`** — `Detail{missionId, status, snapshot, context, tasks[{id,name,sequenceNo,status}], steps[{id,taskId,sequenceNo,type,action,status,inputData,outputData,errorMessage,startedAt,completedAt}]}`. `inputData`/`outputData` là **chuỗi JSON**. Cần quyền HISTORY của House.
 
-**`GET /api/robots/{robotId}/status`** — `RobotStatus{robotId, online, source: MQTT|DATABASE, lastSeenAt, sentAt, pose{frameId,x,y,yaw,ageMs}, batteryMillivolts, batteryVoltage, batteryLevel, navigation{armed,faulted,graphReady}, plan{frameId,ageMs,points[{x,y}]}}`. `online` = có telemetry trong 5 s; **chỉ để hiển thị, không cấp quyền điều khiển.**
+**`GET /api/robots/{robotId}/status`** — `RobotStatus{robotId, online, source: MQTT|DATABASE, lastSeenAt, sentAt, pose{frameId,x,y,yaw,ageMs}, batteryMillivolts, batteryVoltage, batteryLevel, navigation{armed,faulted,graphReady}, plan{frameId,ageMs,points[{x,y}]}, environment}`. `online` = có telemetry trong 5 s; **chỉ để hiển thị, không cấp quyền điều khiển.**
+
+`environment` (BE IMPLEMENTED; Robot publisher và FE consumer **chưa**) = `null` khi BE chưa từng nhận trường `environment` cho robot đó và luôn `null` khi `source = DATABASE`; ngược lại `{receivedAt, sampleAgeMs, mq2RawAdc, mq135RawAdc, temperatureC, humidityPct}` với mỗi sensor là `{status: LIVE|STALE|UNAVAILABLE, value, unit: ADC_COUNT|CELSIUS|PERCENT, metric: SMOKE|AIR_QUALITY|TEMPERATURE|HUMIDITY, ageMs}`. `value = null` ⇔ `UNAVAILABLE`; **null không bao giờ là 0**, và `STALE` không bao giờ là NORMAL. Hợp đồng đầy đủ: [environment-telemetry-v1.md](environment-telemetry-v1.md).
 
 ### H4. Realtime STOMP (IMPLEMENTED — `realtime/*`, FE `realtimeClient.ts`, `useHouseRealtime.ts`)
 
@@ -953,7 +955,8 @@ Mã lỗi Robot có thể gửi: `CONFIG_INVALID`, `SCHEMA_UNSUPPORTED`, `MAP_MI
 |---|---|---|
 | `missions` | `mission.status.changed` | `{status, errorMessage}` |
 | `missions` | `mission.step.started`, `mission.step.completed`, `mission.step.failed` | `{stepId, action, status, errorMessage?}` |
-| `robot` | `robot.telemetry.updated`, `robot.position.updated` (khi có pose), `robot.status.changed` (telemetry đầu tiên, `navigation` đổi, hoặc chuyển offline) | `{online, source, pose, batteryMillivolts, batteryLevel, navigation, plan}` |
+| `robot` | `robot.telemetry.updated`, `robot.position.updated` (khi có pose), `robot.status.changed` (telemetry đầu tiên, `navigation` đổi, hoặc chuyển offline) | `{online, source, pose, batteryMillivolts, batteryLevel, navigation, plan, environment}` |
+| `robot` | `robot.environment.updated` (có mẫu môi trường mới, hoặc sweep nền của BE thấy tuple LIVE/STALE/UNAVAILABLE đổi — **không cần telemetry mới**) | như trên; đọc `data.environment` |
 | `alerts` | `alert.created` | `{alertId, type, severity, title, status}` |
 
 STOMP chỉ để cập nhật UI nhanh; khi reconnect, FE vẫn phải đọc lại trạng thái qua REST (`/api/missions/{id}/execution`, `/api/houses/{houseId}/robots/status`).
@@ -965,7 +968,9 @@ STOMP chỉ để cập nhật UI nhanh; khi reconnect, FE vẫn phải đọc l
 ### I1. Kết nối & phiên bản
 
 - MQTT 5 over TLS (`ssl://`), broker Mosquitto trên VPS qua Tailscale. BE: `MQTT_URI`, `MQTT_TOPIC_PREFIX=hsmibot/v2/robots/hsmibot` (mặc định). Robot: `topic_prefix = "hsmibot/v2"` + code nối `/robots/hsmibot/` (`protocol.py topics()`). **Hai cấu hình khác cú pháp nhưng sinh cùng topic.**
-- Chỉ v2 còn hiệu lực: `schemaVersion: 2`, `robotId: "hsmibot"` (wire ID, khác Robot DB ID). `docs/mqtt-v1.schema.json`, `robot-gateway-mqtt-v1.md`, C7/C8 là **lịch sử**. Schema v2 byte-identical (đã có nhánh `WORKFLOW`): BE `docs/mqtt-v2.schema.json` = Robot `robot_mqtt_gateway/schema/mqtt-v2.schema.json` = Robot `docs/contracts/mqtt-v2/mqtt-v2.schema.json` (SHA-256 `7ff7d7db…81cf`). Sửa schema thì sửa cả ba bản trong cùng đợt.
+- Chỉ v2 còn hiệu lực: `schemaVersion: 2`, `robotId: "hsmibot"` (wire ID, khác Robot DB ID). `docs/mqtt-v1.schema.json`, `robot-gateway-mqtt-v1.md`, C7/C8 là **lịch sử**. Ba bản schema v2 phải byte-identical: BE `docs/mqtt-v2.schema.json`, Robot `robot_mqtt_gateway/schema/mqtt-v2.schema.json`, Robot `docs/contracts/mqtt-v2/mqtt-v2.schema.json`. Sửa schema thì sửa cả ba bản trong cùng đợt.
+
+> **Đang lệch (2026-11-08).** BE đã thêm `TELEMETRY.environment` nên BE = SHA-256 `5e6a18f9…1585`, hai bản Robot vẫn `54aaee0b…b55b`. Phải đồng bộ hai bản Robot trước khi chạy E2E môi trường; xem [environment-telemetry-v1.md](environment-telemetry-v1.md) §9. Thay đổi là thêm **một key tùy chọn**, nên Robot hiện tại vẫn publish được telemetry hợp lệ.
 - Config-sync notification có `schemaVersion: 1` (giao thức config sync riêng), khác Mission v2.
 - Ba principal (`deploy/mqtt/acl.example`): `hsmibot-backend-active`, `hsmibot-robot`, `hsmibot-robot-telemetry`. Không đưa password vào tài liệu.
 
@@ -1072,7 +1077,9 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
  "plan":{"frameId":"map","ageMs":300,"points":[[1.70,0.60],[1.72,0.66]]}}
 ```
 
-`pose`, `batteryMillivolts`, `navigation` bắt buộc có key nhưng có thể `null`; `plan` tùy chọn (2..32 điểm `[x,y]`). Pose lấy từ `/amcl_pose`, plan từ `/plan`.
+`pose`, `batteryMillivolts`, `navigation` bắt buộc có key nhưng có thể `null`; `plan` và `environment` tùy chọn (`plan`: 2..32 điểm `[x,y]`). Pose lấy từ `/amcl_pose`, plan từ `/plan`.
+
+`environment` (BE validation IMPLEMENTED; Robot publisher **chưa**) — một dòng Arduino, đủ cả 5 key khi object có mặt: `{"ageMs":420,"mq2RawAdc":213,"mq135RawAdc":198,"temperatureC":27.4,"humidityPct":61.0}`. `ageMs` int 0..60000 không null; bốn sensor nullable với bound `mq2RawAdc`/`mq135RawAdc` int 0..65535 (bound của output `READ_ENVIRONMENT` v2; phần cứng Mega thực tế 10 bit 0..1023 theo `app.house.sensors.metrics.*`), `temperatureC` −50..150, `humidityPct` 0..100. **Không có key** = Robot không có nguồn môi trường; `null` = có nguồn nhưng không có mẫu dùng được; cả hai đều không làm hỏng robot status. Mọi tổ hợp có/không `plan` và `environment` đều hợp lệ. Hợp đồng đầy đủ: [environment-telemetry-v1.md](environment-telemetry-v1.md).
 
 **TELEOP / TELEOP_ACK**
 

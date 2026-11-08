@@ -16,10 +16,13 @@ public class MqttContract {
     public static final String CANCELED_BY_BACKEND = "CANCELED_BY_BACKEND";
     private static final Set<String> TELEMETRY = Set.of("schemaVersion","type","robotId","bootId","sequence","sentAt",
             "pose","batteryMillivolts","navigation");
-    // The robot omits "plan" (never null) when Nav2 has no fresh global plan.
-    private static final Set<String> TELEMETRY_WITH_PLAN = Set.of("schemaVersion","type","robotId","bootId","sequence","sentAt",
-            "pose","batteryMillivolts","navigation","plan");
+    // The robot omits "plan" (never null) when Nav2 has no fresh global plan, and "environment"
+    // (null when the Arduino link gave no usable sample) when it has no environment source at all.
+    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment");
     public static final int PLAN_MAX_POINTS = 32;
+    /** Same bound as the READ_ENVIRONMENT output: the wire carries the raw ADC count unscaled. */
+    public static final int ENVIRONMENT_RAW_MAX = 65535;
+    private static final Set<String> ENVIRONMENT = Set.of("ageMs","mq2RawAdc","mq135RawAdc","temperatureC","humidityPct");
     private final JsonMapper json;
     public MqttContract(JsonMapper json) { this.json = json; }
 
@@ -227,7 +230,7 @@ public class MqttContract {
 
     public JsonNode telemetry(byte[] payload) {
         var n = strict(payload);
-        if (!n.isObject() || !(n.propertyNames().equals(TELEMETRY) || n.propertyNames().equals(TELEMETRY_WITH_PLAN))
+        if (!n.isObject() || !telemetryFields(n.propertyNames())
                 || !n.path("schemaVersion").isIntegralNumber() || n.path("schemaVersion").asInt() != 2
                 || !"TELEMETRY".equals(n.path("type").asText()) || !ROBOT.equals(n.path("robotId").asText())
                 || !n.path("bootId").isTextual() || !n.path("bootId").asText().matches("[0-9a-f]{32}")
@@ -248,6 +251,17 @@ public class MqttContract {
         if (!navigation.isNull() && (!navigation.isObject() || !navigation.propertyNames().equals(Set.of("armed","faulted","graphReady"))
                 || !navigation.path("armed").isBoolean() || !navigation.path("faulted").isBoolean()
                 || !navigation.path("graphReady").isBoolean())) throw invalid();
+        if (n.has("environment")) {
+            var env = n.path("environment");
+            // A present object is one Arduino line: every sensor shares its ageMs, and a null value is
+            // that sensor reporting nothing. Absent key or null means the Robot has no usable sample.
+            if (!env.isNull() && (!env.isObject() || !env.propertyNames().equals(ENVIRONMENT)
+                    || !integer(env.path("ageMs"), 0, 60000, false)
+                    || !integer(env.path("mq2RawAdc"), 0, ENVIRONMENT_RAW_MAX, true)
+                    || !integer(env.path("mq135RawAdc"), 0, ENVIRONMENT_RAW_MAX, true)
+                    || !number(env.path("temperatureC"), -50, 150, true)
+                    || !number(env.path("humidityPct"), 0, 100, true))) throw invalid();
+        }
         if (n.has("plan")) {
             var plan = n.path("plan"); var points = plan.path("points");
             if (!plan.isObject() || !plan.propertyNames().equals(Set.of("frameId","ageMs","points"))
@@ -258,6 +272,12 @@ public class MqttContract {
                 if (!point.isArray() || point.size() != 2 || !bounded(point.path(0), 1000) || !bounded(point.path(1), 1000)) throw invalid();
         }
         return n;
+    }
+    /** Exactly the required envelope, plus any subset of the optional keys a newer Robot may add. */
+    private static boolean telemetryFields(java.util.Collection<String> names) {
+        if (!names.containsAll(TELEMETRY)) return false;
+        for (String name : names) if (!TELEMETRY.contains(name) && !TELEMETRY_OPTIONAL.contains(name)) return false;
+        return true;
     }
     private static boolean bounded(JsonNode value, double limit) {
         return value.isNumber() && Double.isFinite(value.asDouble()) && Math.abs(value.asDouble()) <= limit;

@@ -53,6 +53,13 @@ public class SensorThreshold extends AuditableEntity {
     @Column(name = "unit")
     private String unit;
 
+    /**
+     * Recovery band below (GTE) or above (LTE) {@code warning_value}. Null falls back to
+     * {@code app.environment.default-hysteresis}; it never creates a hazardous threshold on its own.
+     */
+    @Column(name = "hysteresis_value")
+    private BigDecimal hysteresisValue;
+
     @Column(name = "severity")
     private String severity;
 
