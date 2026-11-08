@@ -284,8 +284,9 @@ class MediaRetentionIntegrationTest {
    .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
    .andExpect(jsonPath("$.data[0].id").value(mediaId)).andExpect(jsonPath("$.data[0].missionEventId").value(eventId))
    .andExpect(jsonPath("$.data[0].uploadStatus").value("AVAILABLE")).andExpect(jsonPath("$.data[0].sha256").value(sha256(new byte[3000])));
-  var response=mvc.perform(get("/api/media/{id}/content",mediaId).with(jwt().jwt(j->j.subject(owner.toString()))))
-   .andExpect(status().isOk()).andReturn().getResponse();
+  var pending=mvc.perform(get("/api/media/{id}/content",mediaId).with(jwt().jwt(j->j.subject(owner.toString()))))
+   .andExpect(request().asyncStarted()).andReturn();
+  var response=mvc.perform(asyncDispatch(pending)).andExpect(status().isOk()).andReturn().getResponse();
   assertThat(response.getContentAsByteArray()).containsExactly(new byte[3000]);
  }
  /** Stored media of another origin on a finished Mission's event, uploaded long ago. */
