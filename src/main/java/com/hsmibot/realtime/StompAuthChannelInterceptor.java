@@ -12,10 +12,13 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import java.security.Principal;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 @Component
 public class StompAuthChannelInterceptor implements ChannelInterceptor {
+    private static final long AUTH_CACHE_SECONDS = 5L;
     private final JwtDecoder jwtDecoder;
     private final HouseAccess access;
 
@@ -69,9 +72,14 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
         if (dest != null) {
             var matcher = TELEOP_DEST.matcher(dest);
             if (matcher.matches()) {
+                long accountId = Long.parseLong(jwt.getToken().getSubject());
                 long houseId = Long.parseLong(matcher.group(1));
+                if (isCachedMember(accessor, accountId, houseId)) {
+                    return;
+                }
                 try {
-                    access.member(Long.parseLong(jwt.getToken().getSubject()), houseId);
+                    access.member(accountId, houseId);
+                    cacheMember(accessor, accountId, houseId);
                     return;
                 } catch (RuntimeException e) {
                     throw denied("FORBIDDEN", "Bạn không có quyền điều khiển Robot trong nhà này.");
@@ -88,10 +96,26 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
         }
         var target = StompDestinations.parse(accessor.getDestination())
                 .orElseThrow(() -> denied("FORBIDDEN", "Destination realtime không được phép."));
+        long accountId = Long.parseLong(jwt.getToken().getSubject());
         try {
-            access.member(Long.parseLong(jwt.getToken().getSubject()), target.houseId());
+            access.member(accountId, target.houseId());
+            cacheMember(accessor, accountId, target.houseId());
         } catch (RuntimeException e) {
             throw denied("FORBIDDEN", "Bạn không có quyền truy cập nhà này.");
+        }
+    }
+
+    private static boolean isCachedMember(StompHeaderAccessor accessor, long accountId, long houseId) {
+        Map<String, Object> attrs = accessor.getSessionAttributes();
+        if (attrs == null) return false;
+        Object val = attrs.get("teleop.member." + accountId + "." + houseId);
+        return val instanceof Instant expiry && expiry.isAfter(Instant.now());
+    }
+
+    private static void cacheMember(StompHeaderAccessor accessor, long accountId, long houseId) {
+        Map<String, Object> attrs = accessor.getSessionAttributes();
+        if (attrs != null) {
+            attrs.put("teleop.member." + accountId + "." + houseId, Instant.now().plusSeconds(AUTH_CACHE_SECONDS));
         }
     }
 
