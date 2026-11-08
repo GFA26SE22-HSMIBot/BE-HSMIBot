@@ -1,6 +1,7 @@
 package com.hsmibot.robot.api;
 
 import com.hsmibot.common.api.ApiError;
+import com.hsmibot.common.api.ApiException;
 import com.hsmibot.common.api.ApiResponse;
 import com.hsmibot.robot.service.TeleopService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -62,7 +63,11 @@ public class TeleopController {
                                 Principal principal) {
         if (principal instanceof JwtAuthenticationToken jwt) {
             long accountId = Long.parseLong(jwt.getToken().getSubject());
-            teleopService.dispatchTeleop(accountId, houseId, request);
+            try {
+                teleopService.dispatchTeleop(accountId, houseId, request);
+            } catch (ApiException ex) {
+                teleopService.publishError(houseId, request.sessionId(), request.sequence(), ex.code(), ex.getMessage());
+            }
         }
     }
 

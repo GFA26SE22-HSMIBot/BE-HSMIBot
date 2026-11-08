@@ -56,6 +56,19 @@ public class HouseRealtimePublisher {
         send(houseId, StompDestinations.ROBOT, eventType, null, status.robotId(), data);
     }
 
+    public void teleopAck(Long houseId, String sessionId, long sequence, boolean accepted,
+                          String status, String errorCode, String message) {
+        if (houseId == null || sessionId == null || sessionId.isBlank()) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("sessionId", sessionId);
+        data.put("sequence", sequence);
+        data.put("accepted", accepted);
+        data.put("status", status == null ? "" : status);
+        if (errorCode != null && !errorCode.isBlank()) data.put("errorCode", errorCode);
+        if (message != null && !message.isBlank()) data.put("message", message);
+        send(houseId, StompDestinations.ROBOT, "robot.teleop.ack", null, null, data);
+    }
+
     public void alertCreated(Alert alert, Long houseId) {
         if (alert == null || houseId == null) return;
         Map<String, Object> data = new LinkedHashMap<>();
