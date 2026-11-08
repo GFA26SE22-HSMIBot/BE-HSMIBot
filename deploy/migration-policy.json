@@ -46,5 +46,21 @@
     "backward_compatible": true,
     "compatible_from": ["50", "51", "52", "53", "54", "55", "56", "57"],
     "reason": "New storage-operation and quota tables only. Media rows and V56/V57 intent rows are unchanged, and running images do not read or write the new tables."
+  },
+  "V59__environment_monitoring.sql": {
+    "sha256": "78a4bacdeb032223ebfec38919c0e57471f2953cf05a25ec8f8215269a9449e2",
+    "backward_compatible": true,
+    "compatible_from": [
+      "50",
+      "51",
+      "52",
+      "53",
+      "54",
+      "55",
+      "56",
+      "57",
+      "58"
+    ],
+    "reason": "Adds a nullable hysteresis_value column to sensor_threshold and a new environment_episode table. Existing threshold values and constraints remain compatible with older Backend versions."
   }
 }

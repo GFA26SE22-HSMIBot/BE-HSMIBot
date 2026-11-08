@@ -1,3 +1,20 @@
+> Environment monitoring (2026-11-08): MQTT v2 `TELEMETRY` gains one optional `environment` key
+> (`ageMs`, `mq2RawAdc`, `mq135RawAdc`, `temperatureC`, `humidityPct`); absent or null keeps older
+> payloads fully valid. Backend classifies each sensor LIVE/STALE/UNAVAILABLE from its own receive
+> time plus the reported sample age, exposes it in `GET /api/robots/{id}/status` and
+> `robot.environment.updated`, and runs a NORMAL->PENDING->ACTIVE->RECOVERED episode per
+> House+robot+metric+anomaly in additive V59 `environment_episode` (debounce 5 s, recovery 10 s,
+> cooldown 600 s, all configurable under `app.environment.*`). Hazardous numbers stay in
+> `sensor_threshold`: an unconfigured metric is displayed, never judged. The global
+> `app.alert.cooldown` and the Workflow `READ_ENVIRONMENT`/`SafetyEvaluationService` path are
+> unchanged. An absent `environment` key (no source) and an explicit `environment: null` (source with
+> no usable sample, so UNAVAILABLE) are distinct, including right after a Backend restart; the 5 s
+> debounce counts only one unbroken run of valid observations, so a stale/null sample or an
+> unobserved gap longer than `stale-seconds` restarts it rather than completing it. No
+> migration, broker, robot or live acceptance is implied: V59 is still unapplied and its
+> PostgreSQL verification is opt-in (`PostgresEnvironmentMigrationTest`). See
+> [environment telemetry v1](docs/integration/environment-telemetry-v1.md).
+
 > Simple mission dispatch (2026-11-01): a Mission's Robot steps go to the Robot together in one MQTT v2 `WORKFLOW` message (split only at CHECK_IF); the Robot queues and runs them in order and reports each STEP_RESULT. The 50 ms navigation lease is removed and MOVE_TO_POINT no longer needs Sync Now (Backend resolves `endpointKey` from the database). Resend stops at COMMAND_ACK. See [mission-only runtime](docs/mission-only-runtime.md).
 
 > Manual config sync (2026-10-30): 38 active entity tables after additive V48. SAVE only advances desired config data version; explicit OWNER Sync Now freezes a durable request. Robot applies WorldModelStore/ZoneManager at an idle boundary and ACKs via authenticated HTTPS. No live migration/broker/Pi acceptance implied. See [manual config sync](docs/manual-configuration-sync.md) and [offline test report](docs/manual-config-sync-report.md). Historical snapshots below retain their dates.

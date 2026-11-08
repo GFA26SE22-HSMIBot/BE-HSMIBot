@@ -29,7 +29,12 @@ public class RobotController {
             + "\"sentAt\":\"2026-10-28T12:00:00.950Z\",\"pose\":{\"frameId\":\"map\",\"x\":1.25,\"y\":-0.4,\"yaw\":1.57,\"ageMs\":120},"
             + "\"batteryMillivolts\":7900,\"batteryVoltage\":7.90,\"batteryLevel\":null,"
             + "\"navigation\":{\"armed\":true,\"faulted\":false,\"graphReady\":true},"
-            + "\"plan\":{\"frameId\":\"map\",\"ageMs\":300,\"points\":[{\"x\":1.25,\"y\":-0.4},{\"x\":1.6,\"y\":-0.1},{\"x\":2.0,\"y\":0.3}]}}";
+            + "\"plan\":{\"frameId\":\"map\",\"ageMs\":300,\"points\":[{\"x\":1.25,\"y\":-0.4},{\"x\":1.6,\"y\":-0.1},{\"x\":2.0,\"y\":0.3}]},"
+            + "\"environment\":{\"receivedAt\":\"2026-10-28T12:00:01Z\",\"sampleAgeMs\":420,"
+            + "\"mq2RawAdc\":{\"status\":\"LIVE\",\"value\":213,\"unit\":\"ADC_COUNT\",\"metric\":\"SMOKE\",\"ageMs\":1420},"
+            + "\"mq135RawAdc\":{\"status\":\"LIVE\",\"value\":198,\"unit\":\"ADC_COUNT\",\"metric\":\"AIR_QUALITY\",\"ageMs\":1420},"
+            + "\"temperatureC\":{\"status\":\"LIVE\",\"value\":27.4,\"unit\":\"CELSIUS\",\"metric\":\"TEMPERATURE\",\"ageMs\":1420},"
+            + "\"humidityPct\":{\"status\":\"UNAVAILABLE\",\"value\":null,\"unit\":\"PERCENT\",\"metric\":\"HUMIDITY\",\"ageMs\":null}}}";
     private static final String UNAUTHORIZED = "{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}";
     private static final String DENIED = "{\"code\":\"HOUSE_ACCESS_DENIED\",\"message\":\"Bạn không có quyền truy cập nhà này.\",\"fieldErrors\":{}}";
     private final RobotService robots;

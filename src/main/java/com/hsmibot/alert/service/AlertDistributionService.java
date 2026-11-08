@@ -106,6 +106,51 @@ public class AlertDistributionService {
         return result(alert, house.getHouseId(), false, false, order);
     }
 
+    /**
+     * System-originated environment alert: no caller account, because continuous monitoring runs
+     * without a request. Rate limiting is the monitoring episode's own job, so the global
+     * {@code app.alert.cooldown} serving every other alert is deliberately not consulted here;
+     * the caller passes the environment cooldown it already enforced, and the key it passes
+     * excludes severity so a severity change cannot buy an extra notification.
+     * Recipients are filtered exactly like a Mission event, including the MEMBER history policy.
+     */
+    @Transactional
+    public AlertDispatchResponse distributeEnvironmentAlert(com.hsmibot.robot.entity.Robot robot, String type,
+            String severity, String title, String message, String dedupeKey, String cooldownKey,
+            LocalDateTime cooldownUntil) {
+        var house = robot == null ? null : robot.getHouse();
+        if (house == null) throw error(409, "ALERT_HOUSE_UNRESOLVED", "Robot chưa thuộc House nào.");
+        var existing = alerts.findByDedupeKey(dedupeKey);
+        if (existing.isPresent()) return result(existing.get(), house.getHouseId(), true, false);
+        Alert alert = new Alert();
+        alert.setAlertType(type); alert.setSeverity(severity); alert.setTitle(title); alert.setMessage(message);
+        alert.setSource("ROBOT"); alert.setStatus("OPEN"); alert.setCreatedAt(LocalDateTime.now());
+        alert.setHouse(house); alert.setDedupeKey(dedupeKey);
+        alert.setCooldownKey(cooldownKey); alert.setCooldownUntil(cooldownUntil);
+        alerts.save(alert);
+        int order = 0;
+        for (var member : members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)) {
+            if (member.getAccount().getStatus() != com.hsmibot.account.entity.AccountStatus.ACTIVE
+                    || member.getAccount().getEmailVerifiedAt() == null) continue;
+            if (member.getRole() == com.hsmibot.house.entity.MemberRole.MEMBER
+                    && !policies.get(member.getAccount().getAccountId(), house.getHouseId()).memberHistoryEnabled()) continue;
+            var recipient = new AlertRecipient(); recipient.setAlert(alert); recipient.setHouseMember(member);
+            recipient.setDeliveryChannel("IN_APP"); recipient.setDeliveryOrder(order++); recipient.setDeliveryStatus("PENDING");
+            recipient.setLocationSnapshot(AlertLocationSnapshot.from(alert));
+            recipients.save(recipient);
+        }
+        return result(alert, house.getHouseId(), false, false, order);
+    }
+
+    /** Closes the alert an environment episode opened once the readings recovered. */
+    @Transactional
+    public void resolveEnvironmentAlert(Long alertId, LocalDateTime resolvedAt) {
+        if (alertId == null) return;
+        alerts.findById(alertId).filter(a -> !"RESOLVED".equals(a.getStatus())).ifPresent(a -> {
+            a.setStatus("RESOLVED"); a.setResolvedAt(resolvedAt);
+        });
+    }
+
     private String cooldownKey(String type,String severity,Long houseId){return houseId+"|"+String.valueOf(type).toUpperCase()+"|"+String.valueOf(severity).toUpperCase();}
     private AlertDispatchResponse result(Alert a,Long houseId,boolean dedup,boolean suppressed){return result(a,houseId,dedup,suppressed,recipients.countByAlertAlertId(a.getAlertId()));}
     private AlertDispatchResponse result(Alert a,Long houseId,boolean dedup,boolean suppressed,int count){
