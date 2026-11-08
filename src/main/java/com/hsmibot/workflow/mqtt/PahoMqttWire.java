@@ -59,9 +59,15 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
             attempted=true; connecting=true;
             client.connect(options,null,new MqttActionListener() {
             @Override public void onSuccess(IMqttToken token) { connecting=false; }
-            @Override public void onFailure(IMqttToken token,Throwable error) { connecting=false; log.warn("MQTT connect failed ({})",connectFailure(error)); }
+            @Override public void onFailure(IMqttToken token,Throwable error) {
+                connecting=false; String detail=connectFailure(error);
+                log.warn("MQTT connect failed ({})",detail);
+            }
         }); }
-        catch (MqttException e) { connecting=false; log.warn("MQTT connect failed ({})",connectFailure(e)); }
+        catch (MqttException e) {
+            connecting=false; String detail=connectFailure(e);
+            log.warn("MQTT connect failed ({})",detail);
+        }
         return false;
     }
     /** Class, broker reason code, message and root cause. No URI, username or password. */
