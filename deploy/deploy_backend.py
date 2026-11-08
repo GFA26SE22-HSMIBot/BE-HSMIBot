@@ -108,6 +108,19 @@ def validate_media_root(value):
     return root
 
 
+def validate_no_other_media_mount(root, container, current_id):
+    """Reject another running container mounting the root or an overlapping host path."""
+    if container.get("Id") == current_id:
+        return
+    for mount in container.get("Mounts") or []:
+        source = mount.get("Source")
+        if not source or not Path(source).is_absolute():
+            continue
+        source_path = Path(source).resolve()
+        require(not (root.is_relative_to(source_path) or source_path.is_relative_to(root)),
+                "Another running container mounts the Media root or an overlapping path")
+
+
 def clone_spec(old, old_image, image, sha, app_env, broker, schema_version=None, media_root=None):
     require(not old["HostConfig"].get("AutoRemove"), "AutoRemove container cannot be retained")
     require(not str(old["HostConfig"].get("NetworkMode", "")).startswith("container:"),
@@ -393,6 +406,7 @@ COMMIT;"""
             other = self.inspect(raw)
             is_backend = (other["Config"].get("Labels") or {}).get("com.hsmibot.backend") == "true" or other["Config"]["Image"].startswith(self.c.get("image", "hsmibot-be") + ":")
             require(not is_backend or other["Id"] == self.old["Id"], "Another Backend consumer is running")
+            validate_no_other_media_mount(self.media_root, other, self.old["Id"])
         self.release = self.state_dir / "releases" / self.sha
         require(self.run(["git", "-C", str(repo), "rev-parse", self.sha + "^{commit}"]).strip() == self.sha, "Target commit absent")
         if self.release.exists():

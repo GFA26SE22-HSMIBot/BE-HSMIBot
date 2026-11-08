@@ -363,6 +363,64 @@ class MediaRetentionIntegrationTest {
   assertThat(row(e.media()).getUploadStatus()).isEqualTo("DELETED");
  }
 
+ @Test void failedStagingReleasesReservationAndRemovesPartialFile() throws Exception {
+  long missionId=mission("EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("schemaVersion",1,"mode","SNAPSHOT"));
+  long id=input(command(missionId)).path("media_id").asLong();
+  long published=jdbc.queryForObject("select published_bytes from media_quota_account where account_id='vps'",Long.class);
+  long reserved=jdbc.queryForObject("select reserved_bytes from media_quota_account where account_id='vps'",Long.class);
+  doAnswer(call->{String token=call.getArgument(0);stagedBytes.put(token,new byte[]{1,2});
+   throw new java.nio.file.FileSystemException("staging",null,"No space left on device (injected)");})
+   .when(storage).stage(anyString(),any(),anyLong());
+  mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,id)
+   .file(new MockMultipartFile("file","capture.jpg","image/jpeg",new byte[]{1,2,3,4}))
+   .header("X-Robot-Gateway-Key","retention-test-key"))
+   .andExpect(status().isBadGateway()).andExpect(jsonPath("$.code").value("MEDIA_STORAGE_UPLOAD_FAILED"));
+  assertThat(row(id).getUploadStatus()).isNotEqualTo("AVAILABLE");
+  assertThat(stagedBytes).isEmpty();
+  assertThat(jdbc.queryForObject("select published_bytes from media_quota_account where account_id='vps'",Long.class)).isEqualTo(published);
+  assertThat(jdbc.queryForObject("select reserved_bytes from media_quota_account where account_id='vps'",Long.class)).isEqualTo(reserved);
+  assertThat(jdbc.queryForObject("select status from media_storage_operation where media_id=?",String.class,id)).isEqualTo("ABORTED");
+  verify(storage,never()).publish(anyString(),anyString(),any());
+ }
+
+ @Test void deleteWaitsUntilOpenDownloadIsClosed() throws Exception {
+  long id=capture();long published=jdbc.queryForObject("select published_bytes from media_quota_account where account_id='vps'",Long.class);
+  var file=uploads.download(owner,id);var stream=file.stream();var started=new java.util.concurrent.CountDownLatch(1);
+  var pool=java.util.concurrent.Executors.newSingleThreadExecutor();
+  try {
+   var deletion=pool.submit(()->{started.countDown();mediaService.delete(owner,id);});
+   assertThat(started.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   assertThatThrownBy(()->deletion.get(300,java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+   assertThat(stream.readAllBytes()).containsExactly(new byte[3000]);
+   assertThat(row(id).getUploadStatus()).isEqualTo("AVAILABLE");
+   assertThat(jdbc.queryForObject("select published_bytes from media_quota_account where account_id='vps'",Long.class)).isEqualTo(published);
+   verify(storage,never()).delete(anyString());
+   stream.close();deletion.get(10,java.util.concurrent.TimeUnit.SECONDS);
+   assertThat(row(id).getUploadStatus()).isEqualTo("DELETED");
+   assertThat(jdbc.queryForObject("select published_bytes from media_quota_account where account_id='vps'",Long.class)).isEqualTo(published-3000);
+   mediaService.delete(owner,id);verify(storage,times(1)).delete(anyString());
+  } finally {stream.close();pool.shutdownNow();}
+ }
+
+ @Test void retentionWaitsUntilOpenDownloadIsClosed() throws Exception {
+  var e=evidence(true);long id=e.media();
+  long published=jdbc.queryForObject("select published_bytes from media_quota_account where account_id='vps'",Long.class);
+  var stream=uploads.download(owner,id).stream();var started=new java.util.concurrent.CountDownLatch(1);
+  var pool=java.util.concurrent.Executors.newSingleThreadExecutor();
+  try {
+   var retention=pool.submit(()->{started.countDown();return cleanup.run(days(8),false);});
+   assertThat(started.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   assertThatThrownBy(()->retention.get(300,java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+   assertThat(stream.readAllBytes()).containsExactly(new byte[2000]);
+   assertThat(row(id).getUploadStatus()).isEqualTo("AVAILABLE");
+   verify(storage,never()).delete(anyString());
+   stream.close();assertThat(retention.get(10,java.util.concurrent.TimeUnit.SECONDS).deleted()).isEqualTo(1);
+   assertThat(row(id).getUploadStatus()).isEqualTo("DELETED");
+   assertThat(jdbc.queryForObject("select published_bytes from media_quota_account where account_id='vps'",Long.class)).isEqualTo(published-2000);
+   assertThat(cleanup.run(days(8),false).deleted()).isZero();verify(storage,times(1)).delete(anyString());
+  } finally {stream.close();pool.shutdownNow();}
+ }
+
  @Test void ownerDeleteWaitsForRealRetentionTransactionAndDoesNotDeleteTwice() throws Exception {
   var e=evidence(true);
   var entered=new java.util.concurrent.CountDownLatch(1);

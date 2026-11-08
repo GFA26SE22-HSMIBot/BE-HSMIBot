@@ -148,7 +148,11 @@ public class MqttCommandService {
   if(!"AVAILABLE".equals(captured.getUploadStatus())||captured.getObjectKey()==null
     ||!Objects.equals(captured.getMimeType(),mimeType)
     ||captured.getMissionEvent()==null||captured.getMissionEvent().getMissionStep()==null
-    ||!Objects.equals(captured.getMissionEvent().getMissionStep().getMissionStepId(),command.getMissionStep().getMissionStepId()))throw MqttContract.invalid();
+    ||!Objects.equals(captured.getMissionEvent().getMissionStep().getMissionStepId(),command.getMissionStep().getMissionStepId())
+    ||captured.getMissionEvent().getMission()==null||captured.getMissionEvent().getMission().getMissionId()==null
+    ||command.getMissionStep().getMissionTask()==null
+    ||command.getMissionStep().getMissionTask().getMission()==null
+    ||!Objects.equals(captured.getMissionEvent().getMission().getMissionId(),command.getMissionStep().getMissionTask().getMission().getMissionId()))throw MqttContract.invalid();
  }
  private ApiException err(int status,String code){return new ApiException(HttpStatus.valueOf(status),code,"MQTT command/result không khớp trạng thái hoặc định danh Mission.");}
  private String hash(JsonNode n){var sorted=new TreeMap<String,JsonNode>();n.properties().forEach(e->sorted.put(e.getKey(),e.getValue()));try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(sorted.toString().getBytes(StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}

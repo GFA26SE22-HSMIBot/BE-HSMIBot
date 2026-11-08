@@ -38,4 +38,16 @@ class MediaOwnershipValidatorTest {
         assertThatThrownBy(()->MediaOwnershipValidator.requireRobotHouse(media,7)).isInstanceOfSatisfying(ApiException.class,
                 e->assertThat(e.code()).isEqualTo("MEDIA_ASSOCIATION_INVALID"));
     }
+    @Test void eventAndStepBelongingToDifferentMissionsAreRejected() {
+        var media=mock(Media.class); var event=mock(MissionEvent.class);
+        var eventMission=mock(Mission.class); var stepMission=mock(Mission.class);
+        var step=mock(com.hsmibot.mission.entity.MissionStep.class);
+        var task=mock(com.hsmibot.mission.entity.MissionTask.class);
+        when(media.getMissionEvent()).thenReturn(event); when(event.getMission()).thenReturn(eventMission);
+        when(event.getMissionStep()).thenReturn(step); when(step.getMissionTask()).thenReturn(task);
+        when(task.getMission()).thenReturn(stepMission); when(eventMission.getMissionId()).thenReturn(1L);
+        when(stepMission.getMissionId()).thenReturn(2L);
+        assertThatThrownBy(()->MediaOwnershipValidator.requireRobotHouse(media,7)).isInstanceOfSatisfying(ApiException.class,
+                e->assertThat(e.code()).isEqualTo("MEDIA_ASSOCIATION_INVALID"));
+    }
 }

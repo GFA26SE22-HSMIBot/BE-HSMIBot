@@ -34,7 +34,11 @@ class IsolatedPostgresSchemaValidationTest {
     @DynamicPropertySource static void database(DynamicPropertyRegistry properties) {
         properties.add("spring.datasource.url", () -> System.getenv("ISOLATED_SCHEMA_TEST_URL"));
         properties.add("spring.datasource.username", () -> "lab");
-        properties.add("spring.datasource.password", () -> "");
+        properties.add("spring.datasource.password", () -> {
+            String password=System.getenv("ISOLATED_SCHEMA_TEST_PASSWORD");
+            if(password==null || password.isBlank())throw new IllegalStateException("ISOLATED_SCHEMA_TEST_PASSWORD is missing in test JVM");
+            return password;
+        });
         properties.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
         properties.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
         properties.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
@@ -51,6 +55,16 @@ class IsolatedPostgresSchemaValidationTest {
         return operationLock.withLock(mediaId, () -> transitions.finalizeUpload(mediaId, op, generation, token, canonical, now));
     }
 
+    private void lockedRollback(Runnable action) {
+        operationLock.withLock(1, () -> {
+            new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+                action.run();
+                tx.setRollbackOnly();
+            });
+            return null;
+        });
+    }
+
     @Test void validatesAllEntitiesAgainstMigratedSchema() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("flyway_full_test");
         assertThat(jdbc.queryForObject("select count(*) from flyway_schema_history where version = '58' and success", Integer.class)).isEqualTo(1);
@@ -58,8 +72,13 @@ class IsolatedPostgresSchemaValidationTest {
 
     @Test void finalizeRejectsMutexReleasedBeforeTransactionCommit() {
         var canonical = new MediaStorage.StoredObject("media/1", "image/png", 2, "a".repeat(64));
-        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).execute(status ->
-                operationLock.withLock(1, () -> transitions.finalizeUpload(1, UUID.randomUUID(), 1, UUID.randomUUID(), canonical, LocalDateTime.now()))))
+        var status = new java.util.concurrent.atomic.AtomicReference<org.springframework.transaction.TransactionStatus>();
+        operationLock.withLock(1, () -> {
+            status.set(transactionManager.getTransaction(new org.springframework.transaction.support.DefaultTransactionDefinition()));
+            transitions.finalizeUpload(1, UUID.randomUUID(), 1, UUID.randomUUID(), canonical, LocalDateTime.now());
+            return null;
+        });
+        assertThatThrownBy(() -> transactionManager.commit(status.get()))
                 .hasMessageContaining("mutex released before finalize commit");
     }
 
@@ -74,7 +93,7 @@ class IsolatedPostgresSchemaValidationTest {
         assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?", String.class, op)).isEqualTo("PREPARED");
     }
 
-    @Test @Transactional void uploadFinalizeTransfersOnlyStagingChargeAndIsIdempotent() {
+    @Test void uploadFinalizeTransfersOnlyStagingChargeAndIsIdempotent() { lockedRollback(() -> {
         UUID op = UUID.randomUUID(), token = UUID.randomUUID();
         insertReceiving(op, token);
         jdbc.update("insert into media_quota_account values ('test',100,0,0,now())");
@@ -95,9 +114,9 @@ class IsolatedPostgresSchemaValidationTest {
         assertThat(reservation.get("status")).isEqualTo("HELD");
         assertThat(jdbc.queryForObject("select upload_status from media where media_id=1", String.class)).isEqualTo("AVAILABLE");
         assertThat(jdbc.queryForObject("select accounting_status from media_storage_operation where operation_id=?", String.class, op)).isEqualTo("APPLIED");
-    }
+    }); }
 
-    @Test @Transactional void publicationPreflightRejectsStaleAttemptAndWrongStaging() {
+    @Test void publicationPreflightRejectsStaleAttemptAndWrongStaging() { lockedRollback(() -> {
         UUID op = UUID.randomUUID(), token = UUID.randomUUID(); insertReceiving(op, token);
         jdbc.update("insert into media_quota_account values ('test',100,0,0,now())");
         var now = LocalDateTime.now();
@@ -111,9 +130,9 @@ class IsolatedPostgresSchemaValidationTest {
             assertThat(transitions.uploadPublishable(1, op, 1, token, "media/1", "image/png", staged)).isTrue();
             return null;
         });
-    }
+    }); }
 
-    @Test @Transactional void uploadFinalizeRejectsInsufficientStagingReservation() {
+    @Test void uploadFinalizeRejectsInsufficientStagingReservation() { lockedRollback(() -> {
         UUID op = UUID.randomUUID(), token = UUID.randomUUID();
         insertReceiving(op, token);
         jdbc.update("insert into media_quota_account values ('test',100,0,0,now())");
@@ -123,9 +142,9 @@ class IsolatedPostgresSchemaValidationTest {
         assertThat(finalizeLocked(1, op, 1, token, new MediaStorage.StoredObject("media/1", "image/png", 2, "a".repeat(64)), now)).isFalse();
         assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?", String.class, op)).isEqualTo("PREPARED");
         assertThat(jdbc.queryForObject("select published_bytes from media_quota_account where account_id='test'", Long.class)).isZero();
-    }
+    }); }
 
-    @Test @Transactional void uploadFinalizeDoesNotReviveDeletedMedia() {
+    @Test void uploadFinalizeDoesNotReviveDeletedMedia() { lockedRollback(() -> {
         UUID op = UUID.randomUUID(), token = UUID.randomUUID();
         insertReceiving(op, token);
         jdbc.update("insert into media_quota_account values ('test',100,0,0,now())");
@@ -136,7 +155,7 @@ class IsolatedPostgresSchemaValidationTest {
         assertThat(finalizeLocked(1, op, 1, token, new MediaStorage.StoredObject("media/1", "image/png", 2, "a".repeat(64)), now)).isFalse();
         assertThat(jdbc.queryForObject("select reserved_bytes from media_quota_account where account_id='test'", Long.class)).isEqualTo(2L);
         assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?", String.class, op)).isEqualTo("PREPARED");
-    }
+    }); }
 
     @Test void uploadFinalizeRollbackLeavesMetadataIntentAndQuotaUnchanged() {
         String account = "test-" + UUID.randomUUID();
@@ -154,10 +173,10 @@ class IsolatedPostgresSchemaValidationTest {
                 assertThat(transitions.reserveUpload(mediaId, op, 1, token, account, 4, 6, now)).isTrue();
                 assertThat(transitions.prepareUpload(mediaId, op, 1, token, 2, "a".repeat(64), "image/png", now)).isTrue();
             });
-            new TransactionTemplate(transactionManager).executeWithoutResult(s -> {
-                assertThat(finalizeLocked(mediaId, op, 1, token, canonical, now)).isTrue();
+            operationLock.withLock(mediaId, () -> { new TransactionTemplate(transactionManager).executeWithoutResult(s -> {
+                assertThat(transitions.finalizeUpload(mediaId, op, 1, token, canonical, now)).isTrue();
                 s.setRollbackOnly();
-            });
+            }); return null; });
             assertThat(jdbc.queryForObject("select upload_status from media where media_id=?", String.class, mediaId)).isEqualTo("PENDING");
             assertThat(jdbc.queryForObject("select status from media_storage_operation where operation_id=?", String.class, op)).isEqualTo("PREPARED");
             var unchanged = jdbc.queryForMap("select published_bytes,reserved_bytes from media_quota_account where account_id=?", account);

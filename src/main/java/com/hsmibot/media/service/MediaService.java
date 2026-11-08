@@ -54,7 +54,12 @@ public class MediaService {
     private Long house(Long eventId){return events.findById(eventId).orElseThrow(()->new ResourceNotFoundException("Mission event not found")).getMission().getRobot().getHouse().getHouseId();}
     private Long alertHouse(Long alertId){
         var a=alerts.findById(alertId).orElseThrow(()->new ResourceNotFoundException("Alert not found"));
-        if(a.getMissionEvent()!=null)return house(a.getMissionEvent().getMissionEventId());
+        if(a.getMissionEvent()!=null){
+            Long eventHouse=house(a.getMissionEvent().getMissionEventId());
+            if(a.getHouse()!=null && !Objects.equals(a.getHouse().getHouseId(),eventHouse))
+                throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_HOUSE_UNRESOLVED","Không xác định được House của media.");
+            return eventHouse;
+        }
         if(a.getZone()!=null&&a.getZone().getMap()!=null)return a.getZone().getMap().getHouse().getHouseId();
         throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_HOUSE_UNRESOLVED","Không xác định được House của media.");
     }
@@ -87,7 +92,7 @@ public class MediaService {
         try {
             operationLock.withLock(id, () -> {
                 DeletePlan plan=write.execute(status->prepareDelete(accountId,id,false,LocalDateTime.now(ZoneOffset.UTC)));
-                if(plan!=null)completeDelete(plan);
+                if(plan!=null){awaitReaders(id);completeDelete(plan);}
                 return null;
             });
         } catch(UncheckedIOException e) {
@@ -102,6 +107,7 @@ public class MediaService {
                 DeletePlan plan=write.execute(status->prepareDelete(null,id,true,now));
                 if(plan==null)return null;
                 try {
+                    awaitReaders(id);
                     completeDelete(plan);
                     return true;
                 } catch(UncheckedIOException e) {
@@ -119,6 +125,11 @@ public class MediaService {
             write.executeWithoutResult(status->media.lockById(id).ifPresent(m->m.setCleanupAttemptedAt(now)));
             return false;
         }
+    }
+
+    private void awaitReaders(long id) {
+        if (!operationLock.awaitStreamsClosed(id, 30000))
+            throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_STREAM_IN_USE","Media đang được tải; vui lòng thử lại.");
     }
 
     private DeletePlan prepareDelete(Long accountId,Long id,boolean retention,LocalDateTime now) {

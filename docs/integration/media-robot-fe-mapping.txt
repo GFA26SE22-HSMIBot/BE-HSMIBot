@@ -1,0 +1,30 @@
+MEDIA: MAP ROBOT / BACKEND / FRONTEND
+
+1. Robot -> Backend
+- Backend đặt trước media_id số nguyên trong input của COMMAND CAPTURE_MEDIA.
+- Robot chụp SNAPSHOT hoặc VIDEO, dùng chính media_id được cấp; không tự tạo Media ID.
+- POST /api/gateway/robots/{robotId}/media/{mediaId}/upload
+  Header: X-Robot-Gateway-Key; multipart/form-data, part tên file.
+- Robot chỉ báo thành công khi response data.id khớp media_id, uploadStatus là
+  AVAILABLE và MIME, kích thước, SHA-256 khớp file đã gửi.
+- STEP_RESULT thành công chứa action=CAPTURE_MEDIA, mode, media_id, mime_type,
+  size_bytes, duration_seconds và upload_status=AVAILABLE. Không đưa credential,
+  đường dẫn file cục bộ hoặc storage URL vào MQTT.
+- Khi lỗi retry có giới hạn với cùng file và media_id; không báo AVAILABLE giả.
+
+2. Backend -> Frontend
+- GET /api/media/event/{eventId} hoặc /api/media/alert/{alertId}: danh sách metadata
+  trong trường data; id là Media ID, missionEventId liên kết event.
+- GET /api/media/{id}/content: nội dung có xác thực Bearer JWT, hỗ trợ HTTP Range.
+  Frontend không dùng storage path hoặc giả định URL public/presigned.
+- DELETE /api/media/{id}: xóa theo quyền House/OWNER của Backend. Nếu đang tải,
+  thao tác có thể trả 409 MEDIA_STREAM_IN_USE; thử lại theo chính sách ứng dụng.
+- Metadata AVAILABLE xác nhận publication đã hoàn tất; FAILED/PENDING không phải
+  nội dung có thể phát. Trường code trong response lỗi dùng để xử lý theo ngữ cảnh.
+
+3. Giới hạn và bằng chứng
+- LOCAL_VPS hiện chỉ hỗ trợ một Backend process cho cùng media root; không scale
+  nhiều Backend chung root. Khóa filesystem không thay thế fencing đa host.
+- Kiểm thử Robot client thật dùng camera fixture và MQTT wire giả lập; không chứng
+  minh camera vật lý, broker thật hoặc môi trường triển khai đã được nghiệm thu.
+- Ownership P0 đa writer/trực tiếp SQL chưa được tuyên bố hoàn tất.

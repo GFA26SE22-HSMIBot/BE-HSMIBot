@@ -54,6 +54,8 @@ class MissionPatrolZoneIntegrationTest {
  @MockitoBean MqttWire wire;
  @MockitoBean MediaStorage storage;
  Long owner,house,robot,map;
+ final Map<String,byte[]> stagedObjects=new java.util.concurrent.ConcurrentHashMap<>();
+ final Map<String,byte[]> publishedObjects=new java.util.concurrent.ConcurrentHashMap<>();
 
  @BeforeEach void fixture() throws Exception {
   new TransactionTemplate(manager).executeWithoutResult(tx->{
@@ -76,9 +78,38 @@ class MissionPatrolZoneIntegrationTest {
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   when(wire.ready()).thenReturn(true);
-  when(storage.exists(anyString())).thenReturn(true);
-  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->new MediaStorage.StoredObject(call.getArgument(0),call.getArgument(1),call.getArgument(3),"c".repeat(64)));
+  configureStorage();
  }
+ void configureStorage() throws Exception {
+  stagedObjects.clear();publishedObjects.clear();
+  when(storage.stage(anyString(),any(),anyLong())).thenAnswer(call->{
+   String token=call.getArgument(0);byte[] bytes=((java.io.InputStream)call.getArgument(1)).readAllBytes();
+   if(bytes.length!=(long)call.getArgument(2))throw new java.io.IOException("size mismatch");
+   if(stagedObjects.putIfAbsent(token,bytes)!=null)throw new java.nio.file.FileAlreadyExistsException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));
+  });
+  when(storage.inspectStaging(anyString())).thenAnswer(call->{String token=call.getArgument(0);byte[] bytes=stagedObjects.get(token);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));});
+  when(storage.publish(anyString(),anyString(),any())).thenAnswer(call->{
+   String key=call.getArgument(0),type=call.getArgument(1);MediaStorage.StagedObject staged=call.getArgument(2);
+   byte[] bytes=stagedObjects.get(staged.token());if(bytes==null)throw new java.nio.file.NoSuchFileException(staged.token());
+   if(bytes.length!=staged.size() || !hash(bytes).equals(staged.sha256()))throw new java.io.IOException("staging changed");
+   byte[] existing=publishedObjects.putIfAbsent(key,bytes);
+   if(existing!=null && !Arrays.equals(existing,bytes))throw new java.nio.file.FileAlreadyExistsException(key);
+   return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspect(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspectForDelete(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);
+   return new MediaStorage.DeleteEvidence(new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes)),0,0,"test");});
+  when(storage.exists(anyString())).thenAnswer(call->publishedObjects.containsKey((String)call.getArgument(0)));
+  when(storage.open(anyString())).thenAnswer(call->{String key=call.getArgument(0);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new java.io.ByteArrayInputStream(bytes);});
+  doAnswer(call->{stagedObjects.remove((String)call.getArgument(0));return null;}).when(storage).cleanup(anyString());
+  doAnswer(call->{publishedObjects.remove((String)call.getArgument(0));return null;}).when(storage).delete(anyString());
+ }
+ private static String hash(byte[] bytes) throws Exception {return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Zone zone(RobotMap m,String key,String polygon){

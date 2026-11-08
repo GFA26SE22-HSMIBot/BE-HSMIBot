@@ -30,6 +30,8 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 **Preflight** kiểm tra lần lượt:
 
 - Media root `media_storage_host_root` (mặc định `/var/lib/hsmibot/media`) đã tồn tại, là thư mục tuyệt đối và không có symlink trong đường dẫn. Container mới được bind mount vào `/app/var/media` với `MEDIA_STORAGE_REQUIRE_MOUNT=true`; mount khác tại cùng đích bị từ chối. Operator phải kiểm tra UID/GID container có quyền ghi trước rollout.
+- Chỉ chạy **một Backend cho mỗi Media root**. Preflight từ chối nếu container đang chạy khác mount chính root, thư mục con hoặc thư mục cha của root, kể cả khi container không có label Backend. Cutover dừng Backend cũ trước khi chạy Backend mới. Khóa `.backend.lock` vẫn là lớp bảo vệ lúc khởi động; không xóa hoặc thay file khóa khi Backend đang chạy.
+- Kiểm tra riêng các process ngoài Docker, host khác và mọi đường dẫn/mount alias dẫn tới cùng filesystem: kiểm tra Docker trên host này không phát hiện được toàn bộ các trường hợp đó. Không scale replicas hoặc dùng nhiều host chung root cho đến khi có giao thức fencing và kiểm thử nhiều process phù hợp.
 - Cổng `enabled` trong file config, hostname, quyền 0600 của `.env`.
 - DB đúng project, cổng 5432, bắt buộc TLS.
 - Journal, container hiện tại đang chạy và healthy (HTTP + MQTT), không có Backend thứ hai.

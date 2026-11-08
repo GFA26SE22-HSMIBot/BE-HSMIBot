@@ -17,6 +17,11 @@ final class MediaOwnershipValidator {
         if(direct!=null && alertEvent!=null && !Objects.equals(direct.getMissionEventId(),alertEvent.getMissionEventId()))throw invalid();
         MissionEvent event=direct!=null?direct:alertEvent;
         if(event==null)throw mismatch();
+        var step=event.getMissionStep();
+        if(step!=null && (event.getMission()==null || step.getMissionTask()==null
+                || step.getMissionTask().getMission()==null
+                || !Objects.equals(event.getMission().getMissionId(),step.getMissionTask().getMission().getMissionId())
+                || event.getMission().getMissionId()==null))throw invalid();
         Robot eventRobot=event.getRobot();
         Robot missionRobot=event.getMission()==null?null:event.getMission().getRobot();
         if(eventRobot!=null && missionRobot!=null && !Objects.equals(eventRobot.getRobotId(),missionRobot.getRobotId()))throw invalid();

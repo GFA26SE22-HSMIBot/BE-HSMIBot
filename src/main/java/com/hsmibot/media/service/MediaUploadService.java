@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 
 @Service
@@ -100,7 +101,11 @@ public class MediaUploadService {
 
     public Download download(Long accountId, Long mediaId) {
         requireNoTransaction();
-        return operationLock.withLock(mediaId, () -> write.execute(status -> downloadLocked(accountId, mediaId)));
+        return operationLock.withLock(mediaId, () -> {
+            Download file = write.execute(status -> downloadLocked(accountId, mediaId));
+            if (file == null || file.stream() == null) return file;
+            return new Download(operationLock.guardStream(mediaId, file.stream()), file.contentType(), file.size());
+        });
     }
 
     private Download downloadLocked(Long accountId, Long mediaId) {
@@ -188,7 +193,16 @@ public class MediaUploadService {
     }
 
     private Long house(Media m) {
-        if (m.getAlert() != null && m.getAlert().getHouse() != null) return m.getAlert().getHouse().getHouseId();
+        if (m.getAlert() != null && m.getAlert().getHouse() != null) {
+            var alert=m.getAlert(); var direct=m.getMissionEvent(); var linked=alert.getMissionEvent();
+            if(direct!=null && linked!=null && !Objects.equals(direct.getMissionEventId(),linked.getMissionEventId()))throw notFound();
+            var event=direct!=null?direct:linked;
+            if(event!=null) {
+                Robot eventRobot=event.getRobot()!=null?event.getRobot():event.getMission()==null?null:event.getMission().getRobot();
+                if(eventRobot==null || eventRobot.getHouse()==null || !Objects.equals(alert.getHouse().getHouseId(),eventRobot.getHouse().getHouseId()))throw notFound();
+            }
+            return alert.getHouse().getHouseId();
+        }
         var event = m.getMissionEvent() != null ? m.getMissionEvent() : m.getAlert() == null ? null : m.getAlert().getMissionEvent();
         Robot robot = event == null ? null : event.getRobot() != null ? event.getRobot() : event.getMission() == null ? null : event.getMission().getRobot();
         if (robot == null || robot.getHouse() == null) throw notFound();

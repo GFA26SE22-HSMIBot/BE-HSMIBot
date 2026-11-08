@@ -22,7 +22,11 @@ class PostgresFaceWorkflowConcurrencyTest extends MissionPersonEvidenceIntegrati
     @Autowired com.hsmibot.media.service.MediaUploadFinalizer finalizer;
     @DynamicPropertySource static void database(DynamicPropertyRegistry p) {
         p.add("spring.datasource.url", () -> System.getenv("ISOLATED_SCHEMA_TEST_URL"));
-        p.add("spring.datasource.username", () -> "lab"); p.add("spring.datasource.password", () -> "");
+        p.add("spring.datasource.username", () -> "lab"); p.add("spring.datasource.password", () -> {
+            String password=System.getenv("ISOLATED_SCHEMA_TEST_PASSWORD");
+            if(password==null || password.isBlank())throw new IllegalStateException("ISOLATED_SCHEMA_TEST_PASSWORD is missing in test JVM");
+            return password;
+        });
         p.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
         p.add("spring.jpa.database-platform", () -> "org.hibernate.dialect.PostgreSQLDialect");
         p.add("spring.jpa.hibernate.ddl-auto", () -> "validate"); p.add("spring.flyway.enabled", () -> false);

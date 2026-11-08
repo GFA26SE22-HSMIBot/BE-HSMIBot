@@ -888,6 +888,16 @@ class ContractTests(unittest.TestCase):
             link.symlink_to(root, target_is_directory=True)
             with self.assertRaises(deploy.DeployError): deploy.validate_media_root(str(link))
 
+    def test_media_preflight_rejects_other_overlapping_container_mounts(self):
+        root = Path("/var/lib/hsmibot/media")
+        def mounted(source, identifier="other"):
+            return {"Id": identifier, "Mounts": [{"Source": source}]}
+        deploy.validate_no_other_media_mount(root, mounted(str(root), "current"), "current")
+        deploy.validate_no_other_media_mount(root, mounted("/var/lib/hsmibot/media-other"), "current")
+        for source in (str(root), str(root / "objects"), "/var/lib/hsmibot"):
+            with self.subTest(source=source), self.assertRaises(deploy.DeployError):
+                deploy.validate_no_other_media_mount(root, mounted(source), "current")
+
     def test_clone_takes_image_defaults_from_new_image_and_env_only_from_env_file(self):
         old = container()
         old["Config"]["User"] = "1001"  # explicit `docker run --user` override is retained
