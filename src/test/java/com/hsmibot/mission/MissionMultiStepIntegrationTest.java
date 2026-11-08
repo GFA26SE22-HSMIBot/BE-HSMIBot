@@ -300,7 +300,7 @@ class MissionMultiStepIntegrationTest {
   var batch=sent(id);
   assertThat(batch).extracting(GatewayCommand::getAction).containsExactly("MOVE_TO_POINT","WAIT");
   var move=batch.get(0);var wait=batch.get(1);
-  assertThat(Duration.between(move.getCreatedAt(),move.getExpiresAt())).isEqualTo(Duration.ofSeconds(40));
+  assertThat(Duration.between(move.getCreatedAt(),move.getExpiresAt())).as("MOVE_TO_POINT only reserves the 60s ACK wait").isEqualTo(Duration.ofSeconds(60));
   assertThat(Duration.between(move.getExpiresAt(),wait.getExpiresAt())).isEqualTo(Duration.ofSeconds(10));
   assertThat(publish(wait).path("input").path("duration_seconds").asInt()).isEqualTo(1);
  }
