@@ -1,0 +1,9 @@
+# C.14-B.2.3-M.3.2.3 — Transaction-bound provenance
+
+**Status: INCOMPLETE.** The cleanup guard remains unchanged and fail-closed; Scheduler discovery and mixed-set coordination are not implemented.
+
+An experimental transaction-synchronization capability stored the actual inserted entity, verified persistence-context membership and exposed its marker only through the current Spring transaction synchronization set. An H2/JDBC transaction-manager unit test with a mocked EntityManager passed for same transaction, suspended `REQUIRES_NEW`, completion, rollback and rejection of an already assigned ID. This was a prototype test, not PostgreSQL or scheduler integration evidence.
+
+Review identified a correctness gap: a nested transaction/savepoint may be created before the provenance synchronization is registered. In that case its `savepoint` callback cannot retroactively see the earlier savepoint; a later rollback could leave a marker whose registration does not prove the row still belongs to the active database transaction. The prototype and its test were removed rather than leave a capability with an unclosed correctness gap. This also prevents any caller from using the incomplete proof to bypass the existing Media mutex guard.
+
+Before implementing a production capability, establish how provenance is registered at the actual transaction boundary, how existing/nested savepoints are detected or rejected, how suspended synchronizations and persistence contexts behave across `REQUIRES_NEW`, and how proof is invalidated on rollback. Then add PostgreSQL integration tests and connect the three Media creation handlers and cleanup worker only when the complete mixed existing/new protocol and Scheduler discovery are safe. Required Scheduler concurrency tests and final M.3 review remain outstanding.

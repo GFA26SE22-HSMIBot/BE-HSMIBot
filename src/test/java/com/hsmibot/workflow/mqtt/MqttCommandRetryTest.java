@@ -35,11 +35,15 @@ class MqttCommandRetryTest {
     final GatewayCommandRepository commands = mock(GatewayCommandRepository.class);
     final MissionExecutionService execution = mock(MissionExecutionService.class);
     final JsonMapper json = JsonMapper.builder().build();
+    final MqttMediaCoordinator coordinator = mock(MqttMediaCoordinator.class);
     final MqttCommandService mqtt = new MqttCommandService(commands, mock(GatewayMessageRepository.class),
-            mock(com.hsmibot.media.repository.MediaRepository.class), execution, settings, new MqttContract(json), clock);
+            mock(com.hsmibot.media.repository.MediaRepository.class), execution, settings, new MqttContract(json),
+            coordinator, clock);
     GatewayCommand command;
 
     @BeforeEach void commandDueAtStart() {
+        when(coordinator.forMission(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(invocation -> ((java.util.function.Supplier<?>) invocation.getArgument(1)).get());
         settings.setRobotDatabaseId(7L);
         settings.setRetrySeconds(5);
         var robot = new Robot();

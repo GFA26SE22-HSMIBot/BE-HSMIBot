@@ -6,6 +6,7 @@
   "env_file": "/opt/hsmibot/.env",
   "state_dir": "/var/lib/hsmibot-deploy",
   "backup_dir": "/var/backups/hsmibot",
+  "media_storage_host_root": "/var/lib/hsmibot/media",
   "backup_keep": 7,
   "cleanup_enabled": true,
   "container": "hsmibot-be",

@@ -1,0 +1,136 @@
+HSMIBOT MEDIA — HƯỚNG DẪN MAPPING ROBOT VÀ FRONTEND VỚI BACKEND
+Ngày: 2026-11-08
+
+1. PHẠM VI
+
+Tài liệu này mô tả source Backend trong nhánh update-storage và các thay đổi
+chưa commit hiện có. Đây là hợp đồng tích hợp cho LocalMediaStorage mục tiêu,
+không phải xác nhận production đã chuyển khỏi Supabase hoặc đã deploy bản này.
+Trước khi tích hợp với một môi trường thật, xác nhận commit và cấu hình đang chạy.
+
+Backend cấp media ID và liên kết với Mission, MissionStep, MissionEvent. Bytes
+được gửi tới Backend; Robot và FE không đọc filesystem, objectKey hay filePath.
+
+2. ROBOT: COMMAND -> UPLOAD -> STEP_RESULT
+
+2.1 Command CAPTURE_MEDIA
+
+Trong MQTT v2 WORKFLOW, lấy input của command CAPTURE_MEDIA:
+  { "mode": "SNAPSHOT", "media_id": 123 }
+hoặc:
+  { "mode": "VIDEO", "media_id": 123, "duration_seconds": 5 }
+
+media_id là số nguyên dương do Backend reserve; giữ nguyên qua toàn bộ lần thử.
+SNAPSHOT không có duration_seconds trong input; VIDEO mặc định 5 giây, tối đa
+15 giây theo cấu hình workflow. robotId trong URL upload là ID database Robot,
+không phải chuỗi wire robotId "hsmibot" trong MQTT.
+
+2.2 Upload bytes
+
+POST /api/gateway/robots/{robotDatabaseId}/media/{mediaId}/upload
+X-Robot-Gateway-Key: <gateway secret>
+Content-Type: multipart/form-data; boundary=<client-generated>
+Part bắt buộc: file; filename và Content-Type của part phù hợp với file.
+
+IMAGE: image/jpeg, image/png, image/webp.
+VIDEO: video/mp4, video/webm, video/quicktime.
+Giới hạn mặc định file: 26.214.400 bytes (25 MiB), có thể cấu hình trên BE.
+Không hard-code secret vào source/log; dùng cấu hình gateway hiện hành.
+
+Ví dụ response thành công (các trường khác có thể xuất hiện):
+  {"data":{"id":123,"uploadStatus":"AVAILABLE","mimeType":"image/jpeg",
+           "fileSize":8192,"sha256":"<64 ký tự hex chữ thường>"}}
+
+Chỉ coi upload thành công khi HTTP thành công, data là object, id đúng ID đã
+reserve, uploadStatus = AVAILABLE, mimeType và fileSize đúng bytes đã gửi, và
+sha256 đúng SHA-256 tính tại Robot. Không chỉ kiểm tra HTTP 200. Không tạo ID
+khác khi retry; gửi lại cùng bytes, MIME và media ID. Dùng retry có giới hạn;
+không retry vô hạn khi thông tin hoặc quyền không hợp lệ.
+
+Các lỗi có thể gặp: 400 INVALID_REQUEST / MEDIA_FILE_INVALID /
+MEDIA_TYPE_MISMATCH; 401 GATEWAY_UNAUTHORIZED; 403 MEDIA_ROBOT_MISMATCH hoặc
+MEDIA_ASSOCIATION_INVALID; 404 MEDIA_NOT_FOUND; 409 MEDIA_OPERATION_PENDING,
+MEDIA_ATTEMPT_STALE, MEDIA_ATTEMPT_CONTENT_MISMATCH, MEDIA_DELETED hoặc lỗi
+xung đột khác; 429 UPLOAD_CONCURRENCY_LIMIT; 502 MEDIA_STORAGE_UPLOAD_FAILED;
+503 MEDIA_UPLOAD_RECOVERY_PENDING; 507 MEDIA_QUOTA_UNAVAILABLE. Parse code và
+message từ JSON lỗi khi có; cũng xử lý timeout/mất kết nối và response không
+phải JSON. Với 409 cần xem code/trạng thái thực tế trước khi retry; với lỗi
+transient chỉ retry có giới hạn cùng ID và bytes. Không mặc định mọi 409 đều
+retry được. Server/proxy có thể trả lỗi khác.
+
+2.3 Báo kết quả
+
+Sau khi xác nhận upload, gửi MQTT v2 STEP_RESULT theo envelope hiện tại, output
+SNAPSHOT đúng các key sau (không thêm sha256 vào output vì schema kiểm tra chặt):
+  {"action":"CAPTURE_MEDIA","mode":"SNAPSHOT","media_id":123,
+   "mime_type":"image/jpeg","size_bytes":8192,"duration_seconds":null,
+   "upload_status":"AVAILABLE"}
+VIDEO dùng mode VIDEO, mime_type video hợp lệ và duration_seconds theo kết quả
+thực tế. Envelope cần đúng commandId, missionId, missionStepId và status
+SUCCEEDED; Robot vẫn phải tuân theo giao thức ACK/retry MQTT hiện hành.
+Backend đối chiếu ID, mode, MissionStep, trạng thái AVAILABLE, MIME và size với
+metadata đã lưu; Robot báo thành công không thay thế xác nhận upload. Hash được
+Robot đối chiếu ở response upload, không nằm trong STEP_RESULT hiện tại.
+
+3. FRONTEND: EVENT -> METADATA -> CONTENT
+
+3.1 GET /api/media/event/{eventId}
+Authorization: Bearer <access token>
+
+Response 200:
+  {"data":[{"id":123,"missionEventId":456,"mediaType":"IMAGE",
+    "mimeType":"image/jpeg","fileSize":8192,"sha256":"<64 hex>",
+    "uploadStatus":"AVAILABLE","filePath":"<reference>","objectKey":"<reference>"}]}
+
+Chỉ ví dụ các trường cần mapping; schema thực tế có thêm trường và nullable.
+Kiểm tra data là array, ID là positive safe integer trong JavaScript. Không
+suy ra file có thể phát từ tên file hoặc chỉ vì metadata tồn tại. Tải nội dung
+khi uploadStatus = AVAILABLE; các trạng thái khác hiển thị trạng thái phù hợp.
+Trường sha256 có thể null trước khi dữ liệu được finalize hoặc với media cũ.
+
+3.2 GET /api/media/{id}/content
+Authorization: Bearer <access token>
+
+Response 200 là binary có Content-Type theo file, không phải JSON. Range hợp lệ
+có thể trả 206; Range sai trả 416. Dùng fetch/client có Bearer, đọc Blob rồi
+URL.createObjectURL(blob) để hiển thị hoặc tải; URL.revokeObjectURL khi thay
+file, đóng view hoặc unmount. Không đưa trực tiếp filePath/objectKey vào src,
+không fetch từ đường dẫn lưu trữ. Endpoint /download-url của local media trả
+410 LOCAL_MEDIA_REQUIRES_AUTHENTICATED_CONTENT sau kiểm tra quyền; media cũ có
+thể trả LEGACY_MEDIA_UNAVAILABLE. Không fallback sang URL storage dự đoán.
+
+3.3 DELETE /api/media/{id}
+Authorization: Bearer <access token>
+
+OWNER gửi DELETE. Thành công 204 không có JSON body: cập nhật UI sau response.
+Nếu 409 operation đang xử lý hoặc xung đột thì giữ mục và thể hiện lỗi; 401/403
+xử lý đăng nhập/quyền; 404 thể hiện không tìm thấy hoặc không có quyền; lỗi mạng
+và 5xx cho phép người dùng thử lại. Nội dung lỗi JSON thường có dạng
+{"code":"...","message":"...","fieldErrors":{}}; vẫn xử lý response rỗng.
+Không thay lỗi thật bằng ảnh/video mẫu.
+
+4. KIỂM THỬ TÍCH HỢP CẦN CHẠY CÙNG BE ĐƯỢC TRIỂN KHAI
+
+[Robot] Command thật -> capture -> multipart -> xác minh 5 trường -> STEP_RESULT;
+bao gồm sai hash/ID, timeout và retry cùng bytes/ID. Xác nhận Backend không nhận
+thành công khi Media sai MissionStep, MIME hoặc size.
+[FE] Event thật -> list data -> content Bearer -> render/download -> revoke Blob
+URL; kiểm thử 401/403/404/409, 410 legacy, lỗi mạng và delete 204.
+[End-to-end] Dùng cùng media ID xuyên Robot, Backend, Event và FE; so sánh hash
+và bytes thực, không dùng dữ liệu giả. Cần broker, Robot và FE thật để kết luận
+end-to-end; các test Backend có thể mô phỏng MQTT và không chứng minh hardware.
+
+Nguồn đối chiếu: MediaGatewayController, MediaController, MediaResponse,
+CaptureMediaHandler, MqttContract, MqttCommandService và các service Media của
+Backend; tài liệu media-api-contract.md có thêm chi tiết về contract.
+
+5. KẾT QUẢ KIỂM CHỨNG BACKEND (2026-11-08)
+
+Test missionCaptureUsesRealHttpAndLocalStorageThroughEvent: 1 chạy, 0 lỗi,
+0 thất bại, 0 skip; PostgreSQL 16 disposable và filesystem ext4 trong Docker.
+Test reserve media qua Mission/Step, upload HTTP multipart với bytes không đồng
+nhất, kiểm tra ID/MIME/size/SHA-256 và file canonical, upload lại cùng bytes/ID
+không tăng quota hai lần, nhận STEP_RESULT mô phỏng, đọc danh sách Event và tải
+HTTP content rồi so sánh toàn bộ bytes/hash. MQTT wire được mock: chưa phải
+kiểm thử broker, Robot, FE hoặc production thật. Test này chưa mô phỏng crash
+trong lần retry; các kịch bản recovery riêng cần được chạy và đánh giá độc lập.

@@ -24,7 +24,7 @@ class ConfigurationContractTest {
   var z=config.path("zones").get(0);var zone=new Zone();zone.setZoneId(11L);zone.setMap(m);zone.setZoneKey(z.path("key").asText());zone.setZoneName(z.path("name").asText());zone.setZoneType("SPEED");zone.setFrameId("map");zone.setStatus("ACTIVE");zone.setBoundaryData(z.path("polygon").toString());
   var e=config.path("endpoints").get(0);var ep=new Endpoint();ep.setEndpointId(21L);ep.setMap(m);ep.setEndpointKey(e.path("key").asText());ep.setEndpointName(e.path("name").asText());ep.setEndpointType("WAYPOINT");ep.setFrameId("map");ep.setStatus("ACTIVE");ep.setPositionX(new BigDecimal(e.path("x").asText()));ep.setPositionY(new BigDecimal(e.path("y").asText()));ep.setOrientation(BigDecimal.ZERO);
   when(zr.findByMapMapIdOrderByZoneId(3L)).thenReturn(List.of(zone));when(er.findByMapMapIdOrderByEndpointId(3L)).thenReturn(List.of(ep));
-  for(var name:List.of("map.yaml","map.pgm"))when(storage.read("fixture",name)).thenReturn(Files.readAllBytes(Path.of("src/test/resources/config-sync",name)));
+  for(var name:List.of("map.yaml","map.pgm"))when(storage.read("fixture",name)).thenReturn(name.equals("map.yaml") ? Files.readString(Path.of("src/test/resources/config-sync",name)).replace("\r\n", "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8) : Files.readAllBytes(Path.of("src/test/resources/config-sync",name)));
   var docs=new ConfigurationDocuments(zr,er,storage,json);var built=docs.snapshotDefinition(m);
   var expected=json.readValue(config.toString(),new TypeReference<Map<String,Object>>(){});
   assertThat(docs.encode(built)).isEqualTo(docs.encode(expected));

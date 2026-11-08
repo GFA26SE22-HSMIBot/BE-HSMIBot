@@ -1,7 +1,7 @@
 package com.hsmibot.face.recognition;
 
 import com.hsmibot.media.repository.MediaRepository;
-import com.hsmibot.media.service.SupabaseMediaStorage;
+import com.hsmibot.media.service.MediaStorage;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.repository.MissionStepRepository;
 import org.slf4j.Logger;
@@ -30,25 +30,29 @@ public class FaceEvidenceAnalysisWorker {
     private static final Logger log = LoggerFactory.getLogger(FaceEvidenceAnalysisWorker.class);
     private final MissionStepRepository steps;
     private final MediaRepository media;
-    private final SupabaseMediaStorage storage;
+    private final MediaStorage storage;
     private final FaceAiClient ai;
     private final FaceGallery gallery;
     private final MissionExecutionService execution;
     private final JsonMapper json;
     private final com.hsmibot.media.service.MediaRetentionPolicy retention;
+    private final com.hsmibot.media.service.MediaOperationLock operationLock;
+    private final com.hsmibot.workflow.mqtt.MqttMediaCoordinator coordinator;
     private final FaceRecognizer.Thresholds thresholds;
     private final boolean enabled;
     private final TransactionTemplate read, write;
 
-    public FaceEvidenceAnalysisWorker(MissionStepRepository steps, MediaRepository media, SupabaseMediaStorage storage,
+    public FaceEvidenceAnalysisWorker(MissionStepRepository steps, MediaRepository media, MediaStorage storage,
             FaceAiClient ai, FaceGallery gallery, MissionExecutionService execution, JsonMapper json, PlatformTransactionManager manager,
-            com.hsmibot.media.service.MediaRetentionPolicy retention,
+            com.hsmibot.media.service.MediaRetentionPolicy retention, com.hsmibot.media.service.MediaOperationLock operationLock,
+            com.hsmibot.workflow.mqtt.MqttMediaCoordinator coordinator,
             @Value("${app.face.analysis.enabled:true}") boolean enabled,
             @Value("${app.face.recognition.known-min-similarity:0.45}") double known,
             @Value("${app.face.recognition.known-min-margin:0.08}") double margin,
             @Value("${app.face.recognition.unknown-max-similarity:0.25}") double unknown) {
         this.steps = steps; this.media = media; this.storage = storage; this.ai = ai; this.gallery = gallery;
-        this.execution = execution; this.json = json; this.enabled = enabled; this.retention = retention;
+        this.execution = execution; this.json = json; this.enabled = enabled; this.retention = retention; this.operationLock = operationLock;
+        this.coordinator = coordinator;
         this.thresholds = new FaceRecognizer.Thresholds(known, margin, unknown);
         read = new TransactionTemplate(manager); read.setReadOnly(true);
         write = new TransactionTemplate(manager);
@@ -84,7 +88,7 @@ public class FaceEvidenceAnalysisWorker {
     }
 
     private record Evidence(long mediaId, String objectKey) {}
-    private record Job(Long houseId, String output, List<Evidence> evidence, Map<Long, String> rejected) {}
+    private record Job(Long missionId, Long houseId, String output, List<Evidence> evidence, Map<Long, String> rejected) {}
 
     public boolean analyze(Long missionStepId) {
         var job = read.execute(s -> load(missionStepId));
@@ -94,12 +98,16 @@ public class FaceEvidenceAnalysisWorker {
         job.rejected().forEach((id, code) -> inputs.add(new FaceRecognizer.ImageInput(id, null, code)));
         for (var e : job.evidence()) {
             try {
-                var bytes = storage.download(e.objectKey(), "image/jpeg").bytes();
+                byte[] bytes;
+                try (var stream = storage.open(e.objectKey())) { bytes = stream.readNBytes(25 * 1024 * 1024 + 1); }
+                if (bytes.length > 25 * 1024 * 1024) throw new IllegalStateException("Evidence exceeds analysis limit");
                 var analysis = ai.analyze(bytes, "image/jpeg");
                 inputs.add(new FaceRecognizer.ImageInput(e.mediaId(), analysis, null));
                 fingerprint = analysis.fingerprint();
             } catch (FaceAiClient.UnavailableException u) {
                 inputs.add(new FaceRecognizer.ImageInput(e.mediaId(), null, u.getMessage()));
+            } catch (java.io.IOException storageFailure) {
+                inputs.add(new FaceRecognizer.ImageInput(e.mediaId(), null, "EVIDENCE_UNREADABLE"));
             } catch (RuntimeException storageFailure) {
                 inputs.add(new FaceRecognizer.ImageInput(e.mediaId(), null, "EVIDENCE_UNREADABLE"));
             }
@@ -111,11 +119,15 @@ public class FaceEvidenceAnalysisWorker {
         log.info("Face evidence step {}: {} ({})", missionStepId, result.status(), result.reason());
         // The recognition outcome also sets how long this evidence is kept (KNOWN 3 d, UNKNOWN 14 d, UNVERIFIED 7 d).
         var evidence = inputs.stream().map(FaceRecognizer.ImageInput::mediaId).toList();
-        return Boolean.TRUE.equals(write.execute(s -> {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("Media mutexes must be acquired before starting classification transaction");
+        return coordinator.forMissionWithMedia(job.missionId(), evidence, () -> {
+            if (!Objects.equals(job, load(missionStepId))) return false;
+            coordinator.requireNoUnresolvedOperations(job.missionId(), evidence);
             if (!execution.completeAnalysis(missionStepId, output)) return false;
-            retention.classify(evidence, result.status());
+            retention.classify(job.evidence().stream().map(Evidence::mediaId).toList(), result.status());
             return true;
-        }));
+        });
     }
 
     /** Only AVAILABLE images reserved for this very step are analyzed; nothing the Robot names is trusted further. */
@@ -130,11 +142,12 @@ public class FaceEvidenceAnalysisWorker {
             var m = media.findById(id).orElse(null);
             if (m != null && "AVAILABLE".equals(m.getUploadStatus()) && m.getObjectKey() != null && "image/jpeg".equals(m.getMimeType())
                     && m.getMissionEvent() != null && m.getMissionEvent().getMissionStep() != null
+                    && m.getMissionEvent().getMission() != null && mission.getMissionId().equals(m.getMissionEvent().getMission().getMissionId())
                     && missionStepId.equals(m.getMissionEvent().getMissionStep().getMissionStepId()))
                 evidence.add(new Evidence(id, m.getObjectKey()));
             else rejected.put(id, "EVIDENCE_UNREADABLE");
         }
-        return new Job(mission.getRobot().getHouse().getHouseId(), s.getOutputData(), evidence, rejected);
+        return new Job(mission.getMissionId(), mission.getRobot().getHouse().getHouseId(), s.getOutputData(), evidence, rejected);
     }
 
     private String merge(String robotOutput, FaceRecognizer.Result r, String fingerprint) {

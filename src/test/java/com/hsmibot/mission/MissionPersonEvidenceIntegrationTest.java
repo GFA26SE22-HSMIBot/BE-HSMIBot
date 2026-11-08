@@ -11,7 +11,7 @@ import com.hsmibot.house.entity.*;
 import com.hsmibot.house.repository.*;
 import com.hsmibot.mapping.entity.RobotMap;
 import com.hsmibot.mapping.repository.MapRepository;
-import com.hsmibot.media.service.SupabaseMediaStorage;
+import com.hsmibot.media.service.MediaStorage;
 import com.hsmibot.mission.api.MissionDtos;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.repository.MissionEventRepository;
@@ -64,26 +64,28 @@ class MissionPersonEvidenceIntegrationTest {
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired MqttCancelPublisher cancels; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager; @Autowired FaceEvidenceAnalysisWorker worker;
  @MockitoBean MqttWire wire;
- @MockitoBean SupabaseMediaStorage storage;
+ @MockitoBean MediaStorage storage;
  @MockitoBean com.hsmibot.face.service.PrivateFaceStorage faceFiles;
  @MockitoBean FaceAiClient ai;
  @Autowired @org.springframework.beans.factory.annotation.Qualifier("faceAnalysisScheduler") org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler poller;
  static final String FP1="0123456789abcdef01234567", FP2="fedcba9876543210fedcba98";
  static final Map<String,Object> ON_DETECT=Map.of("captureEvidence",true,"captureMode","BEST_SHOT","durationSeconds",4,"maxImages",3,"upload",true);
  final Map<String,byte[]> stored=new ConcurrentHashMap<>();
+ final Map<String,byte[]> stagedObjects=new ConcurrentHashMap<>();
  String fingerprint=FP1;
  Long owner,house,robot,profile,galleryImage;
 
  /** The poller's single thread finishes its first poll before this no-op runs; the next poll is a day away. */
  void awaitFirstPoll(){try{poller.getScheduledExecutor().submit(()->{}).get(30,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){throw new IllegalStateException(e);}}
 
- @BeforeEach void fixture(){
+ @BeforeEach void fixture() throws Exception {
   awaitFirstPoll();
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
    var member=new HouseMember();member.setHouse(h);member.setAccount(a);member.setRole(MemberRole.OWNER);member.setStatus(MemberStatus.ACTIVE);member.setDisplayName("Owner");members.save(member);
    var m=new RobotMap();m.setHouse(h);m.setMapName("Classroom");m.setStatus("READY");m.setRobotMapKey("map_"+UUID.randomUUID());m.setFrameId("map");
+   m.setResolution(BigDecimal.ONE);m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);m.setWidth(20);m.setHeight(20);
    m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
    // The registered gallery: one ACTIVE profile with one stored image of "Anna" (the Owner member).
@@ -94,11 +96,40 @@ class MissionPersonEvidenceIntegrationTest {
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);
   when(wire.ready()).thenReturn(true);
-  when(storage.upload(anyString(),anyString(),any())).thenAnswer(call->{stored.put(call.getArgument(0),call.getArgument(2));return "https://storage.example.com/"+call.getArgument(0);});
-  when(storage.download(anyString(),anyString())).thenAnswer(call->new SupabaseMediaStorage.Download(stored.get((String)call.getArgument(0)),"image/jpeg"));
+  configureStorage();
   // First byte selects what the (mocked) Python service sees: a=registered Anna, A=Anna on camera, S=stranger, N=no face, M=two faces.
   when(ai.analyze(any(),anyString())).thenAnswer(call->analysis(((byte[])call.getArgument(0))[0]));
  }
+ void configureStorage() throws Exception {
+  stagedObjects.clear();stored.clear();
+  when(storage.stage(anyString(),any(),anyLong())).thenAnswer(call->{
+   String token=call.getArgument(0);byte[] bytes=((java.io.InputStream)call.getArgument(1)).readAllBytes();
+   if(bytes.length!=(long)call.getArgument(2))throw new java.io.IOException("size mismatch");
+   if(stagedObjects.putIfAbsent(token,bytes)!=null)throw new java.nio.file.FileAlreadyExistsException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));
+  });
+  when(storage.inspectStaging(anyString())).thenAnswer(call->{String token=call.getArgument(0);byte[] bytes=stagedObjects.get(token);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));});
+  when(storage.publish(anyString(),anyString(),any())).thenAnswer(call->{
+   String key=call.getArgument(0),type=call.getArgument(1);MediaStorage.StagedObject staged=call.getArgument(2);
+   byte[] bytes=stagedObjects.get(staged.token());if(bytes==null)throw new java.nio.file.NoSuchFileException(staged.token());
+   if(bytes.length!=staged.size() || !hash(bytes).equals(staged.sha256()))throw new java.io.IOException("staging changed");
+   byte[] existing=stored.putIfAbsent(key,bytes);
+   if(existing!=null && !Arrays.equals(existing,bytes))throw new java.nio.file.FileAlreadyExistsException(key);
+   return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspect(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=stored.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspectForDelete(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=stored.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);
+   return new MediaStorage.DeleteEvidence(new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes)),0,0,"test");});
+  when(storage.exists(anyString())).thenAnswer(call->stored.containsKey((String)call.getArgument(0)));
+  when(storage.open(anyString())).thenAnswer(call->{String key=call.getArgument(0);byte[] bytes=stored.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new java.io.ByteArrayInputStream(bytes);});
+  doAnswer(call->{stagedObjects.remove((String)call.getArgument(0));return null;}).when(storage).cleanup(anyString());
+  doAnswer(call->{stored.remove((String)call.getArgument(0));return null;}).when(storage).delete(anyString());
+ }
+ private static String hash(byte[] bytes) throws Exception {return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
  @AfterEach void disable(){settings.setEnabled(false);}
 
  static float[] axis(int i,double c){var v=new float[512];v[i]=(float)c;v[511]=(float)Math.sqrt(1-c*c);return v;}
@@ -126,7 +157,7 @@ class MissionPersonEvidenceIntegrationTest {
 
  Long mission(Spec... specs){
   var workflowId=new TransactionTemplate(manager).execute(tx->{
-   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Evidence");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
+   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Evidence");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Task 1");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);t=tasks.saveAndFlush(t);
    int seq=1;for(var s:specs){
     var d=new TaskStep();d.setWorkflowTask(t);d.setSequenceNo(seq++);d.setStepName(s.name());d.setStepType(s.type());d.setAction(s.action());d.setStatus(DefinitionStatus.ENABLED);

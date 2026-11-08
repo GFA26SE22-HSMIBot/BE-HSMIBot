@@ -52,6 +52,7 @@ class MissionNavigationIntegrationTest {
  @Autowired MqttSettings settings; @Autowired RobotTelemetryService status; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
  @MockitoBean MqttWire wire;
+ @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
  @MockitoBean com.hsmibot.mapping.service.MapStorage configurationStorage;
  Long owner,house,robot,workflow,endpoint;

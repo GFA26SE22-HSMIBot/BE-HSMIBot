@@ -1,0 +1,38 @@
+package com.hsmibot.media.service;
+
+import com.hsmibot.common.api.ApiException;
+import com.hsmibot.media.entity.Media;
+import com.hsmibot.mission.entity.MissionEvent;
+import com.hsmibot.robot.entity.Robot;
+import org.springframework.http.HttpStatus;
+import java.util.Objects;
+
+/** Validates agreement of currently observed ownership paths. Does not lock those paths. */
+final class MediaOwnershipValidator {
+    private MediaOwnershipValidator() {}
+    static long requireRobotHouse(Media media,long robotId) {
+        MissionEvent direct=media.getMissionEvent();
+        var alert=media.getAlert();
+        MissionEvent alertEvent=alert==null?null:alert.getMissionEvent();
+        if(direct!=null && alertEvent!=null && !Objects.equals(direct.getMissionEventId(),alertEvent.getMissionEventId()))throw invalid();
+        MissionEvent event=direct!=null?direct:alertEvent;
+        if(event==null)throw mismatch();
+        var step=event.getMissionStep();
+        if(step!=null && (event.getMission()==null || step.getMissionTask()==null
+                || step.getMissionTask().getMission()==null
+                || !Objects.equals(event.getMission().getMissionId(),step.getMissionTask().getMission().getMissionId())
+                || event.getMission().getMissionId()==null))throw invalid();
+        Robot eventRobot=event.getRobot();
+        Robot missionRobot=event.getMission()==null?null:event.getMission().getRobot();
+        if(eventRobot!=null && missionRobot!=null && !Objects.equals(eventRobot.getRobotId(),missionRobot.getRobotId()))throw invalid();
+        Robot resolved=eventRobot!=null?eventRobot:missionRobot;
+        if(resolved==null || !Objects.equals(resolved.getRobotId(),robotId))
+            throw mismatch();
+        Long robotHouse=resolved.getHouse()==null?null:resolved.getHouse().getHouseId();
+        Long alertHouse=alert==null||alert.getHouse()==null?null:alert.getHouse().getHouseId();
+        if(robotHouse==null || (alert!=null && (alertHouse==null || !Objects.equals(robotHouse,alertHouse))))throw invalid();
+        return robotHouse;
+    }
+    private static ApiException mismatch(){return new ApiException(HttpStatus.FORBIDDEN,"MEDIA_ROBOT_MISMATCH","Media không thuộc Robot này.");}
+    private static ApiException invalid(){return new ApiException(HttpStatus.FORBIDDEN,"MEDIA_ASSOCIATION_INVALID","Không xác minh được quan hệ ownership của media.");}
+}

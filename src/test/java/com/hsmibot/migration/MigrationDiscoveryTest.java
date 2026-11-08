@@ -56,7 +56,7 @@ class MigrationDiscoveryTest {
         for(var entry:pinned.entrySet()) {
             try(var in=getClass().getResourceAsStream("/db/migration/"+entry.getKey())) {
                 assertThat(in).as(entry.getKey()).isNotNull();
-                assertThat(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(in.readAllBytes())))
+                assertThat(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8))))
                         .as(entry.getKey()).isEqualTo(entry.getValue());
             }
         }

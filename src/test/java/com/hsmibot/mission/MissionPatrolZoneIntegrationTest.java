@@ -8,7 +8,7 @@ import com.hsmibot.house.entity.*;
 import com.hsmibot.house.repository.*;
 import com.hsmibot.mapping.entity.*;
 import com.hsmibot.mapping.repository.*;
-import com.hsmibot.media.service.SupabaseMediaStorage;
+import com.hsmibot.media.service.MediaStorage;
 import com.hsmibot.mission.api.MissionDtos;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.service.MissionService;
@@ -51,11 +51,17 @@ class MissionPatrolZoneIntegrationTest {
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
+ @Autowired org.springframework.jdbc.core.JdbcTemplate ledgerJdbc;
+ @Autowired com.hsmibot.media.service.MediaUploadReadiness ledgerReadiness;
  @MockitoBean MqttWire wire;
- @MockitoBean SupabaseMediaStorage storage;
+ @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
+ @MockitoBean MediaStorage storage;
  Long owner,house,robot,map;
+ final Map<String,byte[]> stagedObjects=new java.util.concurrent.ConcurrentHashMap<>();
+ final Map<String,byte[]> publishedObjects=new java.util.concurrent.ConcurrentHashMap<>();
 
- @BeforeEach void fixture(){
+ @BeforeEach void fixture() throws Exception {
+  H2MediaLedgerFixture.prepare(ledgerJdbc,ledgerReadiness);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
@@ -76,8 +82,38 @@ class MissionPatrolZoneIntegrationTest {
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   when(wire.ready()).thenReturn(true);
-  when(storage.upload(anyString(),anyString(),any())).thenAnswer(call->"https://storage.example.com/"+call.getArgument(0));
+  configureStorage();
  }
+ void configureStorage() throws Exception {
+  stagedObjects.clear();publishedObjects.clear();
+  when(storage.stage(anyString(),any(),anyLong())).thenAnswer(call->{
+   String token=call.getArgument(0);byte[] bytes=((java.io.InputStream)call.getArgument(1)).readAllBytes();
+   if(bytes.length!=(long)call.getArgument(2))throw new java.io.IOException("size mismatch");
+   if(stagedObjects.putIfAbsent(token,bytes)!=null)throw new java.nio.file.FileAlreadyExistsException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));
+  });
+  when(storage.inspectStaging(anyString())).thenAnswer(call->{String token=call.getArgument(0);byte[] bytes=stagedObjects.get(token);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));});
+  when(storage.publish(anyString(),anyString(),any())).thenAnswer(call->{
+   String key=call.getArgument(0),type=call.getArgument(1);MediaStorage.StagedObject staged=call.getArgument(2);
+   byte[] bytes=stagedObjects.get(staged.token());if(bytes==null)throw new java.nio.file.NoSuchFileException(staged.token());
+   if(bytes.length!=staged.size() || !hash(bytes).equals(staged.sha256()))throw new java.io.IOException("staging changed");
+   byte[] existing=publishedObjects.putIfAbsent(key,bytes);
+   if(existing!=null && !Arrays.equals(existing,bytes))throw new java.nio.file.FileAlreadyExistsException(key);
+   return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspect(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspectForDelete(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);
+   return new MediaStorage.DeleteEvidence(new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes)),0,0,"test");});
+  when(storage.exists(anyString())).thenAnswer(call->publishedObjects.containsKey((String)call.getArgument(0)));
+  when(storage.open(anyString())).thenAnswer(call->{String key=call.getArgument(0);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new java.io.ByteArrayInputStream(bytes);});
+  doAnswer(call->{stagedObjects.remove((String)call.getArgument(0));return null;}).when(storage).cleanup(anyString());
+  doAnswer(call->{publishedObjects.remove((String)call.getArgument(0));return null;}).when(storage).delete(anyString());
+ }
+ private static String hash(byte[] bytes) throws Exception {return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Zone zone(RobotMap m,String key,String polygon){
@@ -98,7 +134,7 @@ class MissionPatrolZoneIntegrationTest {
 
  Long mission(Spec... specs){
   var workflowId=new TransactionTemplate(manager).execute(tx->{
-   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Patrol");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
+   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Patrol");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Task 1");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);t=tasks.saveAndFlush(t);
    int seq=1;for(var s:specs){
     var d=new TaskStep();d.setWorkflowTask(t);d.setSequenceNo(seq++);d.setStepName(s.name());d.setStepType(s.type());d.setAction(s.action());d.setStatus(DefinitionStatus.ENABLED);
@@ -221,6 +257,18 @@ class MissionPatrolZoneIntegrationTest {
   receive(result(id,c,null,"NAV2_EXECUTION_FAILED"));
   assertThat(missionStatus(id)).isEqualTo("FAILED");
   assertThat(uploadStatus(ids[0])).isEqualTo("AVAILABLE");assertThat(uploadStatus(ids[1])).isEqualTo("FAILED");assertThat(uploadStatus(ids[2])).isEqualTo("FAILED");
+ }
+
+ @Test void aFailedPatrolDoesNotReviveDeletedOrMissingEvidence(){
+  var id=started(patrol());var c=command(id);var ids=ids(body(id).path("input"));
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   media.findById(ids[0]).orElseThrow().setUploadStatus("DELETED");
+   media.findById(ids[1]).orElseThrow().setUploadStatus("MISSING");
+  });
+  receive(result(id,c,null,"NAV2_EXECUTION_FAILED"));
+  assertThat(uploadStatus(ids[0])).isEqualTo("DELETED");
+  assertThat(uploadStatus(ids[1])).isEqualTo("MISSING");
+  assertThat(uploadStatus(ids[2])).isEqualTo("FAILED");
  }
 
  @Test void startRefusesUnusableZonesAndTheOldPatternConfig(){

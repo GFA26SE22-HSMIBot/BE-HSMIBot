@@ -1,0 +1,18 @@
+\set ON_ERROR_STOP on
+
+-- Run only as the disposable-cluster administrator in a newly created PostgreSQL instance.
+CREATE ROLE hsmibot_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsmibot_migrator_login LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsmibot_runtime_login LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsmibot_runtime_adversarial NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE hsmibot_runtime_candidate NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
+GRANT hsmibot_owner TO hsmibot_migrator_login WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+CREATE DATABASE hsmibot_role_audit OWNER hsmibot_owner;
+GRANT CONNECT ON DATABASE hsmibot_role_audit TO hsmibot_migrator_login, hsmibot_runtime_login;
+
+\connect hsmibot_role_audit
+ALTER SCHEMA public OWNER TO hsmibot_owner;
+GRANT CREATE ON DATABASE hsmibot_role_audit TO hsmibot_owner;
+GRANT USAGE, CREATE ON SCHEMA public TO hsmibot_owner;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;

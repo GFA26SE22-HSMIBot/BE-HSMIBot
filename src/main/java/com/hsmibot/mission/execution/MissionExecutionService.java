@@ -39,7 +39,8 @@ public class MissionExecutionService {
  private final com.hsmibot.workflow.mqtt.MqttCancelPublisher cancels;
  private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
  private final com.hsmibot.safety.service.SafetyEvaluationService safety;
- private final com.hsmibot.media.repository.MediaRepository media;
+ private final MissionMediaCleanupWorker cleanupWorker;
+ private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.MqttMediaCoordinator> mediaCoordinator;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
  /** A Mission the Robot has already been given. QUEUED waits its turn and does not occupy the Robot. */
@@ -209,7 +210,12 @@ public class MissionExecutionService {
   for(int i=0;i<index;i++){var x=pending.get(i);x.setStatus("SKIPPED");x.setCompletedAt(now());}
   settleTasks(m);
  }
+ @org.springframework.transaction.annotation.Transactional(propagation=org.springframework.transaction.annotation.Propagation.NEVER)
  public void cancel(Long accountId,Long id,String reason){
+  var coordinator=mediaCoordinator.getObject();
+  coordinator.forMission(id,()->{coordinator.requireNoUnresolvedOperations(id);cancelLocked(accountId,id,reason);return null;});
+ }
+ private void cancelLocked(Long accountId,Long id,String reason){
   var m=lock(id);control(accountId,m);
   if(reason!=null&&reason.length()>500)throw error(400,"INVALID_REQUEST","Lý do tối đa 500 ký tự.");
   if(TERMINAL.contains(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Mission đã kết thúc.");
@@ -229,7 +235,7 @@ public class MissionExecutionService {
  }
  /** Media reserved for a Robot step that will never run (capture, person evidence or patrol images) can never become AVAILABLE. */
  public void releaseReservedMedia(GatewayCommand c){
-  for(var id:contract.reservedMedia(c))media.lockById(id).filter(x->!"AVAILABLE".equals(x.getUploadStatus())).ifPresent(x->{x.setUploadStatus("FAILED");x.setUploadError("Step did not run");});
+  cleanupWorker.release(c);
  }
  public void unsupportedControl(Long accountId,Long id){control(accountId,lock(id));throw error(409,"MISSION_PAUSE_UNSUPPORTED","Chưa hỗ trợ pause/resume Robot.");}
  /** Genuine Robot terminal evidence for the step's command; a RUNNING Mission continues with its next step. */

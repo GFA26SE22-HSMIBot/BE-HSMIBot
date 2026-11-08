@@ -54,6 +54,7 @@ class EnvironmentMonitoringIntegrationTest {
  @Autowired MqttSettings mqtt; @Autowired MockMvc mvc; @Autowired JsonMapper json;
  @Autowired PlatformTransactionManager manager;
  @MockitoBean MqttWire wire;
+ @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  Long owner,house,robot;
  final String boot="0123456789abcdef0123456789abcdef";
  final Instant t0=Instant.parse("2026-11-08T03:00:00Z");

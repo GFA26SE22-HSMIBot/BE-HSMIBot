@@ -101,7 +101,27 @@ def check_admission(state, allowed_sync):
     require(not unexpected, "NO-GO unapproved config-sync retry: " + ",".join(sorted(unexpected)))
 
 
-def clone_spec(old, old_image, image, sha, app_env, broker, schema_version=None):
+def validate_media_root(value):
+    root = Path(value)
+    require(root.is_absolute() and ":" not in str(root), "Invalid media storage path")
+    require(root.is_dir() and root.resolve() == root, "Media storage directory missing or contains symlinks")
+    return root
+
+
+def validate_no_other_media_mount(root, container, current_id):
+    """Reject another running container mounting the root or an overlapping host path."""
+    if container.get("Id") == current_id:
+        return
+    for mount in container.get("Mounts") or []:
+        source = mount.get("Source")
+        if not source or not Path(source).is_absolute():
+            continue
+        source_path = Path(source).resolve()
+        require(not (root.is_relative_to(source_path) or source_path.is_relative_to(root)),
+                "Another running container mounts the Media root or an overlapping path")
+
+
+def clone_spec(old, old_image, image, sha, app_env, broker, schema_version=None, media_root=None):
     require(not old["HostConfig"].get("AutoRemove"), "AutoRemove container cannot be retained")
     require(not str(old["HostConfig"].get("NetworkMode", "")).startswith("container:"),
             "Shared container network needs explicit deployment design")
@@ -122,6 +142,22 @@ def clone_spec(old, old_image, image, sha, app_env, broker, schema_version=None)
     if schema_version:
         config["Labels"]["com.hsmibot.schema"] = schema_version
     host = copy.deepcopy(old["HostConfig"])
+    if media_root is not None:
+        target = "/app/var/media"
+        desired = str(media_root) + ":" + target
+        binds = list(host.get("Binds") or [])
+        for bind in binds:
+            parts = bind.split(":")
+            require(len(parts) < 2 or parts[1] != target or bind == desired,
+                    "Conflicting media bind mount")
+        require(not any(m.get("Target") == target for m in host.get("Mounts") or []),
+                "Existing structured media mount requires review")
+        if desired not in binds:
+            binds.append(desired)
+        host["Binds"] = binds
+        env.update(MEDIA_STORAGE_PROVIDER="LOCAL_VPS", MEDIA_STORAGE_ROOT=target,
+                   MEDIA_STORAGE_REQUIRE_MOUNT="true")
+        config["Env"] = [k + "=" + v for k, v in env.items()]
     host["RestartPolicy"] = {"Name": "no", "MaximumRetryCount": 0}
     # The broker pin is set from the release on every deployment; a missing or stale pin of the previous
     # container is replaced, other ExtraHosts are kept.
@@ -272,6 +308,7 @@ COMMIT;"""
         require(self.c.get("enabled") is True, "VPS deployment rollout gate is closed")
         require(self.c.get("environment") == "production" and socket.gethostname() == self.c["expected_hostname"],
                 "Wrong deployment host/environment")
+        self.media_root = validate_media_root(self.c.get("media_storage_host_root", "/var/lib/hsmibot/media"))
         for tool in ("docker", "git", "curl"):
             require(shutil.which(tool), "Missing tool: " + tool)
         for key in ("repo_dir", "state_dir", "backup_dir", "env_file"):
@@ -369,6 +406,7 @@ COMMIT;"""
             other = self.inspect(raw)
             is_backend = (other["Config"].get("Labels") or {}).get("com.hsmibot.backend") == "true" or other["Config"]["Image"].startswith(self.c.get("image", "hsmibot-be") + ":")
             require(not is_backend or other["Id"] == self.old["Id"], "Another Backend consumer is running")
+            validate_no_other_media_mount(self.media_root, other, self.old["Id"])
         self.release = self.state_dir / "releases" / self.sha
         require(self.run(["git", "-C", str(repo), "rev-parse", self.sha + "^{commit}"]).strip() == self.sha, "Target commit absent")
         if self.release.exists():
@@ -380,7 +418,7 @@ COMMIT;"""
         require(mqtt.scheme == "ssl" and mqtt.hostname == self.broker["host"] and (mqtt.port or 8883) == self.broker["port"],
                 "MQTT_URI must be TLS ssl:// to the pinned broker host/port of deploy/mqtt-broker.conf")
         # Validate cloning before doing work, retaining all mounts/ports/TLS/DNS/resources.
-        clone_spec(self.old, self.old_image, self.image, self.sha, self.env, self.broker)
+        clone_spec(self.old, self.old_image, self.image, self.sha, self.env, self.broker, media_root=self.media_root)
         self.migrations = release_migrations(self.release)
         self.expected_version = max(self.migrations, key=version)
         state = self.admission()
@@ -524,7 +562,7 @@ COMMIT;"""
         self.admission()
         self.docker("rename", self.old["Id"], self.name + ".previous-" + self.stamp)
         self.new_id = self.create(clone_spec(self.old, self.old_image, self.image, self.sha, self.env, self.broker,
-                                             self.expected_version))
+                                             self.expected_version, getattr(self, "media_root", None)))
         self.save("in_progress")
         self.docker("start", self.new_id)
         self.stage = "health"
