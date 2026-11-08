@@ -39,8 +39,14 @@ public class MqttCommandService {
   var m=execution.lock(missionId);var send=new ArrayList<GatewayCommand>();
   for(var c:commands.forMission(missionId)){
    if(!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId())||!Set.of("QUEUED","DELIVERED","RECEIVED").contains(c.getStatus()))continue;
-   if(!now().isBefore(c.getExpiresAt())){mediaCoordinator.requireNoUnresolvedOperations(missionId);execution.expire(c);continue;}
-   if("RECEIVED".equals(c.getStatus())||!connected||!"RUNNING".equals(m.getStatus()))continue;
+   // MOVE_TO_POINT: expiresAt is the ACK wait. Once the Robot has accepted the message, a long Nav2
+   // run must not expire the step. A later step waiting on that move keeps its own window too.
+   boolean past=!now().isBefore(c.getExpiresAt());
+   boolean moveAccepted=past&&"MOVE_TO_POINT".equals(c.getAction())&&"RECEIVED".equals(c.getStatus());
+   boolean behindMove=past&&execution.blockedByOpenMove(missionId,c.getCommandId());
+   if(past&&!moveAccepted&&!behindMove){mediaCoordinator.requireNoUnresolvedOperations(missionId);execution.expire(c);continue;}
+   if("RECEIVED".equals(c.getStatus()))continue;
+   if(!connected||!"RUNNING".equals(m.getStatus()))continue;
    if(c.getDeliveredAt()!=null&&now().isBefore(c.getDeliveredAt().plusSeconds(settings.getRetrySeconds())))continue;
    var s=c.getMissionStep();if(!Set.of("QUEUED","DISPATCHED").contains(s.getStatus()))continue;
    s.setStatus("DISPATCHED");if(s.getStartedAt()==null)s.setStartedAt(now());

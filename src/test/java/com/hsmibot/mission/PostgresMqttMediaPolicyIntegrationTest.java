@@ -31,10 +31,13 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
     @Autowired MediaUploadFinalizer finalizer;
     @Autowired MediaRetentionCleanup retention;
     com.hsmibot.media.service.MediaUploadAdmission admission;
+    @Autowired com.hsmibot.media.service.MediaUploadAdmission contextAdmission;
     private String quotaAccount;
     private static final String CONTEXT_QUOTA_ACCOUNT = "mqtt_context_" + UUID.randomUUID().toString().replace("-", "");
 
     @org.junit.jupiter.api.BeforeEach void isolateAdmissionAccount() {
+        contextAdmission.initializeQuotaAccount();
+        ledgerReadiness.markReady();
         quotaAccount = "mqtt_test_" + UUID.randomUUID().toString().replace("-", "");
         admission = new com.hsmibot.media.service.MediaUploadAdmission(media, operationLock, transitions, jdbc, storage, manager, 26214400, 28311552, 5368709120L, quotaAccount);
         assertThat(jdbc.queryForObject("select count(*) from media_quota_account where account_id=?", Long.class, quotaAccount)).isZero();

@@ -52,6 +52,7 @@ public class HouseRealtimePublisher {
         data.put("batteryLevel", status.batteryLevel());
         data.put("navigation", status.navigation());
         data.put("plan", status.plan());
+        data.put("environment", status.environment());
         send(houseId, StompDestinations.ROBOT, eventType, null, status.robotId(), data);
     }
 

@@ -8,6 +8,7 @@ import com.hsmibot.house.repository.*;
 import com.hsmibot.mapping.entity.Endpoint;
 import com.hsmibot.mapping.entity.RobotMap;
 import com.hsmibot.mapping.repository.*;
+import com.hsmibot.media.service.MediaStorage;
 import com.hsmibot.mission.api.MissionDtos;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.repository.MissionEventRepository;
@@ -53,11 +54,17 @@ class MissionMultiStepIntegrationTest {
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
  @Autowired MqttCancelPublisher cancels;
+ @Autowired org.springframework.jdbc.core.JdbcTemplate ledgerJdbc;
+ @Autowired com.hsmibot.media.service.MediaUploadReadiness ledgerReadiness;
  @MockitoBean MqttWire wire;
+ @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  @MockitoBean com.hsmibot.media.service.MediaStorage storage;
  @Autowired com.hsmibot.media.service.MediaUploadService uploads;
+ @Autowired com.hsmibot.media.service.MediaService mediaService;
  @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
  @MockitoBean com.hsmibot.mapping.service.MapStorage configurationStorage;
+ final Map<String,byte[]> stagedObjects=new java.util.concurrent.ConcurrentHashMap<>();
+ final Map<String,byte[]> publishedObjects=new java.util.concurrent.ConcurrentHashMap<>();
  Long owner,house,robot;
 
  record Spec(int task,boolean required,String name,String type,String action,Map<String,Object> config,Integer timeout){}
@@ -72,6 +79,7 @@ class MissionMultiStepIntegrationTest {
  static Spec inTask(Spec s,int task,boolean required){return new Spec(task,required,s.name(),s.type(),s.action(),s.config(),s.timeout());}
 
  @BeforeEach void fixture() throws Exception {
+  H2MediaLedgerFixture.prepare(ledgerJdbc,ledgerReadiness);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
@@ -84,10 +92,39 @@ class MissionMultiStepIntegrationTest {
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   when(wire.ready()).thenReturn(true);
-  when(storage.exists(anyString())).thenReturn(true);
-  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->new com.hsmibot.media.service.MediaStorage.StoredObject((String)call.getArgument(0),(String)call.getArgument(1),(Long)call.getArgument(3),"c".repeat(64)));
+  configureStorage();
   when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
  }
+ void configureStorage() throws Exception {
+  stagedObjects.clear();publishedObjects.clear();
+  when(storage.stage(anyString(),any(),anyLong())).thenAnswer(call->{
+   String token=call.getArgument(0);byte[] bytes=((java.io.InputStream)call.getArgument(1)).readAllBytes();
+   if(bytes.length!=(long)call.getArgument(2))throw new java.io.IOException("size mismatch");
+   if(stagedObjects.putIfAbsent(token,bytes)!=null)throw new java.nio.file.FileAlreadyExistsException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));
+  });
+  when(storage.inspectStaging(anyString())).thenAnswer(call->{String token=call.getArgument(0);byte[] bytes=stagedObjects.get(token);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(token);
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));});
+  when(storage.publish(anyString(),anyString(),any())).thenAnswer(call->{
+   String key=call.getArgument(0),type=call.getArgument(1);MediaStorage.StagedObject staged=call.getArgument(2);
+   byte[] bytes=stagedObjects.get(staged.token());if(bytes==null)throw new java.nio.file.NoSuchFileException(staged.token());
+   if(bytes.length!=staged.size() || !hash(bytes).equals(staged.sha256()))throw new java.io.IOException("staging changed");
+   byte[] existing=publishedObjects.putIfAbsent(key,bytes);
+   if(existing!=null && !Arrays.equals(existing,bytes))throw new java.nio.file.FileAlreadyExistsException(key);
+   return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspect(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes));});
+  when(storage.inspectForDelete(anyString(),anyString())).thenAnswer(call->{String key=call.getArgument(0),type=call.getArgument(1);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);
+   return new MediaStorage.DeleteEvidence(new MediaStorage.StoredObject(key,type,bytes.length,hash(bytes)),0,0,"test");});
+  when(storage.exists(anyString())).thenAnswer(call->publishedObjects.containsKey((String)call.getArgument(0)));
+  when(storage.open(anyString())).thenAnswer(call->{String key=call.getArgument(0);byte[] bytes=publishedObjects.get(key);
+   if(bytes==null)throw new java.nio.file.NoSuchFileException(key);return new java.io.ByteArrayInputStream(bytes);});
+  doAnswer(call->{stagedObjects.remove((String)call.getArgument(0));return null;}).when(storage).cleanup(anyString());
+  doAnswer(call->{publishedObjects.remove((String)call.getArgument(0));return null;}).when(storage).delete(anyString());
+ }
+ private static String hash(byte[] bytes) throws Exception {return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Long workflow(Spec... specs){
@@ -302,7 +339,7 @@ class MissionMultiStepIntegrationTest {
   var batch=sent(id);
   assertThat(batch).extracting(GatewayCommand::getAction).containsExactly("MOVE_TO_POINT","WAIT");
   var move=batch.get(0);var wait=batch.get(1);
-  assertThat(Duration.between(move.getCreatedAt(),move.getExpiresAt())).isEqualTo(Duration.ofSeconds(40));
+  assertThat(Duration.between(move.getCreatedAt(),move.getExpiresAt())).as("MOVE_TO_POINT only reserves the 60s ACK wait").isEqualTo(Duration.ofSeconds(60));
   assertThat(Duration.between(move.getExpiresAt(),wait.getExpiresAt())).isEqualTo(Duration.ofSeconds(10));
   assertThat(publish(wait).path("input").path("duration_seconds").asInt()).isEqualTo(1);
  }
@@ -330,12 +367,6 @@ class MissionMultiStepIntegrationTest {
   assertThat(stepStatus(id)).containsExactly(entry("Tới cửa","COMPLETED"),entry("Đến nơi","COMPLETED"),entry("Quay lại","DISPATCHED"));
   report(id,second,true,null);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
- }
- @Test void navigationStillNeedsItsEnabledSwitchAtStart(){
-  settings.setNavigationEnabled(false);
-  var id=mission(move("Tới cửa"));
-  assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
-  assertThat(missionStatus(id)).isEqualTo("QUEUED");assertThat(sent(id)).isEmpty();
  }
  @Test void navigationDoesNotNeedSyncNowAndUsesTheCurrentEndpoint(){
   new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findAll().stream().filter(e->"EP_DOOR".equals(e.getEndpointKey())&&e.getMap().getHouse().getHouseId().equals(house))
@@ -465,10 +496,11 @@ class MissionMultiStepIntegrationTest {
   assertThat(mqtt.receive(contract.parse(result.toString().getBytes(),"STEP_RESULT"))).contains("ACCEPTED");
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
   upload(mediaId,"image/jpeg");
-  verify(storage,times(2)).store(anyString(),anyString(),any(),anyLong());
+  verify(storage,times(1)).stage(anyString(),any(),anyLong());
+  verify(storage,times(1)).publish(anyString(),anyString(),any());
   mvc.perform(get("/api/media/{id}/download-url",mediaId).with(jwt().jwt(j->j.subject(owner.toString()))))
    .andExpect(status().isGone());
-  media.deleteById(mediaId);
+  mediaService.delete(owner,mediaId);
   assertThat(mqtt.receive(contract.parse(result.toString().getBytes(),"STEP_RESULT"))).as("committed result stays ACKable after media deletion").contains("ACCEPTED");
  }
  @Test void captureVideoDefaultsToFiveSecondsAndConfigIsBounded() throws Exception {
@@ -481,7 +513,7 @@ class MissionMultiStepIntegrationTest {
   assertThat(sent.path("input").path("duration_seconds").asInt()).isEqualTo(5);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
   var stored=media.findById(mediaId).orElseThrow();
-  assertThat(stored.getMimeType()).isEqualTo("video/webm");assertThat(stored.getFileName()).endsWith(".webm");assertThat(stored.getDuration()).isEqualTo(5);
+  assertThat(stored.getMimeType()).isEqualTo("video/webm");assertThat(stored.getFileName()).isEqualTo("capture.mp4");assertThat(stored.getDuration()).isEqualTo(5);
   for(var bad:List.<Map<String,Object>>of(Map.of("mode","STREAM"),Map.of("mode","VIDEO","durationSeconds",16),
     Map.of("mode","SNAPSHOT","durationSeconds",3),Map.of("mode","SNAPSHOT","storage_required",true))){
    var m=mission(step("Quay","EXECUTE_ACTION","CAPTURE_MEDIA",bad));
@@ -502,16 +534,16 @@ class MissionMultiStepIntegrationTest {
  @Test void captureUploadFailureCommitsAndTheSameMediaCanBeRetried() throws Exception {
   var id=started(step("Quay","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("mode","VIDEO")));
   var c=last(id);long mediaId=contract.captureMediaId(c);
-  when(storage.store(anyString(),anyString(),any(),anyLong())).thenThrow(new java.io.IOException("disk failure"));
+  doThrow(new java.io.IOException("disk failure")).when(storage).stage(anyString(),any(),anyLong());
   mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,mediaId)
     .file(new MockMultipartFile("file","capture.webm","video/webm",new byte[48211])).header("X-Robot-Gateway-Key","capture-test-key"))
    .andExpect(status().isBadGateway()).andExpect(jsonPath("$.code").value("MEDIA_STORAGE_UPLOAD_FAILED"));
   var failed=media.findById(mediaId).orElseThrow();
-  assertThat(failed.getUploadStatus()).isEqualTo("FAILED");assertThat(failed.getUploadError()).doesNotContain("secret");
-  assertThat(failed.getUploadAttempt()).isEqualTo(1);
-  doAnswer(call->new com.hsmibot.media.service.MediaStorage.StoredObject((String)call.getArgument(0),(String)call.getArgument(1),(Long)call.getArgument(3),"c".repeat(64))).when(storage).store(anyString(),anyString(),any(),anyLong());
+  assertThat(failed.getUploadStatus()).isEqualTo("PENDING");
+  assertThat(ledgerJdbc.queryForObject("select count(*) from media_storage_operation where media_id=? and status='ABORTED'",Long.class,mediaId)).isEqualTo(1);
+  reset(storage);configureStorage();
   upload(mediaId,"video/webm");
-  assertThat(media.findById(mediaId).orElseThrow().getUploadAttempt()).isEqualTo(2);
+  assertThat(ledgerJdbc.queryForObject("select count(*) from media_storage_operation where media_id=? and status='FINALIZED'",Long.class,mediaId)).isEqualTo(1);
   sense(id,c,captured(mediaId,"VIDEO","video/webm",5.0));
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
  }
@@ -529,7 +561,8 @@ class MissionMultiStepIntegrationTest {
   mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,mediaId)
     .file(new MockMultipartFile("file","capture.mp4","video/mp4",new byte[]{1})).header("X-Robot-Gateway-Key","capture-test-key"))
    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("MEDIA_TYPE_MISMATCH"));
-  verifyNoInteractions(storage);
+  verify(storage,never()).stage(anyString(),any(),anyLong());
+  verify(storage,never()).publish(anyString(),anyString(),any());
   upload(mediaId,"image/jpeg");
   Long member=new TransactionTemplate(manager).execute(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture member");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());accounts.saveAndFlush(a);
@@ -545,16 +578,22 @@ class MissionMultiStepIntegrationTest {
   var id=started(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("mode","SNAPSHOT")));
   long mediaId=contract.captureMediaId(last(id));
   var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
-  when(storage.store(anyString(),anyString(),any(),anyLong())).thenAnswer(call->{entered.countDown();assertThat(release.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();var key=(String)call.getArgument(0);return new com.hsmibot.media.service.MediaStorage.StoredObject(key,(String)call.getArgument(1),48211,"c".repeat(64));});
+  doAnswer(call->{
+   String token=call.getArgument(0);byte[] bytes=((java.io.InputStream)call.getArgument(1)).readAllBytes();
+   stagedObjects.put(token,bytes);entered.countDown();assertThat(release.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+   return new MediaStorage.StagedObject(token,bytes.length,hash(bytes));
+  }).when(storage).stage(anyString(),any(),anyLong());
   var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
   try {
-   java.util.concurrent.Callable<String> request=()->uploads.uploadFromGateway(robot,mediaId,new MockMultipartFile("file","capture.jpg","image/jpeg",new byte[48211])).uploadStatus();
+   java.util.concurrent.Callable<Integer> request=()->mvc.perform(multipart("/api/gateway/robots/{robotId}/media/{mediaId}/upload",robot,mediaId)
+    .file(new MockMultipartFile("file","capture.jpg","image/jpeg",new byte[48211])).header("X-Robot-Gateway-Key","capture-test-key"))
+    .andReturn().getResponse().getStatus();
    var first=pool.submit(request);assertThat(entered.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
    var second=pool.submit(request);release.countDown();
-   assertThat(first.get(5,java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("AVAILABLE");assertThat(second.get(5,java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("AVAILABLE");
+   assertThat(first.get(10,java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);assertThat(second.get(10,java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
   } finally {release.countDown();pool.shutdownNow();}
-  verify(storage,times(2)).store(anyString(),anyString(),any(),anyLong());
-  assertThat(media.findById(mediaId).orElseThrow().getUploadAttempt()).isEqualTo(1);
+  verify(storage,times(1)).publish(anyString(),anyString(),any());
+  assertThat(ledgerJdbc.queryForObject("select count(*) from media_storage_operation where media_id=? and status='FINALIZED'",Long.class,mediaId)).isEqualTo(1);
  }
  @Test void missingLocalObjectReturns404AndCommitsMissingMetadata() throws Exception {
   var id=started(step("Chụp","EXECUTE_ACTION","CAPTURE_MEDIA",Map.of("mode","SNAPSHOT")));

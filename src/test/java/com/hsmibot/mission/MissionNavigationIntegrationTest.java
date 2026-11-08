@@ -52,6 +52,7 @@ class MissionNavigationIntegrationTest {
  @Autowired MqttSettings settings; @Autowired RobotTelemetryService status; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
  @MockitoBean MqttWire wire;
+ @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
  @MockitoBean com.hsmibot.mapping.service.MapStorage configurationStorage;
  Long owner,house,robot,workflow,endpoint;
@@ -160,17 +161,12 @@ class MissionNavigationIntegrationTest {
   inbound.accept(settings.results(),result(id,c,false,"NAVIGATION_EXECUTION_TIMEOUT"),false,1,wire);
   assertThat(missionStatus(id)).isEqualTo("FAILED");
  }
- @Test void navigationRequiresTheEnabledSwitchAndAnActiveEndpoint(){
-  settings.setNavigationEnabled(false);
-  assertThat(settings.navigationAuthorized()).isFalse();
+ @Test void navigationRequiresAnActiveEndpoint(){
   var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
-  assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
-  settings.setNavigationEnabled(true);
   new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findById(endpoint).orElseThrow().setStatus("INACTIVE"));
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Endpoint");
   assertThat(commands.forMission(id)).isEmpty();
-  // The switch alone authorizes navigation: there is no expiring window left to renew.
-  assertThat(settings.navigationAuthorized()).isTrue();
+  assertThat(missionStatus(id)).isEqualTo("QUEUED");
  }
 
  String telemetryJson(String bootId,long sequence,String pose,String battery,String nav){

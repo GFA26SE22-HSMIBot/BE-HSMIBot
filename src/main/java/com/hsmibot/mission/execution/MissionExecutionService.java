@@ -103,8 +103,6 @@ public class MissionExecutionService {
   }
   if(!robotSteps.isEmpty()&&(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId())))
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
-  if(robotSteps.stream().anyMatch(v->robot(v).navigation())&&!mqtt.navigationAuthorized())
-   throw error(409,"NAVIGATION_DISABLED","Điều hướng MQTT chưa được bật.");
   if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
@@ -143,7 +141,9 @@ public class MissionExecutionService {
  /**
   * One GatewayCommand per remaining Robot step, in execution order; MqttOutbox sends them together.
   * A CHECK_IF ends the batch: it needs the earlier results, and the steps after it are sent once it has run.
-  * A queued step waits on the Robot for the earlier ones, so each expiry adds up the earlier budgets.
+  * A queued step waits on the Robot for the earlier ones, so each delivery window adds up the earlier ones.
+  * MOVE_TO_POINT contributes a fixed 60s ACK window, not a travel limit. After ACK the Backend does not
+  * cancel that step when expiresAt passes.
   * A step that can no longer be prepared (e.g. its Endpoint was removed after start) also ends the batch, so the earlier
   * steps still run; it fails when it is reached. This often runs inside a Robot-result transaction, which must still
   * commit: returns false when the first step failed and was settled.
@@ -241,6 +241,8 @@ public class MissionExecutionService {
  /** Genuine Robot terminal evidence for the step's command; a RUNNING Mission continues with its next step. */
  public void complete(MissionStep s,String wireStatus,String output,String errorMessage){
   var m=s.getMissionTask().getMission();
+  // A long MOVE_TO_POINT must not leave the next step's delivery window already in the past.
+  keepLaterDeadlines(m);
   // Only a requested cancel turns the Robot's CANCELED_BY_BACKEND failure into CANCELLED.
   boolean canceled="FAILED".equals(wireStatus)&&com.hsmibot.workflow.mqtt.MqttContract.CANCELED_BY_BACKEND.equals(errorMessage)
    &&"CANCEL_REQUESTED".equals(m.getStatus());
@@ -269,6 +271,28 @@ public class MissionExecutionService {
   if(!"RUNNING".equals(m.getStatus())||!"RUNNING".equals(s.getStatus())||s.getOutputData()==null)return false;
   complete(s,"SUCCEEDED",output,null);
   return true;
+ }
+ /** True when an earlier MOVE_TO_POINT in this Mission is still accepted or in flight. Later steps wait for it. */
+ public boolean blockedByOpenMove(Long missionId,Long commandId){
+  return commands.forMission(missionId).stream().anyMatch(c->c.getCommandId()<commandId
+    &&"MOVE_TO_POINT".equals(c.getAction())&&Set.of("QUEUED","DELIVERED","RECEIVED").contains(c.getStatus()));
+ }
+ /**
+  * Each later command keeps its own delivery budget, measured from the previous command's original
+  * expiresAt. Budgets are not execution timeouts and are only pushed forward once an earlier step has
+  * actually finished.
+  */
+ private void keepLaterDeadlines(Mission m){
+  LocalDateTime previous=null;var now=now();
+  for(var c:commands.forMission(m.getMissionId())){
+   var original=c.getExpiresAt();
+   long budget=previous==null?Math.max(1,java.time.Duration.between(c.getCreatedAt(),original).getSeconds())
+     :Math.max(1,java.time.Duration.between(previous,original).getSeconds());
+   if(Set.of("QUEUED","DELIVERED","RECEIVED").contains(c.getStatus())){
+    var floor=now.plusSeconds(budget);if(original.isBefore(floor))c.setExpiresAt(floor);
+   }
+   previous=original;
+  }
  }
  public void expire(GatewayCommand c){
   c.setStatus("EXPIRED");var s=c.getMissionStep();var m=s.getMissionTask().getMission();

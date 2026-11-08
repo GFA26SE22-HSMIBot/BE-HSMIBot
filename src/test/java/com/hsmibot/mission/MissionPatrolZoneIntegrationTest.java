@@ -51,13 +51,17 @@ class MissionPatrolZoneIntegrationTest {
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
+ @Autowired org.springframework.jdbc.core.JdbcTemplate ledgerJdbc;
+ @Autowired com.hsmibot.media.service.MediaUploadReadiness ledgerReadiness;
  @MockitoBean MqttWire wire;
+ @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  @MockitoBean MediaStorage storage;
  Long owner,house,robot,map;
  final Map<String,byte[]> stagedObjects=new java.util.concurrent.ConcurrentHashMap<>();
  final Map<String,byte[]> publishedObjects=new java.util.concurrent.ConcurrentHashMap<>();
 
  @BeforeEach void fixture() throws Exception {
+  H2MediaLedgerFixture.prepare(ledgerJdbc,ledgerReadiness);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Fixture owner");a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());owner=accounts.saveAndFlush(a).getAccountId();
    var h=new House();h.setOwnerAccount(a);h.setHouseName("Fixture house");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();
@@ -267,14 +271,12 @@ class MissionPatrolZoneIntegrationTest {
   assertThat(uploadStatus(ids[2])).isEqualTo("FAILED");
  }
 
- @Test void startRefusesUnusableZonesTheOldPatternConfigAndMissingNavigationAuthority(){
+ @Test void startRefusesUnusableZonesAndTheOldPatternConfig(){
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_EMPTY"))),"PATROL_ZONE_NO_ENDPOINTS");
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_MISSING"))),"WORKFLOW_ZONE_NOT_FOUND");
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","pathPattern","ZIGZAG","coverageRequired",100))),"WORKFLOW_STATIC_CONFIG_INVALID");
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","sensors",List.of("SMOKE","SMOKE")))),"WORKFLOW_STATIC_CONFIG_INVALID");
   refused(mission(new Spec("Chặng quá dài","NAVIGATE","PATROL_ZONE",Map.of("schemaVersion",1,"zoneKey","ZONE_A"),121)),"WORKFLOW_STATIC_CONFIG_INVALID");
-  settings.setNavigationEnabled(false);
-  refused(mission(patrol()),"NAVIGATION_DISABLED");
  }
 
  @Test void theLargestZoneStillFitsTheMqttEnvelope(){

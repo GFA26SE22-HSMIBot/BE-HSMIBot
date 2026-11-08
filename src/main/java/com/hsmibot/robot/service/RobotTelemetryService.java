@@ -1,6 +1,9 @@
 package com.hsmibot.robot.service;
 
 import com.hsmibot.common.api.ApiException;
+import static com.hsmibot.environment.service.EnvironmentMonitoringService.LIVE;
+import static com.hsmibot.environment.service.EnvironmentMonitoringService.STALE;
+import static com.hsmibot.environment.service.EnvironmentMonitoringService.UNAVAILABLE;
 import com.hsmibot.house.service.HouseAccess;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.entity.Telemetry;
@@ -53,6 +56,20 @@ public class RobotTelemetryService {
             @Schema(description="Luôn là map.",example="map") String frameId,
             @Schema(description="Tuổi đường đi khi robot gửi (ms).",example="300") int ageMs,
             @Schema(description="Đường Nav2 toàn cục đã rút gọn (2..32 điểm, từ vị trí robot tới đích).") List<PlanPoint> points) {}
+    @Schema(name="RobotSensorReading") public record Reading(
+            @Schema(description="LIVE: số đo mới. STALE: số đo quá cũ theo app.environment.stale-seconds. UNAVAILABLE: cảm biến không trả giá trị.",
+                    allowableValues={"LIVE","STALE","UNAVAILABLE"},example="LIVE") String status,
+            @Schema(description="Giá trị thô; null khi UNAVAILABLE. Null không bao giờ bị quy thành 0.",example="213",nullable=true) BigDecimal value,
+            @Schema(description="Đơn vị thô của giá trị.",allowableValues={"ADC_COUNT","CELSIUS","PERCENT"},example="ADC_COUNT") String unit,
+            @Schema(description="Metric tương ứng trong sensor_threshold.",allowableValues={"SMOKE","AIR_QUALITY","TEMPERATURE","HUMIDITY"},example="SMOKE") String metric,
+            @Schema(description="Tuổi hiệu dụng (ms) = thời gian Backend giữ mẫu + ageMs robot báo; null khi UNAVAILABLE.",example="1420",nullable=true) Long ageMs) {}
+    @Schema(name="RobotEnvironment") public record Environment(
+            @Schema(description="Thời điểm Backend nhận mẫu telemetry gần nhất (UTC).") Instant receivedAt,
+            @Schema(description="Tuổi mẫu do robot báo lúc gửi (ms); null khi robot không có mẫu dùng được.",example="420",nullable=true) Integer sampleAgeMs,
+            @Schema(description="MQ-2, ADC thô.") Reading mq2RawAdc,
+            @Schema(description="MQ-135, ADC thô.") Reading mq135RawAdc,
+            @Schema(description="DHT22 nhiệt độ, °C.") Reading temperatureC,
+            @Schema(description="DHT22 độ ẩm, %.") Reading humidityPct) {}
     @Schema(name="RobotStatus") public record Status(
             @Schema(example="5") Long robotId,
             @Schema(description="Nhận telemetry trong cửa sổ online gần nhất.",example="true") boolean online,
@@ -64,9 +81,19 @@ public class RobotTelemetryService {
             @Schema(description="Điện áp pin (V).",example="7.90",nullable=true) BigDecimal batteryVoltage,
             @Schema(description="Phần trăm ước lượng; null nếu chưa cấu hình dải mV.",example="72.50",nullable=true) BigDecimal batteryLevel,
             @Schema(nullable=true) Navigation navigation,
-            @Schema(description="Đường Nav2 đang đi; null khi robot không có đường mới (đứng yên, đã tới đích) hoặc offline.",nullable=true) Plan plan) {}
+            @Schema(description="Đường Nav2 đang đi; null khi robot không có đường mới (đứng yên, đã tới đích) hoặc offline.",nullable=true) Plan plan,
+            @Schema(description="Môi trường mới nhất; null khi Backend chưa từng nhận trường environment cho robot này (telemetry cũ vẫn hợp lệ).",nullable=true) Environment environment) {}
+    /** One Arduino line as it arrived on the wire: every sensor shares ageMs, a null value is that sensor reporting nothing. */
+    private record Sample(int ageMs, Integer mq2RawAdc, Integer mq135RawAdc, BigDecimal temperatureC, BigDecimal humidityPct) {}
+    /**
+     * {@code environmentReported} is the wire distinction the contract makes: the key was present,
+     * whether as an object or as an explicit null. A null {@code environment} with the flag set is a
+     * robot that has an environment source but no usable sample, which is UNAVAILABLE; the flag
+     * clear is a robot with no environment source at all, which reports nothing.
+     */
     private record Snapshot(String bootId, long sequence, Instant sentAt, Instant receivedAt, Pose pose,
-                            Integer batteryMillivolts, Navigation navigation, Plan plan) {}
+                            Integer batteryMillivolts, Navigation navigation, Plan plan,
+                            boolean environmentReported, Sample environment) {}
 
     private static final Logger log = LoggerFactory.getLogger(RobotTelemetryService.class);
     private final MqttSettings settings;
@@ -81,6 +108,12 @@ public class RobotTelemetryService {
     private final Map<Long, Instant> persisted = new ConcurrentHashMap<>();
     private final Map<Long, Instant> recorded = new ConcurrentHashMap<>();
     private final Set<Long> offline = ConcurrentHashMap.newKeySet();
+    private final com.hsmibot.environment.EnvironmentSettings environment;
+    private final com.hsmibot.environment.service.EnvironmentMonitoringService monitoring;
+    /** Robots whose telemetry has carried the optional environment field at least once. */
+    private final Set<Long> environmentSeen = ConcurrentHashMap.newKeySet();
+    /** The per-sensor LIVE/STALE/UNAVAILABLE tuple last pushed, so a sweep only pushes real transitions. */
+    private final Map<Long, String> environmentState = new ConcurrentHashMap<>();
     private volatile boolean reconciled;
     private volatile long nextRejectLog;
     // Database work stays off the MQTT callback thread; bounded so a slow DB drops old samples.
@@ -90,9 +123,12 @@ public class RobotTelemetryService {
 
     public RobotTelemetryService(MqttSettings settings, MqttContract contract, RobotRepository robots,
             TelemetryRepository history, HouseAccess access, PlatformTransactionManager tm,
-            com.hsmibot.realtime.HouseRealtimePublisher realtime) {
+            com.hsmibot.realtime.HouseRealtimePublisher realtime,
+            com.hsmibot.environment.EnvironmentSettings environment,
+            com.hsmibot.environment.service.EnvironmentMonitoringService monitoring) {
         this.settings=settings; this.contract=contract; this.robots=robots; this.history=history; this.access=access; this.tx=new TransactionTemplate(tm);
-        this.realtime=realtime;
+        this.realtime=realtime; this.environment=environment; this.monitoring=monitoring;
+        environment.validate();
     }
 
     public void accept(byte[] payload, boolean retained) {
@@ -111,6 +147,9 @@ public class RobotTelemetryService {
         var prior = latest.get(robotId);
         // A restarted robot has a new bootId; within one boot only newer sequences count.
         if (prior != null && prior.bootId().equals(snapshot.bootId()) && snapshot.sequence() <= prior.sequence()) return;
+        // The key being present at all is what proves the robot has an environment source, so a
+        // robot that only ever publishes environment:null still reports UNAVAILABLE, not "no source".
+        if (snapshot.environmentReported()) environmentSeen.add(robotId);
         latest.put(robotId, snapshot);
         worker.execute(() -> {
             record(robotId, snapshot);
@@ -122,7 +161,51 @@ public class RobotTelemetryService {
             boolean statusChanged = prior == null
                     || navChanged(prior.navigation(), snapshot.navigation());
             if (statusChanged) realtime.robot(houseId, view, "robot.status.changed");
+            // Environment is a separate concern from Mission and navigation: it is judged on the
+            // worker thread and never blocks or alters ACK, StepResult or command dispatch.
+            if (view.environment() != null) {
+                environmentState.put(robotId, tuple(view.environment()));
+                realtime.robot(houseId, view, "robot.environment.updated");
+                monitor(robotId, view.environment());
+            }
         });
+    }
+
+    /**
+     * Re-pushes and re-judges environment state without new telemetry, so a sensor that stops
+     * reporting becomes STALE on the Backend clock instead of waiting for an MQTT callback.
+     */
+    private void environmentSweep(Long robotId) {
+        if (!environmentSeen.contains(robotId)) return;
+        var s = latest.get(robotId);
+        Long houseId = houses.get(robotId);
+        if (s == null || houseId == null) return;
+        Status view = view(robotId, s, online(s));
+        if (view.environment() == null) return;
+        String tuple = tuple(view.environment());
+        boolean changed = !tuple.equals(environmentState.get(robotId));
+        if (changed) {
+            environmentState.put(robotId, tuple);
+            realtime.robot(houseId, view, "robot.environment.updated");
+        }
+        monitor(robotId, view.environment());
+    }
+
+    private void monitor(Long robotId, Environment view) {
+        try {
+            monitoring.evaluate(robotId, List.of(
+                    reading(view.mq2RawAdc()), reading(view.mq135RawAdc()),
+                    reading(view.temperatureC()), reading(view.humidityPct())), Instant.now());
+        } catch (RuntimeException e) {
+            log.warn("Environment monitoring deferred ({})", e.getClass().getSimpleName());
+        }
+    }
+    private static com.hsmibot.environment.service.EnvironmentMonitoringService.Reading reading(Reading r) {
+        return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(r.metric(), r.status(), r.value());
+    }
+    private static String tuple(Environment e) {
+        return e.mq2RawAdc().status() + "/" + e.mq135RawAdc().status() + "/"
+                + e.temperatureC().status() + "/" + e.humidityPct().status();
     }
 
     @Transactional(readOnly=true)
@@ -146,13 +229,15 @@ public class RobotTelemetryService {
                 : new Pose("map", robot.getLastPositionX().doubleValue(), robot.getLastPositionY().doubleValue(),
                         robot.getLastOrientation() == null ? 0 : robot.getLastOrientation().doubleValue(), null);
         Instant seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
+        // Environment is in-memory latest state only; a database view never claims a sensor reading.
         return new Status(robot.getRobotId(), false, "DATABASE", seen, null, pose, null, robot.getBatteryVoltage(),
-                robot.getBatteryLevel(), null, null);
+                robot.getBatteryLevel(), null, null, null);
     }
 
     @Scheduled(fixedDelayString="${app.robot.mqtt.telemetry-sweep-ms:1000}")
     public void sweep() {
-        if (!settings.isEnabled() || settings.getRobotDatabaseId() == null) return;
+        // A tick that races application shutdown must not reject work onto the scheduler thread.
+        if (!settings.isEnabled() || settings.getRobotDatabaseId() == null || worker.isShutdown()) return;
         var cutoff = Instant.now().minusSeconds(settings.getTelemetryOnlineSeconds());
         if (!reconciled) {
             // A row left ONLINE by a previous Backend process must not look alive without telemetry.
@@ -162,6 +247,7 @@ public class RobotTelemetryService {
         }
         for (var e : latest.entrySet())
             if (e.getValue().receivedAt().isBefore(cutoff) && offline.add(e.getKey())) worker.execute(() -> markOffline(e.getKey(), cutoff));
+        for (Long robotId : latest.keySet()) worker.execute(() -> environmentSweep(robotId));
     }
 
     private void record(Long robotId, Snapshot s) {
@@ -228,8 +314,36 @@ public class RobotTelemetryService {
     private Status view(Long robotId, Snapshot s, boolean online) {
         Integer mv = s.batteryMillivolts();
         return new Status(robotId, online, "MQTT", s.receivedAt(), s.sentAt(), s.pose(), mv,
-                mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation(), online ? s.plan() : null);
+                mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation(), online ? s.plan() : null,
+                environment(robotId, s));
     }
+
+    /**
+     * Freshness never trusts the robot clock alone: the effective age is how long the Backend has
+     * held the sample plus the age the robot reported for it. A missing or null environment field
+     * leaves older telemetry entirely valid; it only makes every sensor UNAVAILABLE.
+     */
+    private Environment environment(Long robotId, Snapshot s) {
+        if (!environmentSeen.contains(robotId)) return null;
+        var sample = s.environment();
+        long held = Math.max(0, java.time.Duration.between(s.receivedAt(), Instant.now()).toMillis());
+        Long age = sample == null ? null : held + sample.ageMs();
+        boolean stale = age != null && age > environment.getStaleSeconds() * 1000L;
+        String status = sample == null ? UNAVAILABLE
+                : stale ? STALE : LIVE;
+        return new Environment(s.receivedAt(), sample == null ? null : sample.ageMs(),
+                reading(status, "SMOKE", "ADC_COUNT", sample == null ? null : decimal(sample.mq2RawAdc()), age),
+                reading(status, "AIR_QUALITY", "ADC_COUNT", sample == null ? null : decimal(sample.mq135RawAdc()), age),
+                reading(status, "TEMPERATURE", "CELSIUS", sample == null ? null : sample.temperatureC(), age),
+                reading(status, "HUMIDITY", "PERCENT", sample == null ? null : sample.humidityPct(), age));
+    }
+    /** A sensor that reported nothing is UNAVAILABLE on its own, whatever the sample's freshness is. */
+    private static Reading reading(String sampleStatus, String metric, String unit, BigDecimal value, Long ageMs) {
+        return value == null
+                ? new Reading(UNAVAILABLE, null, unit, metric, null)
+                : new Reading(sampleStatus, value, unit, metric, ageMs);
+    }
+    private static BigDecimal decimal(Integer value) { return value == null ? null : BigDecimal.valueOf(value); }
 
     private Snapshot snapshot(JsonNode n, Instant received) {
         var p = n.path("pose"); var nav = n.path("navigation"); var battery = n.path("batteryMillivolts");
@@ -237,7 +351,16 @@ public class RobotTelemetryService {
                 p.isNull() ? null : new Pose("map", p.path("x").asDouble(), p.path("y").asDouble(), p.path("yaw").asDouble(), p.path("ageMs").asInt()),
                 battery.isNull() ? null : battery.asInt(),
                 nav.isNull() ? null : new Navigation(nav.path("armed").asBoolean(), nav.path("faulted").asBoolean(), nav.path("graphReady").asBoolean()),
-                plan(n.path("plan")));
+                plan(n.path("plan")), n.has("environment"), sample(n.path("environment")));
+    }
+
+    private static Sample sample(JsonNode e) {
+        if (e.isMissingNode() || e.isNull()) return null;
+        return new Sample(e.path("ageMs").asInt(),
+                e.path("mq2RawAdc").isNull() ? null : e.path("mq2RawAdc").asInt(),
+                e.path("mq135RawAdc").isNull() ? null : e.path("mq135RawAdc").asInt(),
+                e.path("temperatureC").isNull() ? null : e.path("temperatureC").decimalValue(),
+                e.path("humidityPct").isNull() ? null : e.path("humidityPct").decimalValue());
     }
 
     private static Plan plan(JsonNode p) {

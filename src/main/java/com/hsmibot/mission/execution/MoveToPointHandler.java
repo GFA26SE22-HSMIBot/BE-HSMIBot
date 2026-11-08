@@ -45,8 +45,10 @@ public class MoveToPointHandler implements RobotStepHandler {
         tools.jackson.databind.JsonNode payload;
         try{payload=NavigationPayload.validate(input);}
         catch(com.hsmibot.common.api.ApiException e){throw error(409,"NAVIGATION_TARGET_INVALID","Tọa độ hoặc tốc độ Endpoint vượt giới hạn điều hướng.");}
-        // Expiry adds transit margin; the Robot fences its own goal at timeout_seconds.
-        return new Command(payload.toString(),timeout,timeout+10L,true);
+        // 60s is only the wait for COMMAND_ACK (message accepted). After that the Robot
+        // runs Nav2 with no execution deadline. timeout_seconds stays in the payload for
+        // older workflows and is not a travel limit.
+        return new Command(payload.toString(),timeout,60L,true);
     }
     private static int timeout(StepView step){return step.timeoutSeconds()==null?120:step.timeoutSeconds();}
 }
