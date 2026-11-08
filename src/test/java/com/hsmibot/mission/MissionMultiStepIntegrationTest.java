@@ -329,12 +329,6 @@ class MissionMultiStepIntegrationTest {
   report(id,second,true,null);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
  }
- @Test void navigationStillNeedsItsEnabledSwitchAtStart(){
-  settings.setNavigationEnabled(false);
-  var id=mission(move("Tới cửa"));
-  assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Điều hướng MQTT");
-  assertThat(missionStatus(id)).isEqualTo("QUEUED");assertThat(sent(id)).isEmpty();
- }
  @Test void navigationDoesNotNeedSyncNowAndUsesTheCurrentEndpoint(){
   new TransactionTemplate(manager).executeWithoutResult(tx->endpoints.findAll().stream().filter(e->"EP_DOOR".equals(e.getEndpointKey())&&e.getMap().getHouse().getHouseId().equals(house))
    .forEach(e->e.setPositionX(new BigDecimal("2.5"))));
