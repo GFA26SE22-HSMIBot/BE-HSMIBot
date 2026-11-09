@@ -69,6 +69,14 @@ public class DurableMediaUploadService {
                 } catch(IOException e){throw new java.io.UncheckedIOException(e);}
                 final MediaStorage.StagedObject preparedStage=staged;
                 boolean prepared=Boolean.TRUE.equals(transaction.execute(tx->{
+                    Media current=validateOwner(robotId,attempt.mediaId(),type);
+                    if(current.getCaptureRequest()!=null) {
+                        var capture=current.getCaptureRequest();
+                        if(!Objects.equals(capture.getLocalSizeBytes(),preparedStage.size())
+                                || !Objects.equals(capture.getLocalSha256(),preparedStage.sha256())
+                                || !Objects.equals(capture.getLocalMimeType(),type))
+                            throw error(HttpStatus.CONFLICT,"CAPTURE_CONTENT_MISMATCH");
+                    }
                     validateReceiving(robotId,attempt,type);
                     return transitions.prepareUpload(attempt.mediaId(),attempt.operationId(),attempt.generation(),attempt.attemptToken(),preparedStage.size(),preparedStage.sha256(),type,now());
                 }));
@@ -169,6 +177,8 @@ public class DurableMediaUploadService {
     private Media validateOwner(long robotId,long mediaId,String type){
         Media row=media.lockById(mediaId).orElseThrow(()->error(HttpStatus.NOT_FOUND,"MEDIA_NOT_FOUND"));
         MediaOwnershipValidator.requireRobotHouse(row,robotId);
+        if(row.getCaptureRequest()!=null && !Objects.equals(row.getCaptureRequest().getLocalMimeType(),type))
+            throw error(HttpStatus.BAD_REQUEST,"MEDIA_TYPE_MISMATCH");
         if("DELETED".equals(row.getUploadStatus()))throw error(HttpStatus.CONFLICT,"MEDIA_DELETED");
         var accepted="VIDEO".equalsIgnoreCase(row.getMediaType())?Set.of("video/mp4","video/webm","video/quicktime"):Set.of("image/jpeg","image/png","image/webp");
         if(!accepted.contains(type))throw error(HttpStatus.BAD_REQUEST,"MEDIA_TYPE_MISMATCH");

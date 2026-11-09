@@ -1,0 +1,130 @@
+INDEPENDENT CAPTURE V1 - BACKEND / ROBOT / FRONTEND CONTRACT
+
+Scope
+- Capture is an independent durable HTTP job. No Mission/Step is created and no
+  STEP_RESULT or MQTT WORKFLOW is emitted by this API.
+- One request UUID reserves exactly one Backend Media ID. One immutable file per
+  request. Multiple evidence files require multiple requests in this version.
+- New BE code only. Robot/Gateway must implement the polling worker and durable
+  SSD journal; the current Robot capture code still deletes its temporary file.
+- V60 is a new migration; existing migrations are unchanged. Do not apply to
+  production as part of reading this contract. Deployment policy requires review.
+
+User API (Bearer JWT)
+POST /api/houses/{houseId}/robots/{robotId}/captures
+  OWNER only. Body:
+  {"requestId":"00000000-0000-4000-8000-000000000071","mode":"SNAPSHOT"}
+  Or mode=VIDEO with durationSeconds=1..15 (default 5). SNAPSHOT forbids duration.
+  data contains requestId, houseId, robotId, mode, durationSeconds, origin=USER,
+  captureStatus, errorCode, localManifest, createdAt, and media including id/uploadStatus.
+  claimToken is null in user responses.
+GET /api/houses/{houseId}/robots/{robotId}/captures?page=0&size=20
+  MEDIA policy. data={items,page,size,totalElements,totalPages}; max size 100.
+  Lists user and autonomous captures, newest first, including terminal jobs.
+GET /api/houses/{houseId}/robots/{robotId}/captures/{requestId}
+  Active House membership and MEDIA policy; ADMIN has no bypass.
+POST /api/houses/{houseId}/robots/{robotId}/captures/{requestId}/cancel
+  OWNER only. Cancels QUEUED jobs only; retry CANCELED is idempotent. Returns 409
+  CAPTURE_ALREADY_CLAIMED once claimed. It does not stop an active camera or delete
+  any file. Active camera cancellation requires a separate future Robot protocol.
+
+Gateway API (X-Robot-Gateway-Key, configured Robot database ID)
+POST /api/gateway/robots/{robotId}/captures
+  Same create body; origin=ROBOT, House resolved from current Robot under locks.
+  For Robot/AI-originated requests, including registering an offline capture once
+  connectivity returns. Pi must persist its UUID and capture plan before acting.
+  A user-created job must be claimed, not registered again with origin=ROBOT.
+GET /api/gateway/robots/{robotId}/captures/pending
+  data is at most 100 oldest QUEUED/CAPTURING/LOCAL_READY jobs whose VPS Media is
+  not AVAILABLE/DELETED/MISSING. Reading does not claim, consume or recapture.
+POST /api/gateway/robots/{robotId}/captures/{requestId}/claim
+  QUEUED -> CAPTURING; returns claimToken. Repeated claim returns the same token,
+  including after LOCAL_READY. This is not a lease or cross-process camera fence.
+  Run one capture worker per Pi and persist dedupe/restart progress on SSD.
+POST /api/gateway/robots/{robotId}/captures/{requestId}/result
+  Successful local capture:
+  {"claimToken":"00000000-0000-4000-8000-000000000072",
+   "status":"LOCAL_READY","mimeType":"image/jpeg","sizeBytes":3000,
+   "sha256":"c81ca5eda5947c7826ad046fdbdc2a25a846b835a6c34c237cc8b3afbe9ec6cc"}
+  VIDEO requires video/mp4 or video/webm and actual durationSeconds >0 and no
+  greater than requested duration+1 second. SNAPSHOT requires JPEG, no duration.
+  Failure: claimToken, status=FAILED, errorCode=CAMERA_UNAVAILABLE (no file fields).
+  Exact repeated result is idempotent. Changed token/result -> 409. FAILED does
+  not recapture on the same UUID; a deliberate new attempt uses a new request ID.
+
+Upload and read
+- Result LOCAL_READY reports a file on Pi; it does not set AVAILABLE and does not
+  prove that the Pi file remains present forever. AI state is not tracked by BE.
+- Upload existing route with the reserved media.id:
+  POST /api/gateway/robots/{robotId}/media/{mediaId}/upload
+  Header X-Robot-Gateway-Key, multipart part "file".
+- LOCAL_READY is required before admission. Staged MIME/size/SHA-256 must match
+  the immutable Pi manifest before PREPARED/publish. Mismatch -> 409
+  CAPTURE_CONTENT_MISMATCH; no canonical file or charge leak is allowed.
+- Only existing upload finalizer sets AVAILABLE and applies quota. Response loss
+  is recovered by retrying the same ID and bytes, not by capturing another file.
+- FE reads media through GET /api/media/{id}/content with JWT, including Range.
+  Do not put Pi paths, shared secrets or public storage URLs in request/result.
+- Existing max upload is 25 MiB by default. Large-video streaming/limits on Pi
+  and BE require a separate measured change; no large-video acceptance implied.
+
+Two copies and deletion
+- Pi persists and atomically publishes complete files on SSD for AI and uploader.
+  It retains the same bytes while either consumer/retry still needs them.
+- Backend does not mount or access Pi SSD; LOCAL_READY is the Robot's report.
+- DELETE /api/media/{id} deletes VPS bytes/accounting only. It does NOT delete the
+  Pi copy, clear AI jobs or guarantee deletion from every replica.
+- Pi retention and AI reader protection are Robot responsibilities. Do not
+  release Pi files in a finally block after an upload failure. Use a durable queue.
+- USER_REQUEST source is used for explicitly requested standalone captures,
+  including Robot/AI requests. They are not auto-expired as classified ROBOT_EVENT
+  evidence; VPS deletion is explicit unless a future policy is introduced.
+
+Ownership and concurrency
+- New capture ownership is fixed at reservation: request UUID, House, Robot,
+  origin, mode and requested duration are immutable. A Robot's later House
+  transfer does not transfer old Media ownership. Its old queue is not offered
+  through the new House. A previously confirmed same-Robot immutable file may
+  finish its upload into the original House; no reassociation is performed.
+- V60 triggers enforce immutable capture identity, claim and terminal manifest;
+  Media cannot change its capture binding/type or also link an Event/Alert.
+  Direct capture INSERT also checks House -> Robot ownership under row locks.
+- User create/cancel uses House -> Robot -> capture -> Media row order. Gateway
+  resolves House, locks it, re-reads/locks Robot, then capture/Media. Upload/delete
+  retains Media mutex -> Media/ledger transaction; it does not acquire job/Robot
+  write locks, and reads the immutable capture ownership/manifest.
+- This does not close the previously documented ownership P0 for all legacy
+  Mission/Event/Alert writers. VPS storage remains single-Backend-per-root.
+
+Workflow retirement and team boundary
+- CAPTURE_MEDIA is removed from public capability/step-type catalogs, new step
+  writes and workflow validation/activation. New Missions using even an old
+  ACTIVE CAPTURE_MEDIA definition are refused with WORKFLOW_ACTION_RETIRED.
+- Existing Mission snapshots/commands retain the legacy handler and MQTT result
+  decoder so in-flight work can finish; no existing definition is silently edited
+  and no step is skipped. Convert old workflows before creating new Missions.
+- ANALYZE_VISION/PATROL_ZONE evidence, EXECUTE_ACTION/PLAY_AUDIO and Step timeout
+  implementation remain intact. The teammate may add an explicit wait/reference
+  adapter later; independent capture completion never revives a timed-out Step.
+- Robot implementation next: SSD mount checks, journal+dedupe, pending/claim,
+  capture to temp -> durable file, local result, AI consumer, upload retry,
+  restart recovery, Pi retention and metrics. No hardware/broker acceptance is
+  implied by Backend tests.
+
+Verification (2026-11-09, local source)
+- mvn -q -Duser.timezone=UTC test: 811 tests, 475 passed, 0 failures,
+  0 errors, 336 skipped. Skips require explicit environment variables:
+  ISOLATED_SCHEMA_TEST_URL 188, PG_AUTH_TEST_URL 101,
+  CAPTURE_PG_TEST_URL 39, MQTT_MIGRATION_TEST_URL 4,
+  ENV_MIGRATION_TEST_URL 2, MEDIA_ENOSPC_TEST_ROOT 1,
+  MISSION_MIGRATION_TEST_URL 1. These skipped tests are not PASS evidence.
+- Separate IndependentCapturePostgresIntegrationTest on disposable PostgreSQL 16:
+  39 tests, 0 failures/errors/skips. Unique schema, actual V1-V60 migrations,
+  Hibernate validation, historical V18 test preparation only; no old migration
+  edits. Covers inherited Media regression plus independent capture lifecycle,
+  retry, permission, concurrent create/claim, Robot transfer, direct-DML guards
+  and ordinary runtime-role enforcement. This is not two-Backend/Pi acceptance.
+- Linux deploy unittest suite: 109 tests, 0 failures/errors/skips, run on an
+  isolated source snapshot with LF shell/SQL files; repository scripts unchanged.
+- No real camera, broker, SSD, ext4 ENOSPC, Pi restart or video performance
+  acceptance was run for this change. Production migrations were not applied.

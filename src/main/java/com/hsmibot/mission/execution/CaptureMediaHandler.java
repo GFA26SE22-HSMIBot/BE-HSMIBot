@@ -13,6 +13,7 @@ import java.time.*;
 import java.util.*;
 
 /**
+ * Legacy persisted snapshots only. CAPTURE_MEDIA is no longer configurable or accepted for new Missions.
  * Robot takes a snapshot or a short video and uploads it through /api/gateway/robots/{id}/media/{mediaId}/upload.
  * The Mission Event and PENDING Media row are reserved at dispatch so the upload is bound to this step; the step
  * succeeds only after the Robot reports the upload AVAILABLE for that media_id.

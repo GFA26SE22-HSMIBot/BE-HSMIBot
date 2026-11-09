@@ -34,7 +34,8 @@ class StepTypeCatalogServiceTest {
     @Test
     void ownersComeFromOneRegistryAndNothingIsExecutableWithoutAHandler() {
         var registry = new StepCapabilityRegistry(new CapabilityRegistry(), new StepHandlerRegistry(List.of()));
-        assertThat(registry.catalog()).hasSize(12).noneMatch(StepCapabilityRegistry.Capability::executable);
+        assertThat(registry.catalog()).hasSize(11).noneMatch(StepCapabilityRegistry.Capability::executable)
+            .noneMatch(c -> c.action().equals("CAPTURE_MEDIA"));
         assertThat(registry.catalog()).filteredOn(c -> c.action().equals("CHECK_IF")).singleElement()
             .extracting(StepCapabilityRegistry.Capability::owner).isEqualTo("BACKEND");
         assertThat(registry.catalog()).filteredOn(c -> c.action().equals("WAIT")).singleElement()

@@ -64,6 +64,8 @@ public class MediaService {
         throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_HOUSE_UNRESOLVED","Không xác định được House của media.");
     }
     private void read(Long id,Long hid){policies.require(id,hid,com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);}
+    private Long owningHouse(Media m){return m.getCaptureRequest()!=null?m.getCaptureRequest().getHouse().getHouseId():
+        m.getMissionEvent()!=null?house(m.getMissionEvent().getMissionEventId()):alertHouse(m.getAlert().getAlertId());}
 
     @Transactional(readOnly=true) public List<MediaResponse> byAlert(Long accountId, Long alertId) { read(accountId,alertHouse(alertId)); return media.findByAlertAlertId(alertId).stream().map(MediaResponse::from).toList(); }
     @Transactional(readOnly=true) public List<MediaResponse> byEvent(Long accountId, Long eventId) {
@@ -137,7 +139,7 @@ public class MediaService {
         if(retention) {
             if(!MediaRetentionCleanup.eligible(m,now))return null;
         } else {
-            Long hid=m.getMissionEvent()!=null?house(m.getMissionEvent().getMissionEventId()):alertHouse(m.getAlert().getAlertId());
+            Long hid=owningHouse(m);
             access.owner(accountId,hid);
         }
         var intent=intents.lockByMediaId(id).orElse(null);
@@ -246,7 +248,7 @@ public class MediaService {
     }
     private MediaResponse pinLocked(Long accountId, Long id, boolean pinned) {
         Media m=media.lockById(id).orElseThrow(()->new ResourceNotFoundException("Media not found"));
-        Long hid=m.getMissionEvent()!=null?house(m.getMissionEvent().getMissionEventId()):alertHouse(m.getAlert().getAlertId());
+        Long hid=owningHouse(m);
         access.owner(accountId,hid);
         if("DELETED".equals(m.getUploadStatus()))throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_DELETED","Media đã bị xóa.");
         m.setPinned(pinned); return MediaResponse.from(m);
@@ -256,7 +258,12 @@ public class MediaService {
         return operationLock.withLock(id, () -> write.execute(status -> uploadStatusLocked(accountId, id, req)));
     }
     private MediaResponse uploadStatusLocked(Long accountId, Long id, MediaUploadStatusRequest req) {
-        Media m=media.lockById(id).orElseThrow(()->new ResourceNotFoundException("Media not found")); boolean allowed=m.getAlert()!=null&&alerts.findAccessible(m.getAlert().getAlertId(),accountId).isPresent(); if(m.getMissionEvent()!=null) allowed|=events.existsAccessible(m.getMissionEvent().getMissionEventId(),accountId); if(!allowed) throw new ResourceNotFoundException("Media not found");
+        Media captured=media.lockById(id).orElseThrow(()->new ResourceNotFoundException("Media not found"));
+        if(captured.getCaptureRequest()!=null) {
+            read(accountId,owningHouse(captured));
+            throw com.hsmibot.house.service.HouseAccess.error(409,"CAPTURE_STATUS_MANAGED","Use capture result and durable upload APIs.");
+        }
+        Media m=captured; boolean allowed=m.getAlert()!=null&&alerts.findAccessible(m.getAlert().getAlertId(),accountId).isPresent(); if(m.getMissionEvent()!=null) allowed|=events.existsAccessible(m.getMissionEvent().getMissionEventId(),accountId); if(!allowed) throw new ResourceNotFoundException("Media not found");
         String next=req.status().toUpperCase(); if(!java.util.Set.of("PENDING","UPLOADING","FAILED").contains(next)) throw new IllegalArgumentException("This endpoint cannot set AVAILABLE, MISSING or DELETED"); String current=m.getUploadStatus()==null?"PENDING":m.getUploadStatus(); if(!java.util.Set.of("PENDING","UPLOADING","FAILED").contains(current)||(!next.equals(current)&&!"PENDING".equals(next)&&!("UPLOADING".equals(current)&&"FAILED".equals(next)))) throw new IllegalArgumentException("Invalid upload status transition"); m.setUploadStatus(next); m.setUploadError(req.error()); return MediaResponse.from(media.save(m));
     }
     private static void requireNoTransaction() { if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Media mutex must be acquired before starting a transaction"); }

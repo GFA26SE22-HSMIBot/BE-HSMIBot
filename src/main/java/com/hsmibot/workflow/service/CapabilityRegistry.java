@@ -8,11 +8,11 @@ import java.util.*;
 
 @Component
 public class CapabilityRegistry {
-    public static final String VERSION = "hsmibot-standard-v1";
+    public static final String VERSION = "hsmibot-standard-v2";
     private final Map<StepType, List<StepAction>> capabilities = Map.of(
         StepType.NAVIGATE, List.of(StepAction.MOVE_TO_POINT, StepAction.PATROL_ZONE, StepAction.DOCK),
         StepType.SENSE_AND_DETECT, List.of(StepAction.ANALYZE_VISION, StepAction.READ_ENVIRONMENT),
-        StepType.EXECUTE_ACTION, List.of(StepAction.CAPTURE_MEDIA, StepAction.PLAY_AUDIO),
+        StepType.EXECUTE_ACTION, List.of(StepAction.PLAY_AUDIO),
         StepType.NOTIFY, List.of(StepAction.PUSH_ALERT, StepAction.LOG_EVENT),
         StepType.CONDITION, List.of(StepAction.CHECK_IF, StepAction.WAIT),
         StepType.COMMUNICATE, List.of(StepAction.RECEIVE_COMMAND));
@@ -28,7 +28,7 @@ public class CapabilityRegistry {
     public Map<String, List<String>> all() { return capabilities.entrySet().stream().collect(java.util.stream.Collectors.toUnmodifiableMap(e -> e.getKey().name(), e -> e.getValue().stream().map(Enum::name).toList())); }
     public ActionOwner owner(String action) { var parsed = StepAction.parse(action); if (parsed == null) return null; return owners.get(parsed); }
     public boolean isBackendOwned(String action) { return owner(action) == ActionOwner.BACKEND; }
-    public Map<String, String> owners() { return owners.entrySet().stream().collect(java.util.stream.Collectors.toUnmodifiableMap(e -> e.getKey().name(), e -> e.getValue().name())); }
+    public Map<String, String> owners() { return owners.entrySet().stream().filter(e->e.getKey()!=StepAction.CAPTURE_MEDIA).collect(java.util.stream.Collectors.toUnmodifiableMap(e -> e.getKey().name(), e -> e.getValue().name())); }
     public boolean supports(String type, String action) {
         if (type == null || action == null) return false;
         try { var stepType = StepType.valueOf(type.trim().toUpperCase(Locale.ROOT)); var stepAction = StepAction.parse(action); return stepAction != null && capabilities.getOrDefault(stepType, List.of()).contains(stepAction); }

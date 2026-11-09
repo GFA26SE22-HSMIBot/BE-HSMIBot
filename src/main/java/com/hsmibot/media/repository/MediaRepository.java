@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface MediaRepository extends JpaRepository<Media, Long> {
+    java.util.Optional<Media> findByCaptureRequestRequestId(java.util.UUID requestId);
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from Media m where m.mediaId = :id")
     Optional<Media> lockById(@Param("id") Long id);

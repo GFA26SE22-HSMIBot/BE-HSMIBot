@@ -32,7 +32,9 @@ public record MediaResponse(
     @Schema(description="Thời điểm evidence ROBOT_EVENT có thể bị tự động xóa (UTC); null nếu không tự xóa", type="string", format="date-time") LocalDateTime expiresAt,
     @Schema(description="Thời điểm file đã được xóa khỏi Storage (UTC)", type="string", format="date-time") LocalDateTime deletedAt) {
     public static MediaResponse from(Media m) { String key = safeReference(m.getObjectKey()); return new MediaResponse(m.getMediaId(), m.getMediaType(), m.getFileName(),
-            m.getMimeType(), m.getFileSize(), m.getStorageSha256(), key, null, m.getDuration(),
+            m.getMimeType(), m.getFileSize(), m.getStorageSha256(), key, null,
+            m.getCaptureRequest()!=null && m.getCaptureRequest().getLocalDurationSeconds()!=null
+                ? Integer.valueOf((int)Math.round(m.getCaptureRequest().getLocalDurationSeconds())) : m.getDuration(),
             m.getAlert() == null ? null : m.getAlert().getAlertId(),
             m.getMissionEvent() == null ? null : m.getMissionEvent().getMissionEventId(), m.getCapturedAt(), m.getCreatedAt(),
             m.getUploadStatus(), m.getUploadError(), m.getUploadedAt(), key,

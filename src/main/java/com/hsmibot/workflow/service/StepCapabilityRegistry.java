@@ -20,7 +20,7 @@ public class StepCapabilityRegistry {
     private final StepHandlerRegistry handlers;
     public StepCapabilityRegistry(CapabilityRegistry registry,StepHandlerRegistry handlers) {
         this.registry=registry;this.handlers=handlers;
-        for(var h:handlers.all())if(!registry.supports(h.type(),h.action())||registry.owner(h.action())!=h.owner())
+        for(var h:handlers.all())if((!registry.supports(h.type(),h.action()) && !legacyCapture(h.type(),h.action()))||registry.owner(h.action())!=h.owner())
             throw new IllegalStateException("Handler "+h.type()+"/"+h.action()+" disagrees with the capability catalog");
     }
     public List<Capability> catalog() {
@@ -29,16 +29,18 @@ public class StepCapabilityRegistry {
         return List.copyOf(result);
     }
     public void requireExecutable(String type,String action) {
+        if(legacyCapture(type,action))throw error(409,"WORKFLOW_ACTION_RETIRED","CAPTURE_MEDIA moved to the independent capture API.");
         if(!handlers.executable(type,action))throw error(409,"WORKFLOW_ACTION_NOT_EXECUTABLE","Chưa có handler thực thi: "+type+"/"+action);
     }
     private static Map<String,List<String>> orderedCatalog() {
         var order=new LinkedHashMap<String,List<String>>();
         order.put("NAVIGATE",List.of("MOVE_TO_POINT","PATROL_ZONE","DOCK"));
         order.put("SENSE_AND_DETECT",List.of("ANALYZE_VISION","READ_ENVIRONMENT"));
-        order.put("EXECUTE_ACTION",List.of("CAPTURE_MEDIA","PLAY_AUDIO"));
+        order.put("EXECUTE_ACTION",List.of("PLAY_AUDIO"));
         order.put("NOTIFY",List.of("PUSH_ALERT","LOG_EVENT"));
         order.put("CONDITION",List.of("CHECK_IF","WAIT"));
         order.put("COMMUNICATE",List.of("RECEIVE_COMMAND"));
         return Collections.unmodifiableMap(order);
     }
+    private static boolean legacyCapture(String type,String action){return "EXECUTE_ACTION".equals(type)&&"CAPTURE_MEDIA".equals(action);}
 }
