@@ -6,7 +6,8 @@ Scope
 - One request UUID reserves exactly one Backend Media ID. One immutable file per
   request. Multiple evidence files require multiple requests in this version.
 - New BE code only. Robot/Gateway must implement the polling worker and durable
-  SSD journal; the current Robot capture code still deletes its temporary file.
+  SSD journal. The legacy Step capture path deletes its temporary file; independent
+  Robot worker versions and hardware acceptance are verified separately.
 - V60 is a new migration; existing migrations are unchanged. Do not apply to
   production as part of reading this contract. Deployment policy requires review.
 
@@ -18,6 +19,7 @@ POST /api/houses/{houseId}/robots/{robotId}/captures
   data contains requestId, houseId, robotId, mode, durationSeconds, origin=USER,
   captureStatus, errorCode, localManifest, createdAt, and media including id/uploadStatus.
   claimToken is null in user responses.
+  New fields: updatedAt, queueExpiresAt, cancellationReason (see queue expiry).
 GET /api/houses/{houseId}/robots/{robotId}/captures?page=0&size=20
   MEDIA policy. data={items,page,size,totalElements,totalPages}; max size 100.
   Lists user and autonomous captures, newest first, including terminal jobs.
@@ -27,6 +29,26 @@ POST /api/houses/{houseId}/robots/{robotId}/captures/{requestId}/cancel
   OWNER only. Cancels QUEUED jobs only; retry CANCELED is idempotent. Returns 409
   CAPTURE_ALREADY_CLAIMED once claimed. It does not stop an active camera or delete
   any file. Active camera cancellation requires a separate future Robot protocol.
+
+Queue expiry (additive V61; not deployed by this change)
+- New jobs freeze queueExpiresAt = createdAt + CAPTURE_QUEUE_TTL (default PT24H,
+  allowed 1 second..30 days). A retry never extends the deadline or reserves a new
+  Media ID. Existing V60 rows retain a null deadline and are not expired retroactively.
+- Only QUEUED can expire. GET/list present an overdue queued job as CANCELED with
+  cancellationReason=QUEUE_EXPIRED immediately, even before the sweep persists it.
+  Pending excludes overdue jobs before applying its 100-job limit.
+- Claim at/after the deadline returns 409 CAPTURE_EXPIRED and commits CANCELED.
+  Explicit owner cancellation uses USER_CANCELED; both reasons are immutable once
+  canceled. Repeat cancel returns the same reason. Old canceled rows may have null.
+- The bounded sweep runs every 60 seconds by default, one capture row per transaction;
+  CAPTURE_QUEUE_EXPIRY_ENABLED=false disables the sweep, not deadline enforcement.
+- CAPTURING and LOCAL_READY are never timed out by this policy. An offline Robot's
+  camera/upload outcome is unknown, not a lease expiration or permission to recapture.
+- Queue expiry never touches Media files, operation ledger or quota. Reserved Media
+  remains PENDING; no bytes were reserved/charged until upload admission.
+- V61 freezes the deadline/cancellation reason in PostgreSQL and blocks direct SQL
+  from claiming an overdue row. No existing migration is edited. A separate release
+  review is required before applying V61; these source changes do not deploy it.
 
 Gateway API (X-Robot-Gateway-Key, configured Robot database ID)
 POST /api/gateway/robots/{robotId}/captures
@@ -112,6 +134,12 @@ Workflow retirement and team boundary
   implied by Backend tests.
 
 Verification (2026-11-09, local source)
+- V61 follow-up supersedes the historical test counts below: clean default
+  suite 833 total / 487 passed / 0 failures / 0 errors / 346 opt-in skips;
+  separate actual PostgreSQL 16 Capture suite 49/49 passed; H2 Capture suite
+  43/43, migration discovery 3/3 and Linux deploy tests 109/109 passed.
+  Details, overlap and scope: independent-capture-fe-acceptance.txt.
+- The counts below describe the earlier V60 checkpoint, not this V61 run.
 - mvn -q -Duser.timezone=UTC test: 811 tests, 475 passed, 0 failures,
   0 errors, 336 skipped. Skips require explicit environment variables:
   ISOLATED_SCHEMA_TEST_URL 188, PG_AUTH_TEST_URL 101,

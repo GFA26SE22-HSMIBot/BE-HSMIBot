@@ -1,3 +1,9 @@
+> Independent capture queue follow-up (V61, source only): new jobs have immutable
+> queued-only deadlines (default 24 h), CANCELED/QUEUE_EXPIRED and stable Media IDs.
+> Claimed/local-ready and old null-deadline jobs never expire under this policy.
+> This change does not authorize production deployment or alter existing V60 SQL/P0.3.
+> FE handoff: docs/integration/independent-capture-fe-acceptance.txt.
+>
 > Independent capture (V60, Backend implementation): CAPTURE_MEDIA is retired from configurable
 > workflows and new Mission creation; persisted old snapshots retain the legacy completion path.
 > Standalone HTTP capture jobs reserve Media without fake MissionEvents, bind immutable House/Robot

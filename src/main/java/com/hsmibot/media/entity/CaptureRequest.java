@@ -25,4 +25,6 @@ public class CaptureRequest {
     @Column(name="error_code",length=80) private String errorCode;
     @Column(name="created_at",nullable=false,updatable=false) private LocalDateTime createdAt;
     @Column(name="updated_at",nullable=false) private LocalDateTime updatedAt;
+    @Column(name="queue_expires_at",updatable=false) private LocalDateTime queueExpiresAt;
+    @Column(name="cancellation_reason",length=24) private String cancellationReason;
 }

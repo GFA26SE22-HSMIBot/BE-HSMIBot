@@ -27,13 +27,18 @@ public class CaptureRequestService {
     private final MqttSettings gateway;
     private final Clock clock;
     private final long maxBytes;
+    private final Duration queueTtl;
     @jakarta.persistence.PersistenceContext private jakarta.persistence.EntityManager entityManager;
 
     public CaptureRequestService(CaptureRequestRepository requests,MediaRepository media,RobotRepository robots,
             HouseAccess access,HousePolicyService policies,MqttSettings gateway,Clock clock,
-            @Value("${app.media.max-size:26214400}") long maxBytes) {
+            @Value("${app.media.max-size:26214400}") long maxBytes,
+            @Value("${app.media.capture.queue-ttl:PT24H}") Duration queueTtl) {
         this.requests=requests;this.media=media;this.robots=robots;this.access=access;
         this.policies=policies;this.gateway=gateway;this.clock=clock;this.maxBytes=maxBytes;
+        if(queueTtl.compareTo(Duration.ofSeconds(1))<0 || queueTtl.compareTo(Duration.ofDays(30))>0)
+            throw new IllegalArgumentException("Capture queue TTL must be 1 second to 30 days");
+        this.queueTtl=queueTtl;
     }
     public View create(Long accountId,Long houseId,Long robotId,Create body) {
         access.lock(houseId);access.owner(accountId,houseId);
@@ -57,11 +62,14 @@ public class CaptureRequestService {
     }
     public List<View> pending(Long robotId) {
         Robot robot=gatewayRobot(robotId);
-        return requests.pending(robotId,robot.getHouse().getHouseId(),PageRequest.of(0,100)).stream()
+        return requests.pending(robotId,robot.getHouse().getHouseId(),now(),PageRequest.of(0,100)).stream()
                 .map(r->view(r,true)).toList();
     }
+    @Transactional(noRollbackFor=CaptureExpiredException.class)
     public View claim(Long robotId,UUID id) {
         Robot robot=gatewayRobot(robotId);CaptureRequest request=owned(robot,id);
+        if(CaptureQueueExpiry.expire(request,now()) || "QUEUE_EXPIRED".equals(request.getCancellationReason()))
+            throw new CaptureExpiredException();
         requireOpenMedia(request);
         if("QUEUED".equals(request.getStatus())) {
             request.setStatus("CAPTURING");request.setClaimToken(UUID.randomUUID());request.setUpdatedAt(now());
@@ -107,9 +115,10 @@ public class CaptureRequestService {
         access.lock(houseId);access.owner(accountId,houseId);robot(robotId,houseId);
         CaptureRequest request=requests.lock(id).orElseThrow(CaptureRequestService::missing);
         requireBinding(request,robotId,houseId);
+        if(CaptureQueueExpiry.expire(request,now()))return view(request,false);
         if("CANCELED".equals(request.getStatus()))return view(request,false);
         if(!"QUEUED".equals(request.getStatus()))throw error(409,"CAPTURE_ALREADY_CLAIMED","Cannot cancel a claimed capture through this API.");
-        request.setStatus("CANCELED");request.setUpdatedAt(now());
+        request.setStatus("CANCELED");request.setCancellationReason("USER_CANCELED");request.setUpdatedAt(now());
         return view(request,false);
     }
     private View reserve(Robot robot,Create body,String origin,boolean forGateway) {
@@ -130,6 +139,7 @@ public class CaptureRequestService {
         CaptureRequest request=new CaptureRequest();request.setRequestId(body.requestId());request.setRobot(robot);
         request.setHouse(robot.getHouse());request.setMode(body.mode());request.setDurationSeconds(duration);
         request.setOrigin(origin);request.setStatus("QUEUED");request.setCreatedAt(now());request.setUpdatedAt(now());
+        request.setQueueExpiresAt(request.getCreatedAt().plus(queueTtl).truncatedTo(java.time.temporal.ChronoUnit.MICROS));
         requests.saveAndFlush(request);
         Media row=new Media();row.setCaptureRequest(request);row.setMediaType("VIDEO".equals(body.mode())?"VIDEO":"IMAGE");
         row.setFileName("VIDEO".equals(body.mode())?"capture.mp4":"capture.jpg");
@@ -165,13 +175,19 @@ public class CaptureRequestService {
         if("DELETED".equals(current.getUploadStatus()))throw error(409,"MEDIA_DELETED","Media has been deleted.");
     }
     private View view(CaptureRequest r,boolean forGateway) {
+        boolean expired=CaptureQueueExpiry.isExpired(r,now());
         return new View(r.getRequestId(),r.getHouse().getHouseId(),r.getRobot().getRobotId(),r.getMode(),
-                r.getDurationSeconds(),r.getOrigin(),r.getStatus(),forGateway?r.getClaimToken():null,
+                r.getDurationSeconds(),r.getOrigin(),expired?"CANCELED":r.getStatus(),forGateway?r.getClaimToken():null,
                 r.getErrorCode(),"LOCAL_READY".equals(r.getStatus())?new CaptureLocalManifest(
                         r.getLocalMimeType(),r.getLocalSizeBytes(),r.getLocalSha256(),r.getLocalDurationSeconds()):null,
-                r.getCreatedAt(),MediaResponse.from(row(r)));
+                r.getCreatedAt(),expired?r.getQueueExpiresAt():r.getUpdatedAt(),r.getQueueExpiresAt(),
+                expired?"QUEUE_EXPIRED":r.getCancellationReason(),MediaResponse.from(row(r)));
     }
-    private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
+    /** Commit only the queued expiry, even though the HTTP claim is rejected. */
+    public static final class CaptureExpiredException extends com.hsmibot.common.api.ApiException {
+        public CaptureExpiredException(){super(org.springframework.http.HttpStatus.CONFLICT,"CAPTURE_EXPIRED","Capture queue deadline has passed.");}
+    }
+    private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MICROS);}
     private static com.hsmibot.common.api.ApiException missing(){return error(404,"CAPTURE_NOT_FOUND","Capture request not found.");}
     private static com.hsmibot.common.api.ApiException terminal(){return error(409,"CAPTURE_TERMINAL","Capture is terminal.");}
 }

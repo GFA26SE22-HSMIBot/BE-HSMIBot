@@ -68,5 +68,11 @@
     "backward_compatible": false,
     "compatible_from": [],
     "reason": "Additive capture queue and immutable ownership/manifest guards. New code retires configurable CAPTURE_MEDIA; require release-scoped review before production migration."
+  },
+  "V61__capture_queue_deadline.sql": {
+    "sha256": "4557701c9a1de8da567107f7bde1632f5c201f9dd748497d37db4bef2902f407",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Adds immutable queued capture deadlines and direct-SQL late-claim enforcement. Claimed/local-ready jobs and legacy null-deadline jobs are unchanged. Requires release-scoped review; do not deploy as part of offline acceptance."
   }
 }
