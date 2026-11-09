@@ -1,3 +1,8 @@
+> V60 change: CAPTURE_MEDIA is retired from configurable workflows and new Mission creation.
+> Use the [independent capture API](independent-capture-v1.txt). Historical MQTT examples below
+> describe compatibility for already-persisted snapshots only. ANALYZE_VISION and PATROL_ZONE
+> evidence is unchanged. Pi polling/SSD retention support requires a Robot update.
+
 # HSMIBot — Hợp đồng tích hợp & cấu hình FE ↔ BE ↔ Robot
 
 > Tài liệu tích hợp chung cho team Frontend, Backend và Robot. Mục tiêu: đủ cụ thể để triển khai tính năng, không phải thiết kế production-grade.

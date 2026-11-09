@@ -17,6 +17,7 @@ import java.time.LocalDateTime;
 public class Media {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "media_id") private Long mediaId;
+    @OneToOne(fetch=FetchType.LAZY) @JoinColumn(name="capture_request_id",unique=true,updatable=false) private CaptureRequest captureRequest;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "mission_event_id") private MissionEvent missionEvent;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "alert_id") private Alert alert;
     @Column(name = "media_type") private String mediaType;

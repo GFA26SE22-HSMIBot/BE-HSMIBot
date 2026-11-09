@@ -48,6 +48,8 @@ public class MissionService {
       var definition=definitions.findByHouseHouseIdAndWorkflowId(houseId,req.workflowId()).orElseThrow(()->error(404,"WORKFLOW_NOT_FOUND","Workflow không thuộc House."));
       if(definition.getStatus()!=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_NOT_ACTIVE","Workflow phải ACTIVE.");
       var snapshot=workflows.get(accountId,houseId,req.workflowId());
+      if(snapshot.tasks().stream().flatMap(t->t.steps().stream()).anyMatch(s->"CAPTURE_MEDIA".equals(s.action())))
+          throw error(409,"WORKFLOW_ACTION_RETIRED","Workflow still contains CAPTURE_MEDIA; use independent capture requests.");
       var m=new Mission();m.setRobot(robot);m.setRequestedBy(member.getAccount());m.setWorkflow(definition);
       m.setMissionName(req.name());
       m.setTriggerType(req.triggerType()==null?"MANUAL":req.triggerType());m.setStatus("QUEUED");m.setCreatedAt(now());

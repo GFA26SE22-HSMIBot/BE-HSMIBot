@@ -1,3 +1,10 @@
+> Independent capture (V60, Backend implementation): CAPTURE_MEDIA is retired from configurable
+> workflows and new Mission creation; persisted old snapshots retain the legacy completion path.
+> Standalone HTTP capture jobs reserve Media without fake MissionEvents, bind immutable House/Robot
+> ownership, and distinguish LOCAL_READY on Pi from AVAILABLE on VPS. Pi polling/journaling/AI and
+> two-copy deletion are not implemented by this Backend change. No production migration or hardware
+> acceptance implied. See [independent capture contract](docs/integration/independent-capture-v1.txt).
+
 > Environment monitoring (2026-11-08): MQTT v2 `TELEMETRY` gains one optional `environment` key
 > (`ageMs`, `mq2RawAdc`, `mq135RawAdc`, `temperatureC`, `humidityPct`); absent or null keeps older
 > payloads fully valid. Backend classifies each sensor LIVE/STALE/UNAVAILABLE from its own receive

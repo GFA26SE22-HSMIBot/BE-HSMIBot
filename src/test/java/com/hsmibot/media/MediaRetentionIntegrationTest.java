@@ -69,6 +69,7 @@ class MediaRetentionIntegrationTest {
  @Autowired RobotRepository robots; @Autowired MapRepository maps;
  @Autowired WorkflowRepository workflows; @Autowired WorkflowTaskRepository tasks; @Autowired TaskStepRepository definitions;
  @Autowired GatewayCommandRepository commands; @Autowired MissionEventRepository events; @Autowired MediaRepository media;
+ @Autowired org.springframework.context.ApplicationContext legacyContext;
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager; @Autowired FaceEvidenceAnalysisWorker worker;
@@ -203,7 +204,9 @@ class MediaRetentionIntegrationTest {
    d.setStaticConfig(new LinkedHashMap<>(config));d.setInputContract(Map.of());d.setOutputMapping(Map.of());d.setTimeoutSeconds(15);d.setRetryCount(0);definitions.saveAndFlush(d);
    return w.getWorkflowId();
   });
-  var id=service.create(owner,house,new MissionDtos.Create(robot,"Retention","MANUAL",null,null,workflowId)).id();
+  var id="CAPTURE_MEDIA".equals(action)
+   ?com.hsmibot.support.LegacyCaptureMissionFixture.seed(manager,legacyContext,owner,house,robot,workflowId,"Retention")
+   :service.create(owner,house,new MissionDtos.Create(robot,"Retention","MANUAL",null,null,workflowId)).id();
   execution.start(owner,id);return id;
  }
  GatewayCommand command(Long id){return commands.forMission(id).getLast();}

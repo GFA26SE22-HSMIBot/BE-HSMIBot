@@ -13,6 +13,7 @@ public class StepActionValidator {
     private final ObjectMapper mapper; private final CapabilityRegistry registry;
     public StepActionValidator(ObjectMapper mapper, CapabilityRegistry registry) { this.mapper=mapper; this.registry=registry; }
     public JsonNode validate(String type, String action, String raw) {
+        if("CAPTURE_MEDIA".equalsIgnoreCase(action))throw error("WORKFLOW_ACTION_RETIRED","Use the independent capture API.");
         if (!registry.supports(type, action)) throw error("WORKFLOW_ACTION_UNSUPPORTED", "Step type/action không nằm trong capability registry.");
         final JsonNode n;
         try { n = raw == null || raw.isBlank() ? mapper.createObjectNode() : mapper.readTree(raw); }

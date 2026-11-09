@@ -50,6 +50,7 @@ class MissionMultiStepIntegrationTest {
  @Autowired WorkflowRepository workflows; @Autowired WorkflowTaskRepository tasks; @Autowired TaskStepRepository definitions;
  @Autowired GatewayCommandRepository commands; @Autowired MissionEventRepository events; @Autowired com.hsmibot.media.repository.MediaRepository media;
  @Autowired AlertRepository alerts; @Autowired AlertRecipientRepository recipients;
+ @Autowired org.springframework.context.ApplicationContext legacyContext;
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
@@ -141,7 +142,9 @@ class MissionMultiStepIntegrationTest {
    return w.getWorkflowId();
   });
  }
- Long mission(Spec... specs){return service.create(owner,house,new MissionDtos.Create(robot,"Multi","MANUAL",null,null,workflow(specs))).id();}
+ Long mission(Spec... specs){Long wf=workflow(specs);return Arrays.stream(specs).anyMatch(s->"CAPTURE_MEDIA".equals(s.action()))
+  ?com.hsmibot.support.LegacyCaptureMissionFixture.seed(manager,legacyContext,owner,house,robot,wf,"Multi")
+  :service.create(owner,house,new MissionDtos.Create(robot,"Multi","MANUAL",null,null,wf)).id();}
  Long started(Spec... specs){var id=mission(specs);execution.start(owner,id);return id;}
  List<GatewayCommand> sent(Long id){return commands.forMission(id);}
  GatewayCommand last(Long id){return sent(id).getLast();}
@@ -398,9 +401,9 @@ class MissionMultiStepIntegrationTest {
    .andReturn().getResponse().getContentAsString()).path("data");
   var executable=new TreeMap<String,Boolean>();var owners=new HashMap<String,String>();
   for(var type:body)for(var action:type.path("actions")){executable.put(action.path("action").asText(),action.path("executable").asBoolean());owners.put(action.path("action").asText(),action.path("owner").asText());}
-  assertThat(executable).hasSize(12);
+  assertThat(executable).hasSize(11).doesNotContainKey("CAPTURE_MEDIA");
   assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","PATROL_ZONE","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
-   "READ_ENVIRONMENT","ANALYZE_VISION","PLAY_AUDIO","CAPTURE_MEDIA");
+   "READ_ENVIRONMENT","ANALYZE_VISION","PLAY_AUDIO");
   assertThat(owners).containsEntry("CHECK_IF","BACKEND").containsEntry("WAIT","ROBOT").containsEntry("PUSH_ALERT","BACKEND").containsEntry("MOVE_TO_POINT","ROBOT").containsEntry("PATROL_ZONE","ROBOT");
  }
 

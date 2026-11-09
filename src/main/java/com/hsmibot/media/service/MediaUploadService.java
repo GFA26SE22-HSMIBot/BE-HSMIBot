@@ -140,6 +140,10 @@ public class MediaUploadService {
     }
 
     private void authorizeRead(Media current, Long accountId) {
+        if(current.getCaptureRequest()!=null) {
+            policies.require(accountId,house(current),com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);
+            return;
+        }
         boolean allowed = current.getAlert() != null && alerts.findAccessible(current.getAlert().getAlertId(), accountId).isPresent();
         if (current.getMissionEvent() != null) allowed |= events.existsAccessible(current.getMissionEvent().getMissionEventId(), accountId);
         if (!allowed) throw notFound();
@@ -175,6 +179,7 @@ public class MediaUploadService {
     private void markFailed(Media m) { m.setUploadStatus("FAILED"); m.setUploadError("Storage upload failed"); media.save(m); }
 
     private Association validateAssociation(Media m, Long robotId) {
+        if(m.getCaptureRequest()!=null)throw new ApiException(HttpStatus.CONFLICT,"CAPTURE_REQUIRES_DURABLE_UPLOAD","Use the admitted Gateway HTTP upload endpoint.");
         Long houseId = null;
         if (m.getAlert() != null && m.getAlert().getHouse() != null) houseId = m.getAlert().getHouse().getHouseId();
         Robot eventRobot = m.getMissionEvent() == null ? null : m.getMissionEvent().getRobot();
@@ -193,6 +198,7 @@ public class MediaUploadService {
     }
 
     private Long house(Media m) {
+        if(m.getCaptureRequest()!=null)return m.getCaptureRequest().getHouse().getHouseId();
         if (m.getAlert() != null && m.getAlert().getHouse() != null) {
             var alert=m.getAlert(); var direct=m.getMissionEvent(); var linked=alert.getMissionEvent();
             if(direct!=null && linked!=null && !Objects.equals(direct.getMissionEventId(),linked.getMissionEventId()))throw notFound();

@@ -11,6 +11,15 @@ import java.util.Objects;
 final class MediaOwnershipValidator {
     private MediaOwnershipValidator() {}
     static long requireRobotHouse(Media media,long robotId) {
+        var capture=media.getCaptureRequest();
+        if(capture!=null) {
+            if(media.getMissionEvent()!=null || media.getAlert()!=null || capture.getRobot()==null
+                    || capture.getHouse()==null)throw invalid();
+            if(!Objects.equals(capture.getRobot().getRobotId(),robotId))throw mismatch();
+            if(!"LOCAL_READY".equals(capture.getStatus()))throw new ApiException(HttpStatus.CONFLICT,"CAPTURE_NOT_LOCAL_READY","Pi has not confirmed the captured file.");
+            // Ownership is the immutable capture snapshot, not the Robot's mutable current House.
+            return capture.getHouse().getHouseId();
+        }
         MissionEvent direct=media.getMissionEvent();
         var alert=media.getAlert();
         MissionEvent alertEvent=alert==null?null:alert.getMissionEvent();

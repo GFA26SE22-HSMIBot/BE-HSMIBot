@@ -62,6 +62,11 @@
       "58"
     ],
     "reason": "Adds a nullable hysteresis_value column to sensor_threshold and a new environment_episode table. Existing threshold values and constraints remain compatible with older Backend versions."
-
+  },
+  "V60__independent_media_capture.sql": {
+    "sha256": "e310dbdbcf0ae431bec25aef47e1530ed3043a318dba6a9ea3a7c0b3b05d612a",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Additive capture queue and immutable ownership/manifest guards. New code retires configurable CAPTURE_MEDIA; require release-scoped review before production migration."
   }
 }
