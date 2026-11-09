@@ -40,6 +40,10 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 - Admission: không có Mission RUNNING/PAUSED…, command chưa xong, schedule đang bật, ảnh đang chờ phân tích, config-sync chưa duyệt.
 - Migration policy.
 - `flyway info` và `validate` ở chế độ read-only.
+- Chỉ skip một release đã thành công khi journal trỏ đúng container hiện tại, revision/schema labels và image ID
+  đúng, đồng thời effective environment, Media bind, MQTT DNS pin và restart policy đều khớp desired state.
+  Việc so sánh env diễn ra trong bộ nhớ; không ghi hoặc in giá trị hay fingerprint secret. Thiếu metadata hoặc
+  cấu hình không phân tích an toàn được thì không được coi là `already_current`.
 
 **Container mới khi cutover** giữ nguyên port, volume, các `ExtraHosts` khác và giới hạn tài nguyên. Pin DNS của MQTT luôn được đặt lại từ `deploy/mqtt-broker.conf` của release (xem §6), không phụ thuộc container cũ. Env chỉ lấy từ `.env`, các default lấy từ image mới, và `RestartPolicy=no` cho đến khi healthy.
 
@@ -142,6 +146,9 @@ Bước này cần phê duyệt production riêng.
 ## 7. Vận hành
 
 - **Retry** khi outcome cho phép: `gh workflow run deploy-vps.yml --ref main`.
+- **Áp dụng thay đổi `.env` mà không đổi Git SHA:** sửa file private trên VPS theo quy trình vận hành rồi chạy
+  lại workflow. Controller nhận ra effective environment khác và đi qua luồng deploy chính thức (build, backup,
+  admission, migration verification, cutover và health), thay vì skip theo SHA.
 - **Dọn dẹp thủ công** (cần phê duyệt production): những gì §8 không tự xóa, gồm `hsmibot-be.failed-*` (sau khi đã xem `failure-*.log`), container không có label deployment, image `hsmibot-be:<sha>` chưa từng deploy thành công, và thư mục `state_dir/releases/`. Luôn giữ bản `previous` mới nhất làm điểm rollback.
 - **Không tạo lại `hsmibot-be` bằng tay.** Container tạo tay mất label và pin, nên lần deploy sau không còn điểm rollback tự động. Cần đổi env thì sửa `.env` rồi chạy lại workflow deploy.
 - **`ROLLBACK=NO-GO` vì container cũ thiếu pin.** Không có Backend nào chạy. Sau khi xem `failure-*.log`, người vận hành tự quyết định. Ví dụ, chạy tạm container cũ chỉ phục vụ HTTP, biết rằng MQTT của nó không hoạt động:

@@ -867,9 +867,37 @@ class ContractTests(unittest.TestCase):
         self.assertIn("SPRING_FLYWAY_ENABLED=false", new["Env"])
         self.assertEqual(old["HostConfig"]["RestartPolicy"]["Name"], "unless-stopped")
 
+    def test_a_container_this_deployer_created_is_recognised_as_already_current(self):
+        """clone_spec and runtime_config_matches must not drift: the cutover result is already_current."""
+        root, image_id = Path("/var/lib/hsmibot/media"), "sha256:" + "b" * 64
+        env = {"MAIL_PASSWORD": SECRET, "MQTT_ENABLED": "true"}
+        spec = deploy.clone_spec(container(), IMAGE_CONFIG, "hsmibot-be:" + SHA, SHA, env, BROKER, "53", root)
+        # Docker merges the image defaults under the requested environment, and `cut_over` promotes the
+        # restart policy to unless-stopped once the candidate is healthy.
+        effective = {**deploy.environment_map(IMAGE_CONFIG["Env"]), **deploy.environment_map(spec["Env"])}
+        current = {"Id": "new", "Image": image_id,
+                   "Config": {**{k: v for k, v in spec.items() if k not in ("HostConfig", "NetworkingConfig")},
+                              "Env": [k + "=" + v for k, v in effective.items()]},
+                   "HostConfig": {**spec["HostConfig"],
+                                  "RestartPolicy": {"Name": "unless-stopped", "MaximumRetryCount": 0}}}
+        self.assertTrue(deploy.runtime_config_matches(
+            current, IMAGE_CONFIG, "hsmibot-be:" + SHA, image_id, SHA, env, BROKER, "53", root))
+        for key, value in (("MQTT_ENABLED", "false"), ("APP_NEW_KEY", "x")):
+            with self.subTest(key=key):
+                self.assertFalse(deploy.runtime_config_matches(
+                    current, IMAGE_CONFIG, "hsmibot-be:" + SHA, image_id, SHA, {**env, key: value},
+                    BROKER, "53", root))
+        self.assertFalse(deploy.runtime_config_matches(
+            current, IMAGE_CONFIG, "hsmibot-be:" + SHA, image_id, SHA, {"MQTT_ENABLED": "true"},
+            BROKER, "53", root))
+
     def test_media_bind_is_explicit_and_rejects_conflicting_mounts(self):
         old = container()
+        old["HostConfig"]["Binds"].extend(
+            ["faces:/app/var/private-faces", "maps:/app/var/private-maps"])
         new = deploy.clone_spec(old, IMAGE_CONFIG, "new", SHA, {}, BROKER, media_root=Path("/var/lib/hsmibot/media"))
+        self.assertIn("faces:/app/var/private-faces", new["HostConfig"]["Binds"])
+        self.assertIn("maps:/app/var/private-maps", new["HostConfig"]["Binds"])
         self.assertIn("/var/lib/hsmibot/media:/app/var/media", new["HostConfig"]["Binds"])
         self.assertIn("MEDIA_STORAGE_REQUIRE_MOUNT=true", new["Env"])
         self.assertIn("MEDIA_STORAGE_ROOT=/app/var/media", new["Env"])
@@ -889,14 +917,14 @@ class ContractTests(unittest.TestCase):
             with self.assertRaises(deploy.DeployError): deploy.validate_media_root(str(link))
 
     def test_media_preflight_rejects_other_overlapping_container_mounts(self):
-        root = Path("/var/lib/hsmibot/media")
+        root = Path("/var/lib/hsmibot/media").resolve()
         def mounted(source, identifier="other"):
             return {"Id": identifier, "Mounts": [{"Source": source}]}
         deploy.validate_no_other_media_mount(root, mounted(str(root), "current"), "current")
         deploy.validate_no_other_media_mount(root, mounted("/var/lib/hsmibot/media-other"), "current")
         for source in (str(root), str(root / "objects"), "/var/lib/hsmibot"):
             with self.subTest(source=source), self.assertRaises(deploy.DeployError):
-                deploy.validate_no_other_media_mount(root, mounted(source), "current")
+                deploy.validate_no_other_media_mount(root, mounted(source, "other"), "current")
 
     def test_clone_takes_image_defaults_from_new_image_and_env_only_from_env_file(self):
         old = container()
@@ -1109,7 +1137,8 @@ class PreflightHarness(deploy.Deployment):
         if args[0] == "ps":
             return "\n".join(c["Id"] for c in self.containers.values() if c["State"]["Running"])
         if args[:2] == ("image", "inspect"):
-            return json.dumps([{"Config": IMAGE_CONFIG}])
+            current = next(c for c in self.containers.values() if c["Name"] == "/hsmibot-be")
+            return json.dumps([{"Id": current["Image"], "Config": IMAGE_CONFIG}])
         raise AssertionError("preflight must not change Docker state: " + " ".join(args))
 
     def inspect(self, name):
@@ -1150,7 +1179,9 @@ class RealPreflightTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        # Resolved: validate_media_root refuses a symlinked Media root, and the platform temporary
+        # directory is reached through one on macOS. A no-op where /tmp is already a real path.
+        self.root = Path(self.tmp.name).resolve()
         (self.root / "repo").mkdir()
         (self.root / "media").mkdir()
         self.env = {"MQTT_ENABLED": "true", "MQTT_ROBOT_DATABASE_ID": "1",
@@ -1176,6 +1207,21 @@ class RealPreflightTests(unittest.TestCase):
         self.runtime = {"active_executions": 0, "pending_commands": 0, "enabled_schedules": 0,
                         "awaiting_analysis": 0, "sync_requests": []}
         self.files, self.policy, self.http_ok = ("V1__base.sql", "V53__endpoint_zone_order.sql"), {}, True
+
+    def deployed_current(self):
+        current = container("current", "hsmibot-be:" + SHA,
+                            labels={"com.hsmibot.backend": "true", "com.hsmibot.readiness": "v1",
+                                    "com.hsmibot.schema": "53", "org.opencontainers.image.revision": SHA})
+        effective_env = {**deploy.environment_map(IMAGE_CONFIG["Env"]),
+                         **deploy.desired_environment(self.env, self.root / "media")}
+        current["Config"]["Env"] = [key + "=" + value for key, value in effective_env.items()]
+        current["HostConfig"]["Binds"].append(str(self.root / "media") + ":/app/var/media")
+        self.containers = {"current": current}
+        state = Path(self.config["state_dir"])
+        state.mkdir(exist_ok=True)
+        (state / "active.json").write_text(json.dumps(
+            {"outcome": "success", "sha": SHA, "candidate_id": current["Id"]}))
+        return current
 
     def preflight(self, mode=0o600):
         env_path = Path(self.config["env_file"])
@@ -1224,6 +1270,37 @@ class RealPreflightTests(unittest.TestCase):
         self.assertEqual([c[1] for c in r.calls if c[0] == "flyway"], ["info", "validate"])
         self.assertIn(SECRET, r.secrets)
         self.assertFalse(any(SECRET in json.dumps(c) for c in r.calls))
+
+    def test_same_sha_and_unchanged_runtime_config_is_already_current(self):
+        self.deployed_current()
+        r = self.preflight()
+        self.assertTrue(r.already_current)
+        self.assertNotIn(SECRET, r.output)
+
+    def test_same_sha_env_add_edit_and_delete_require_official_redeployment(self):
+        scenarios = ("add", "edit", "delete")
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario):
+                self.setUp()
+                if scenario in ("edit", "delete"):
+                    self.env["APP_RUNTIME_MARKER"] = "old"
+                self.deployed_current()
+                if scenario == "add":
+                    self.env["APP_RUNTIME_MARKER"] = "new"
+                elif scenario == "edit":
+                    self.env["APP_RUNTIME_MARKER"] = "new"
+                else:
+                    del self.env["APP_RUNTIME_MARKER"]
+                r = self.preflight()
+                self.assertFalse(r.already_current)
+                self.assertNotIn(SECRET, r.output)
+
+    def test_same_sha_ambiguous_runtime_metadata_fails_closed(self):
+        current = self.deployed_current()
+        current["Config"]["Env"].append("MQTT_ENABLED=false")
+        r = self.preflight()
+        self.assertFalse(r.already_current)
+        self.assertNotIn(SECRET, r.output)
 
     def test_missing_media_directory_blocks_preflight(self):
         (self.root / "media").rmdir()
