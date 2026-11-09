@@ -1,0 +1,74 @@
+BACKEND INDEPENDENT CAPTURE - FRONTEND / ROBOT HTTP SIMULATOR HANDOFF
+
+Scope: Backend only. No Frontend/Robot source changed, no Pi/camera/broker needed.
+This handoff accompanies additive V61; do not deploy it or migrate a VPS as part
+of offline acceptance. V60 and legacy Media/P0.3 production paths remain intact.
+Full endpoint, permission and manifest contract: independent-capture-v1.txt.
+
+FE request lifecycle
+1. Persist a UUID before POST /api/houses/{house}/robots/{robot}/captures.
+   Body: requestId, mode=SNAPSHOT; no Mission/Step and no CAPTURE_MEDIA action.
+   Retry network failures with the same UUID and identical parameters.
+2. Use the returned media.id throughout. List with page=0&size=20, newest first;
+   GET the capture UUID for details. User responses never disclose claimToken.
+3. Display captureStatus and media.uploadStatus independently:
+   QUEUED = waiting; CAPTURING = claimed, outcome not yet known;
+   LOCAL_READY = Pi reported finalized local bytes, not VPS availability;
+   FAILED = terminal camera errorCode; a deliberate recapture needs a new UUID;
+   CANCELED = terminal, with USER_CANCELED or QUEUE_EXPIRED where available.
+4. queueExpiresAt is a fixed UTC queue deadline only. It is not a timeout for
+   CAPTURING/LOCAL_READY. Existing jobs may have a null deadline/reason.
+5. Only render/download content when media.uploadStatus=AVAILABLE. Authenticate
+   GET /api/media/{id}/content with Bearer JWT; Range requests are supported.
+   Use a fetched Blob/object URL where needed; an unauthenticated img src is not
+   equivalent to an authorized download. Never treat objectKey as a public URL.
+   A reserved capture returns 404 MEDIA_NOT_AVAILABLE before upload, not the
+   410 LEGACY_MEDIA_UNAVAILABLE reserved for historical providers.
+6. Cancel only QUEUED through POST .../{requestId}/cancel. A concurrent claim
+   returns 409 CAPTURE_ALREADY_CLAIMED; refresh detail instead of assuming canceled.
+7. DELETE /api/media/{id} removes the VPS copy/accounting only. Inform the user
+   explicitly that the Pi copy/AI work is unaffected. Repeated delete is safe.
+8. New workflow catalogs omit CAPTURE_MEDIA; WORKFLOW_ACTION_RETIRED means the
+   old workflow needs explicit conversion. Backend does not silently skip steps.
+
+Robot HTTP simulator
+- Authenticate with X-Robot-Gateway-Key and the configured Robot database ID.
+- Poll pending -> claim -> persist returned token -> report immutable LOCAL_READY
+  manifest -> multipart file upload to the same media.id -> verify AVAILABLE.
+- Verify returned ID, MIME, fileSize and lowercase SHA-256 against the sent JPEG.
+- Lost create/claim/result/upload responses must replay the same request/token/
+  ID/bytes. 409 CAPTURE_CONTENT_MISMATCH means the bytes differ from the manifest;
+  do not register another Media merely to bypass the conflict.
+- 409 CAPTURE_EXPIRED means the unclaimed job is terminal, not a retryable claim.
+- 507 MEDIA_QUOTA_UNAVAILABLE is upload admission failure; preserve local bytes
+  and retry after capacity is available. LOCAL_READY alone is not upload success.
+
+Acceptance evidence boundaries
+- Real loopback HTTP, signed user JWT, Gateway authentication, generated JPEG and
+  LocalMediaStorage are exercised by IndependentCaptureIntegrationTest, including
+  a fresh HTTP client replay after discarding an upload response body.
+- Storage is injected through the existing test bean but delegates to real
+  filesystem operations in these HTTP scenarios; no HTTP fixture accepts the upload.
+- Offline-connect failure is injected with a closed loopback port. This is not
+  a Pi reboot, a real WAN outage, ext4 ENOSPC or two Backend processes.
+- PostgreSQL variant uses a fresh schema and actual migration chain through V61.
+  H2 tests alone do not prove trigger enforcement or PostgreSQL concurrency.
+- No Frontend browser or real AI inference is included in Backend acceptance.
+
+Verified locally (2026-11-09)
+- Clean default Maven suite: 833 tests, 487 passed, 0 failures/errors, 346 opt-in
+  skips. Explicit PostgreSQL/device/ENOSPC/MQTT migration suites are not enabled
+  by the default run; their skips are not passes.
+- Separate targeted run: 43 H2 Capture/Media tests, 49 PostgreSQL Capture/Media
+  tests and 3 migration-discovery tests; 95 executions, zero failures/errors/skips.
+  These groups inherit existing Media tests and overlap the default suite; do
+  not add the counts together as distinct scenarios.
+- PostgreSQL 16 used an isolated disposable database and a new random schema;
+  actual migrations through V61 and Hibernate validation passed. Ordinary runtime
+  role checks, direct DML, wall-clock deadline enforcement and a claim waiting on
+  a separate expiry transaction were exercised. The container was removed.
+- Linux deployment unittest suite: 109 passed, zero failures/errors/skips;
+  V61 policy/hash validation passed, V60 source remained byte-equivalent after LF
+  normalization. No existing migration was modified.
+- No production/staging database, Robot, camera, real broker or Frontend was
+  accessed. V61 is source-only and still requires review before deployment.

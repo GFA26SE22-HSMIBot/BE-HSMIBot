@@ -61,7 +61,7 @@ public class CaptureController {
 
  @PostMapping("/{requestId}/cancel")
  @Operation(operationId="cancelQueuedCapture",summary="Hủy capture chưa được Gateway claim")
- @ApiResponse(responseCode="200",description="CANCELED; no file deletion or active-camera cancellation implied",content=@Content(mediaType="application/json",schema=@Schema(implementation=CaptureResponse.class),examples=@ExampleObject(value="{\"data\":{\"captureStatus\":\"CANCELED\"}}")))
+ @ApiResponse(responseCode="200",description="CANCELED; cancellationReason USER_CANCELED or QUEUE_EXPIRED. No file deletion or active-camera cancellation implied",content=@Content(mediaType="application/json",schema=@Schema(implementation=CaptureResponse.class),examples=@ExampleObject(value="{\"data\":{\"captureStatus\":\"CANCELED\",\"cancellationReason\":\"USER_CANCELED\"}}")))
  public CaptureResponse cancel(@Parameter(hidden=true) Principal principal,
    @Parameter(hidden=true) @RequestHeader(value="X-Account-Id",required=false) Long header,
    @Parameter(description="House ID",required=true,example="3") @PathVariable Long houseId,

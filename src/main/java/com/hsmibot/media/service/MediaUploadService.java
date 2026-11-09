@@ -111,6 +111,7 @@ public class MediaUploadService {
     private Download downloadLocked(Long accountId, Long mediaId) {
         Media current = media.lockById(mediaId).orElseThrow(MediaUploadService::notFound);
         authorizeRead(current, accountId);
+        requireCaptureAvailable(current);
         if (!"LOCAL_VPS".equals(current.getStorageProvider()))
             throw new ApiException(HttpStatus.GONE, "LEGACY_MEDIA_UNAVAILABLE", "Media lịch sử chưa được chuyển sang VPS storage.");
         if (!"AVAILABLE".equals(current.getUploadStatus()) || current.getObjectKey() == null)
@@ -132,11 +133,18 @@ public class MediaUploadService {
     public void downloadUrl(Long accountId, Long mediaId, int expiresInSeconds) {
         Media current = media.findById(mediaId).orElseThrow(MediaUploadService::notFound);
         authorizeRead(current, accountId);
+        requireCaptureAvailable(current);
         if (!"LOCAL_VPS".equals(current.getStorageProvider()))
             throw new ApiException(HttpStatus.GONE, "LEGACY_MEDIA_UNAVAILABLE", "Media lịch sử chưa được chuyển sang VPS storage.");
         if (!"AVAILABLE".equals(current.getUploadStatus()) || current.getObjectKey() == null)
             throw new ApiException(HttpStatus.NOT_FOUND, "MEDIA_NOT_AVAILABLE", "Media chưa sẵn sàng.");
         throw new ApiException(HttpStatus.GONE, "LOCAL_MEDIA_REQUIRES_AUTHENTICATED_CONTENT", "Hãy tải media qua content API có xác thực.");
+    }
+
+    private void requireCaptureAvailable(Media current) {
+        // A newly reserved capture has no provider yet; it is not legacy media.
+        if(current.getCaptureRequest()!=null && !"AVAILABLE".equals(current.getUploadStatus()))
+            throw new ApiException(HttpStatus.NOT_FOUND,"MEDIA_NOT_AVAILABLE","Media chưa sẵn sàng.");
     }
 
     private void authorizeRead(Media current, Long accountId) {

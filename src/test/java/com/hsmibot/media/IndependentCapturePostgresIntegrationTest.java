@@ -9,10 +9,10 @@ import com.hsmibot.media.api.CaptureDtos.*;
 import java.util.UUID;
 import static org.assertj.core.api.Assertions.*;
 
-/** Actual V1-V60 migrations in a unique schema of an explicitly disposable PostgreSQL database. */
+/** Actual migrations through V61 in a unique schema of an explicitly disposable PostgreSQL database. */
 @EnabledIfEnvironmentVariable(named="CAPTURE_PG_TEST_URL",matches="jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/flyway_full_test")
 class IndependentCapturePostgresIntegrationTest extends IndependentCaptureIntegrationTest {
-    private static final String SCHEMA="capture_v60_"+UUID.randomUUID().toString().replace("-","");
+    private static final String SCHEMA="capture_v61_"+UUID.randomUUID().toString().replace("-","");
     @DynamicPropertySource static void postgres(org.springframework.test.context.DynamicPropertyRegistry p) throws Exception {
         String url=System.getenv("CAPTURE_PG_TEST_URL"), password=System.getenv("CAPTURE_PG_TEST_PASSWORD");
         if(password==null || password.isBlank())throw new IllegalStateException("CAPTURE_PG_TEST_PASSWORD required");
@@ -44,6 +44,57 @@ class IndependentCapturePostgresIntegrationTest extends IndependentCaptureIntegr
         boolean constraint=false;
         for(Throwable t=failure;t!=null;t=t.getCause())if(t instanceof java.sql.SQLException ex && "23514".equals(ex.getSQLState()))constraint=true;
         assertThat(constraint).as("database constraint/trigger rejected direct DML").isTrue();
+    }
+    @Test void queueMigrationKeepsLegacyJobsAndPreventsDeadlineAndReasonRewrites() {
+        assertThat(jdbc.queryForObject("select count(*) from flyway_schema_history where version='61' and success",Long.class)).isEqualTo(1);
+        View job=captures.create(owner,house,robot,new Create(UUID.randomUUID(),"SNAPSHOT",null));
+        reject("update media_capture_request set queue_expires_at=queue_expires_at+interval '1 hour' where request_id=?",job.requestId());
+        captures.cancel(owner,house,robot,job.requestId());
+        reject("update media_capture_request set cancellation_reason='QUEUE_EXPIRED' where request_id=?",job.requestId());
+        UUID legacy=UUID.randomUUID();
+        jdbc.update("insert into media_capture_request(request_id,house_id,robot_id,mode,origin,status,created_at,updated_at) values (?,?,?,'SNAPSHOT','USER','QUEUED',localtimestamp-interval '10 days',localtimestamp-interval '10 days')",legacy,house,robot);
+        queueExpiry.runOnce();
+        assertThat(captureRows.findById(legacy).orElseThrow().getStatus()).isEqualTo("QUEUED");
+        assertThat(captureRows.findById(legacy).orElseThrow().getQueueExpiresAt()).isNull();
+    }
+    @Test void directSqlCannotClaimPastDeadline() {
+        UUID expired=UUID.randomUUID();
+        jdbc.update("insert into media_capture_request(request_id,house_id,robot_id,mode,origin,status,created_at,updated_at,queue_expires_at) values (?,?,?,'SNAPSHOT','USER','QUEUED',localtimestamp-interval '2 days',localtimestamp-interval '2 days',localtimestamp-interval '1 day')",expired,house,robot);
+        reject("update media_capture_request set status='CAPTURING',claim_token=gen_random_uuid() where request_id=?",expired);
+    }
+    @Test void directClaimUsesWallClockNotTransactionStartTime() {
+        UUID expiring=UUID.randomUUID();
+        jdbc.update("insert into media_capture_request(request_id,house_id,robot_id,mode,origin,status,created_at,updated_at,queue_expires_at) values (?,?,?,'SNAPSHOT','USER','QUEUED',localtimestamp,localtimestamp,localtimestamp+interval '1 second')",expiring,house,robot);
+        Throwable failure=catchThrowable(()->new TransactionTemplate(manager).executeWithoutResult(tx->{
+            jdbc.execute("select pg_sleep(1.2)");
+            jdbc.update("update media_capture_request set status='CAPTURING',claim_token=gen_random_uuid() where request_id=?",expiring);
+        }));
+        assertSqlState(failure,"23514");
+    }
+    @Test void committedExpiryWinsAgainstAClaimWaitingOnAnotherConnection() throws Exception {
+        View job=captures.create(owner,house,robot,new Create(UUID.randomUUID(),"SNAPSHOT",null));
+        captureClock.advance(java.time.Duration.ofDays(2));
+        var held=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+        var pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var expiry=pool.submit(()->new TransactionTemplate(manager).executeWithoutResult(tx->{
+                var r=captureRows.lock(job.requestId()).orElseThrow();
+                r.setStatus("CANCELED");r.setCancellationReason("QUEUE_EXPIRED");
+                r.setUpdatedAt(java.time.LocalDateTime.ofInstant(captureClock.instant(),java.time.ZoneOffset.UTC));
+                captureRows.flush();held.countDown();
+                try {assertThat(release.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();}
+                catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}
+            }));
+            assertThat(held.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var claim=pool.submit(()->captures.claim(robot,job.requestId()));
+            assertThatThrownBy(()->claim.get(200,java.util.concurrent.TimeUnit.MILLISECONDS))
+                    .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            release.countDown();expiry.get(10,java.util.concurrent.TimeUnit.SECONDS);
+            assertThatThrownBy(()->claim.get(10,java.util.concurrent.TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(com.hsmibot.media.service.CaptureRequestService.CaptureExpiredException.class);
+            assertThat(captureRows.findById(job.requestId()).orElseThrow().getClaimToken()).isNull();
+            assertThat(jdbc.queryForObject("select count(*) from media where capture_request_id=?",Long.class,job.requestId())).isEqualTo(1);
+        } finally {release.countDown();pool.shutdownNow();}
     }
     @Test void ordinaryRuntimeRoleCannotBypassCaptureGuard() {
         View job=captures.create(owner,house,robot,new Create(UUID.randomUUID(),"SNAPSHOT",null));

@@ -52,5 +52,8 @@ public final class CaptureDtos {
         @Schema(description="Ma loi capture neu co",example="CAMERA_UNAVAILABLE") String errorCode,
         @Schema(description="Manifest da xac nhan, null truoc LOCAL_READY") CaptureLocalManifest localManifest,
         @Schema(description="Thoi diem tao UTC",format="date-time") LocalDateTime createdAt,
+        @Schema(description="Thoi diem thay doi capture UTC; khong phai thoi diem upload",format="date-time") LocalDateTime updatedAt,
+        @Schema(description="Han claim UTC co dinh; chi ap dung khi QUEUED; null voi job cu",format="date-time") LocalDateTime queueExpiresAt,
+        @Schema(description="USER_CANCELED hoac QUEUE_EXPIRED; chi co khi CANCELED",allowableValues={"USER_CANCELED","QUEUE_EXPIRED"}) String cancellationReason,
         @Schema(description="Media ID va trang thai VPS; AVAILABLE chi do upload finalizer dat") MediaResponse media) {}
 }
