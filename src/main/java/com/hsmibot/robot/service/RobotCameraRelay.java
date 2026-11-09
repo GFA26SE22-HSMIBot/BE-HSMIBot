@@ -147,6 +147,36 @@ public class RobotCameraRelay {
         }
     }
 
+    /**
+     * Bounded probe of the Robot's GET /health endpoint, used by the status API so it never claims
+     * the camera is there just because a URL is configured. It opens no stream, blocks for at most
+     * connect-timeout + health-timeout, and reports false on any failure instead of throwing.
+     */
+    public boolean cameraReachable(Long robotId) {
+        HttpURLConnection connection = null;
+        try {
+            // Resolution is inside the try: a malformed configured URL must answer
+            // CAMERA_DISCONNECTED, never surface as a 500 from the status endpoint.
+            String url = settings.resolveHealthUrl(robotId);
+            if (url == null || url.isBlank()) return false;
+            connection = (HttpURLConnection) source(url).toURL().openConnection(Proxy.NO_PROXY);
+            connection.setRequestMethod("GET");
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setConnectTimeout((int) settings.getConnectTimeout().toMillis());
+            connection.setReadTimeout((int) settings.getHealthTimeout().toMillis());
+            connection.setRequestProperty("Connection", "close");
+            applySharedSecret(connection);
+            return connection.getResponseCode() == 200;
+        } catch (IOException | RuntimeException e) {
+            // No URL, host or secret in the log line; the status API answers CAMERA_DISCONNECTED.
+            log.debug("Robot {} camera health probe failed: {}", robotId, e.getClass().getSimpleName());
+            return false;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     int viewerCount() { synchronized (lock) { return viewersByRobot.values().stream().mapToInt(Set::size).sum(); } }
     int viewerCount(Long robotId) { synchronized (lock) { var v = viewersByRobot.get(robotId); return v == null ? 0 : v.size(); } }
     boolean upstreamActive() { synchronized (lock) { return !upstreams.isEmpty(); } }
@@ -281,11 +311,12 @@ public class RobotCameraRelay {
             }
         }
 
-        /** Dedicated header; the value is never logged. Blank secret keeps the current Tailscale-only setup. */
-        private void applySharedSecret(HttpURLConnection connection) {
-            String secret = settings.getSharedSecret();
-            if (secret != null && !secret.isBlank())
-                connection.setRequestProperty(RobotCameraSettings.SHARED_SECRET_HEADER, secret.trim());
-        }
+    }
+
+    /** Dedicated header; the value is never logged. Blank secret keeps the current Tailscale-only setup. */
+    private void applySharedSecret(HttpURLConnection connection) {
+        String secret = settings.getSharedSecret();
+        if (secret != null && !secret.isBlank())
+            connection.setRequestProperty(RobotCameraSettings.SHARED_SECRET_HEADER, secret.trim());
     }
 }

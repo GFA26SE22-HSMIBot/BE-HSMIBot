@@ -158,11 +158,12 @@ class RobotCameraExtendedTest {
                 }
             } catch (Exception ignored) {}
         });
+        health(mockServer, null);
         mockServer.start();
 
         settings.setStreamUrl("http://127.0.0.1:" + mockServer.getAddress().getPort() + "/stream");
 
-        // Status before stream: STREAM_UNAVAILABLE (configured but idle)
+        // Status before stream: STREAM_UNAVAILABLE (reachable but idle)
         var preStatus = response(open(owner, "/api/robots/" + robot + "/camera/status"));
         assertThat(preStatus.status()).isEqualTo(200);
         assertThat(preStatus.body()).contains("\"status\":\"STREAM_UNAVAILABLE\"");
@@ -181,6 +182,74 @@ class RobotCameraExtendedTest {
         assertThat(activeStatus.body()).contains("\"streamAvailable\":true");
 
         streamConn.disconnect();
+    }
+
+    /** Registers the Robot's GET /health endpoint, recording the shared secret it was sent. */
+    void health(HttpServer server, AtomicReference<String> presented) {
+        server.createContext("/health", exchange -> {
+            if (presented != null)
+                presented.set(exchange.getRequestHeaders().getFirst(RobotCameraSettings.SHARED_SECRET_HEADER));
+            var body = "ok\n".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/plain");
+            exchange.sendResponseHeaders(200, body.length);
+            try (var out = exchange.getResponseBody()) { out.write(body); }
+        });
+    }
+
+    @Test
+    void cameraStatusDoesNotClaimAvailabilityFromConfigurationAlone() throws Exception {
+        // Configured upstream that answers nothing: no /health context, so the probe fails.
+        mockServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mockServer.setExecutor(Executors.newCachedThreadPool());
+        mockServer.start();
+        settings.setStreamUrl("http://127.0.0.1:" + mockServer.getAddress().getPort() + "/stream");
+
+        var res = response(open(owner, "/api/robots/" + robot + "/camera/status"));
+        assertThat(res.status()).isEqualTo(200);
+        assertThat(res.body()).contains("\"status\":\"CAMERA_DISCONNECTED\"");
+        assertThat(res.body()).contains("\"cameraConnected\":false");
+        assertThat(res.body()).contains("\"streamAvailable\":false");
+    }
+
+    @Test
+    void healthProbeUsesTheSharedSecretHeaderAndStaysBounded() throws Exception {
+        var secret = "health-secret-123456";
+        settings.setSharedSecret(secret);
+        var presented = new AtomicReference<String>();
+        mockServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mockServer.setExecutor(Executors.newCachedThreadPool());
+        health(mockServer, presented);
+        mockServer.start();
+        settings.setStreamUrl("http://127.0.0.1:" + mockServer.getAddress().getPort() + "/stream");
+
+        long started = System.nanoTime();
+        var res = response(open(owner, "/api/robots/" + robot + "/camera/status"));
+        assertThat(res.status()).isEqualTo(200);
+        assertThat(res.body()).contains("\"status\":\"STREAM_UNAVAILABLE\"");
+        assertThat(res.body()).contains("\"cameraConnected\":true");
+        assertThat(presented.get()).isEqualTo(secret);
+        assertThat(res.body()).doesNotContain(secret);
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void healthProbeOfASilentRobotGivesUpWithinTheHealthTimeout() throws Exception {
+        settings.setHealthTimeout(Duration.ofMillis(300));
+        mockServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mockServer.setExecutor(Executors.newCachedThreadPool());
+        mockServer.createContext("/health", exchange -> {
+            try { Thread.sleep(5000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            exchange.sendResponseHeaders(200, -1);
+        });
+        mockServer.start();
+        settings.setStreamUrl("http://127.0.0.1:" + mockServer.getAddress().getPort() + "/stream");
+
+        long started = System.nanoTime();
+        var res = response(open(owner, "/api/robots/" + robot + "/camera/status"));
+        assertThat(res.status()).isEqualTo(200);
+        assertThat(res.body()).contains("\"status\":\"CAMERA_DISCONNECTED\"");
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(4));
+        settings.setHealthTimeout(Duration.ofSeconds(2));
     }
 
     @Test
@@ -265,6 +334,62 @@ class RobotCameraExtendedTest {
     }
 
     @Test
+    void liveStreamingDependsOnNoMissionWorkflowOrMqttCode() throws IOException {
+        // Live view is a standalone subsystem: opening or closing a viewer must never be able to
+        // create, dispatch or cancel a Mission, Workflow or Step, and must publish no MQTT command.
+        var sources = java.util.List.of(
+                "src/main/java/com/hsmibot/robot/api/RobotCameraController.java",
+                "src/main/java/com/hsmibot/robot/service/RobotCameraRelay.java",
+                "src/main/java/com/hsmibot/robot/service/RobotCameraAccess.java",
+                "src/main/java/com/hsmibot/robot/service/RobotCameraSettings.java",
+                "src/main/java/com/hsmibot/robot/service/MjpegReader.java");
+        for (var source : sources) {
+            var text = java.nio.file.Files.readString(java.nio.file.Path.of(source));
+            assertThat(text).as(source)
+                    .doesNotContain("com.hsmibot.mission")
+                    .doesNotContain("com.hsmibot.workflow")
+                    .doesNotContain("com.hsmibot.media")
+                    .doesNotContain("Mqtt")
+                    .doesNotContain("mqtt.");
+        }
+    }
+
+    @Test
+    void anUpstreamCameraFailureLeavesTheRelayReusableForTheNextViewer() throws Exception {
+        // Failure isolation: a camera that drops the connection must not leave a stuck upstream or
+        // a leaked viewer behind, so the next viewer (and anything else running) is unaffected.
+        var served = new java.util.concurrent.atomic.AtomicInteger();
+        mockServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mockServer.setExecutor(Executors.newCachedThreadPool());
+        mockServer.createContext("/stream", exchange -> {
+            boolean fail = served.getAndIncrement() == 0;
+            exchange.getResponseHeaders().add("Content-Type", "multipart/x-mixed-replace; boundary=frame");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                if (fail) return; // first viewer: the camera hangs up immediately
+                for (int i = 0; i < 50; i++) {
+                    out.write(MjpegReaderTest.part("frame", "image/jpeg", JPEG));
+                    out.flush();
+                    Thread.sleep(30);
+                }
+            } catch (Exception ignored) {}
+        });
+        health(mockServer, null);
+        mockServer.start();
+        settings.setStreamUrl("http://127.0.0.1:" + mockServer.getAddress().getPort() + "/stream");
+
+        var failed = response(open(owner, "/api/robots/" + robot + "/camera/stream"));
+        assertThat(failed.status()).isEqualTo(503);
+
+        var ok = open(owner, "/api/robots/" + robot + "/camera/stream");
+        assertThat(ok.getResponseCode()).isEqualTo(200);
+        var frames = new MjpegReader(ok.getInputStream(), RobotCameraRelay.BOUNDARY, 1 << 20);
+        assertThat(frames.next()).containsExactly(JPEG);
+        ok.disconnect();
+        assertThat(served.get()).isEqualTo(2); // one upstream per viewer generation, never more
+    }
+
+    @Test
     void settingsValidationRejectsInvalidValues() {
         var s = new RobotCameraSettings();
         s.setMaxViewers(0);
@@ -288,11 +413,27 @@ class RobotCameraExtendedTest {
     void settingsBaseUrlResolution() {
         var s = new RobotCameraSettings();
         s.setBaseUrl("http://100.64.0.1:8081");
-        assertThat(s.resolveStreamUrl(1L)).isEqualTo("http://100.64.0.1:8081/camera/stream");
-        assertThat(s.resolveHealthUrl(1L)).isEqualTo("http://100.64.0.1:8081/camera/health");
+        assertThat(s.resolveStreamUrl(1L)).isEqualTo("http://100.64.0.1:8081/stream");
+        assertThat(s.resolveHealthUrl(1L)).isEqualTo("http://100.64.0.1:8081/health");
 
         s.getRobotBaseUrls().put(2L, "http://100.64.0.2:8081");
-        assertThat(s.resolveStreamUrl(2L)).isEqualTo("http://100.64.0.2:8081/camera/stream");
-        assertThat(s.resolveHealthUrl(2L)).isEqualTo("http://100.64.0.2:8081/camera/health");
+        assertThat(s.resolveStreamUrl(2L)).isEqualTo("http://100.64.0.2:8081/stream");
+        assertThat(s.resolveHealthUrl(2L)).isEqualTo("http://100.64.0.2:8081/health");
+    }
+
+    @Test
+    void exactStreamUrlWinsAndAlsoProvidesTheHealthEndpoint() {
+        var s = new RobotCameraSettings();
+        s.setBaseUrl("http://100.64.0.9:8081");
+        s.setStreamUrl("http://100.64.0.1:8081/stream");
+        assertThat(s.resolveStreamUrl(1L)).isEqualTo("http://100.64.0.1:8081/stream");
+        assertThat(s.resolveHealthUrl(1L)).isEqualTo("http://100.64.0.1:8081/health");
+
+        // A non-default stream path still yields the configured health path on the same origin.
+        s.setStreamUrl("http://100.64.0.1:9000/camera/stream");
+        assertThat(s.resolveHealthUrl(1L)).isEqualTo("http://100.64.0.1:9000/health");
+
+        // Nothing configured means no probe target rather than a guessed one.
+        assertThat(new RobotCameraSettings().resolveHealthUrl(1L)).isEmpty();
     }
 }

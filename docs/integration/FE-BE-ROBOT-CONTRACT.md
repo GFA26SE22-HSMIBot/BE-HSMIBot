@@ -881,7 +881,9 @@ Mã lỗi Robot có thể gửi: `CONFIG_INVALID`, `SCHEMA_UNSUPPORTED`, `MAP_MI
 | GET | `/api/houses/{houseId}/robots` | List Robot | — | `RobotView[]` | IMPLEMENTED |
 | GET | `/api/robots/{robotId}/status` | Online/pose/pin/navigation/plan | — | `RobotStatus` | IMPLEMENTED |
 | GET | `/api/houses/{houseId}/robots/status` | Status mọi Robot | — | `RobotStatus[]` | IMPLEMENTED |
-| GET | `/api/robots/{robotId}/camera/stream` | MJPEG relay | — | stream | IMPLEMENTED |
+| GET | `/api/robots/{robotId}/camera/stream` | MJPEG relay, `multipart/x-mixed-replace; boundary=hsmibotframe`, mỗi part `image/jpeg` + `Content-Length`; Bearer JWT + House `LIVE_VIEW`; độc lập Workflow/Mission/MQTT | — | stream | IMPLEMENTED |
+| GET | `/api/robots/{robotId}/camera/status` | Trạng thái camera: `AVAILABLE` (đang relay frame) / `STREAM_UNAVAILABLE` (Robot trả lời `GET /health`, chưa có viewer) / `CAMERA_DISCONNECTED` (không trả lời `/health`); dùng probe `/health` có giới hạn thời gian, không suy ra từ cấu hình | — | `CameraStatusDto` | IMPLEMENTED |
+| upstream | Robot `GET /stream`, `GET /health` tại cổng `8081` | Header bắt buộc `X-Robot-Camera-Key: <shared-secret>` (≥16 ký tự, so sánh constant-time); chỉ qua Tailscale `100.64.0.0/10`; BE không bao giờ để FE thấy URL/secret này | — | MJPEG `boundary=frame` / `ok` | IMPLEMENTED |
 | GET | `/api/robots/{robotId}/capabilities` | — | — | — | **Không tồn tại ở BE**; FE `main` không còn gọi |
 | CRUD | `/api/houses/{houseId}/workflows[/{workflowId}]` | Workflow definition | `WorkflowRequest` | `WorkflowView` | IMPLEMENTED |
 | POST | `…/workflows/{workflowId}/versions`, `/validate`, `/activate`, `/deactivate`, `/archive` | Lifecycle | — | `WorkflowView` / `ValidationView` | IMPLEMENTED |

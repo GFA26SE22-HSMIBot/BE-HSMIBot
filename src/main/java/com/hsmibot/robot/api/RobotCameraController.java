@@ -80,9 +80,9 @@ public class RobotCameraController {
 
     public record CameraStatusDto(
             @Schema(description="ID robot trong database", example="5") Long robotId,
-            @Schema(description="Trạng thái camera: AVAILABLE, CAMERA_DISCONNECTED, STREAM_UNAVAILABLE, ROBOT_OFFLINE", example="AVAILABLE") String status,
-            @Schema(description="Camera đang kết nối với Backend", example="true") boolean cameraConnected,
-            @Schema(description="Stream đang sẵn sàng phục vụ", example="true") boolean streamAvailable,
+            @Schema(description="AVAILABLE (đang relay frame), STREAM_UNAVAILABLE (Robot trả lời /health nhưng chưa có viewer), CAMERA_DISCONNECTED (Robot không trả lời /health)", example="AVAILABLE") String status,
+            @Schema(description="Robot camera trả lời /health trong thời gian chờ", example="true") boolean cameraConnected,
+            @Schema(description="Backend có thể mở stream ngay", example="true") boolean streamAvailable,
             @Schema(description="Tuổi của frame gần nhất tính bằng ms", example="45") Long lastFrameAgeMs
     ) {}
 
@@ -101,21 +101,28 @@ public class RobotCameraController {
             @Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,
             @Parameter(description="ID robot trong database",required=true,example="5") @PathVariable Long robotId) {
         Long accountId = Long.valueOf(jwt.getSubject());
+        // Throws CAMERA_DISABLED / CAMERA_NOT_CONFIGURED before anything is reported, so reaching
+        // this point already means the camera is enabled and configured for that robot.
         relay.getAccess().requireViewable(accountId, robotId);
         var state = relay.liveState(robotId);
         String status;
-        boolean connected = false;
-        boolean streamAvailable = false;
-        if (!settings.isEnabled()) {
-            status = "CAMERA_DISCONNECTED";
-        } else if (state.upstreamActive()) {
-            status = "AVAILABLE";
+        boolean connected;
+        boolean streamAvailable;
+        if (state.upstreamActive() && state.lastFrameAgeMs() != null
+                && state.lastFrameAgeMs() <= settings.getFrameTimeout().toMillis()) {
+            status = "AVAILABLE"; // a viewer is attached and frames are arriving
+            connected = true;
+            streamAvailable = true;
+        } else if (relay.cameraReachable(robotId)) {
+            // Configured and answering GET /health, but not currently relaying frames. A bounded
+            // probe is the only honest answer here; configuration alone proves nothing.
+            status = "STREAM_UNAVAILABLE";
             connected = true;
             streamAvailable = true;
         } else {
-            status = "STREAM_UNAVAILABLE";
-            connected = settings.serves(robotId);
-            streamAvailable = connected;
+            status = "CAMERA_DISCONNECTED";
+            connected = false;
+            streamAvailable = false;
         }
         return ApiResponse.of(new CameraStatusDto(
                 robotId, status, connected, streamAvailable, state.lastFrameAgeMs()));
