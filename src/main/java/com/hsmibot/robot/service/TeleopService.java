@@ -2,6 +2,7 @@ package com.hsmibot.robot.service;
 
 import com.hsmibot.common.api.ApiException;
 import com.hsmibot.house.service.HouseAccess;
+import com.hsmibot.realtime.HouseRealtimePublisher;
 import com.hsmibot.robot.api.TeleopRequest;
 import com.hsmibot.robot.repository.RobotRepository;
 import com.hsmibot.mission.repository.MissionRepository;
@@ -10,6 +11,7 @@ import com.hsmibot.workflow.mqtt.MqttWire;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +38,7 @@ public class TeleopService {
     private final MissionRepository missions;
     private final MqttSettings mqttSettings;
     private final ObjectProvider<MqttWire> mqttWires;
+    private final ObjectProvider<HouseRealtimePublisher> realtimePublishers;
     private final JsonMapper json = JsonMapper.builder().build();
 
     private final ConcurrentHashMap<Long, Control> controls = new ConcurrentHashMap<>();
@@ -44,17 +47,23 @@ public class TeleopService {
 
     public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires) {
+        this(access, robots, missions, mqttSettings, mqttWires, null);
+    }
+
+    @Autowired
+    public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
+                         MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
+                         ObjectProvider<HouseRealtimePublisher> realtimePublishers) {
         this.access = access;
         this.robots = robots;
         this.missions = missions;
         this.mqttSettings = mqttSettings;
         this.mqttWires = mqttWires;
+        this.realtimePublishers = realtimePublishers;
     }
 
     @Transactional(readOnly = true)
     public Dispatch dispatchTeleop(Long accountId, Long houseId, TeleopRequest req) {
-        access.member(accountId, houseId);
-
         double lx = req.linearX();
         double az = req.angularZ();
         if (!Double.isFinite(lx) || !Double.isFinite(az) || Math.abs(lx) > 0.5001 || Math.abs(az) > 0.5001) {
@@ -62,22 +71,37 @@ public class TeleopService {
                     "Vận tốc vượt quá hard ceiling (|linear.x| <= 0.50 m/s, |angular.z| <= 0.50 rad/s).");
         }
 
-        var robot = req.robotId() == null
-                ? robots.findByHouseHouseIdOrderByRobotId(houseId).stream().findFirst().orElseThrow(() ->
-                    new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "House chưa có Robot."))
-                : robots.findByRobotIdAndHouseHouseId(req.robotId(), houseId).orElseThrow(() ->
-                    new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "Robot không thuộc House."));
+        var now = Instant.now();
         boolean stop = lx == 0.0 && az == 0.0;
+        var activeControl = (!stop && req.robotId() != null) ? controls.get(req.robotId()) : null;
+        boolean fastPath = activeControl != null
+                && activeControl.deadline().isAfter(now)
+                && activeControl.accountId().equals(accountId)
+                && activeControl.houseId().equals(houseId)
+                && activeControl.sessionId().equals(req.sessionId());
+
+        Long robotId;
+        if (fastPath) {
+            robotId = req.robotId();
+        } else {
+            access.member(accountId, houseId);
+            var robot = req.robotId() == null
+                    ? robots.findByHouseHouseIdOrderByRobotId(houseId).stream().findFirst().orElseThrow(() ->
+                        new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "House chưa có Robot."))
+                    : robots.findByRobotIdAndHouseHouseId(req.robotId(), houseId).orElseThrow(() ->
+                        new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "Robot không thuộc House."));
+            robotId = robot.getRobotId();
+        }
+
         // Only an execution that already owns motion excludes Teleop. A QUEUED Mission has sent the
         // Robot nothing yet, so it never blocks manual driving; if it starts while Teleop is live the
         // Gateway defers its dispatch until the Teleop authority is released.
-        if (!stop && missions.existsByRobotRobotIdAndStatusIn(robot.getRobotId(), MOTION_OWNED)) {
+        if (!stop && missions.existsByRobotRobotIdAndStatusIn(robotId, MOTION_OWNED)) {
             throw new ApiException(HttpStatus.CONFLICT, "ROBOT_BUSY",
                     "Robot đang chạy Mission; Teleop không được tranh quyền Navigation.");
         }
 
-        var now = Instant.now();
-        controls.compute(robot.getRobotId(), (id, old) -> {
+        controls.compute(robotId, (id, old) -> {
             if (stop) return null;
             if (old != null && old.deadline().isAfter(now) &&
                     (!old.accountId().equals(accountId) || !old.sessionId().equals(req.sessionId()))) {
@@ -88,7 +112,7 @@ public class TeleopService {
                 throw new ApiException(HttpStatus.CONFLICT, "TELEOP_SEQUENCE_REPLAY",
                         "Lệnh Teleop cũ hoặc trùng đã bị từ chối.");
             }
-            return new Control(accountId, req.sessionId(), req.sequence(), now.plusMillis(350));
+            return new Control(accountId, houseId, req.sessionId(), req.sequence(), now.plusMillis(350));
         });
         sessionHouses.put(req.sessionId(), new Session(houseId, now));
         retainRecentSessions(now);
@@ -111,18 +135,18 @@ public class TeleopService {
 
         var wire = mqttWires.getIfAvailable();
         if (wire == null || !wire.ready()) {
-            if (!stop) controls.remove(robot.getRobotId());
+            if (!stop) controls.remove(robotId);
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "TELEOP_UNAVAILABLE",
                     "Kênh MQTT tới Robot chưa sẵn sàng.");
         }
         try { wire.publish(mqttSettings.teleop(), payload, 1); }
         catch (RuntimeException error) {
-            if (!stop) controls.remove(robot.getRobotId());
+            if (!stop) controls.remove(robotId);
             log.warn("Teleop MQTT publication failed");
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "TELEOP_UNAVAILABLE",
                     "Không thể chuyển lệnh Teleop tới Robot.");
         }
-        return new Dispatch(robot.getRobotId());
+        return new Dispatch(robotId);
     }
 
     public void acceptAck(byte[] payload, boolean retained, int qos) {
@@ -136,10 +160,22 @@ public class TeleopService {
             if (node.path("schemaVersion").asInt() != 2 || !"TELEOP_ACK".equals(node.path("type").asText()) ||
                     !"hsmibot".equals(node.path("robotId").asText()) || !sessionHouses.containsKey(session) ||
                     sequence < 0 || status.isBlank() || status.length() > 80) return;
-            acknowledgements.compute(session, (key, old) -> old == null || sequence >= old.sequence()
+            var updated = acknowledgements.compute(session, (key, old) -> old == null || sequence >= old.sequence()
                     ? new TeleopStatus(session, sequence, accepted, status, Instant.now()) : old);
+            var sessionInfo = sessionHouses.get(session);
+            var publisher = realtimePublishers == null ? null : realtimePublishers.getIfAvailable();
+            if (sessionInfo != null && publisher != null && updated != null && updated.sequence() == sequence) {
+                publisher.teleopAck(sessionInfo.houseId(), session, sequence, accepted, status, null, null);
+            }
         } catch (Exception ignored) {
             log.warn("Invalid Teleop ACK discarded");
+        }
+    }
+
+    public void publishError(Long houseId, String sessionId, long sequence, String errorCode, String message) {
+        var publisher = realtimePublishers == null ? null : realtimePublishers.getIfAvailable();
+        if (publisher != null) {
+            publisher.teleopAck(houseId, sessionId, sequence, false, errorCode, errorCode, message);
         }
     }
 
@@ -173,7 +209,7 @@ public class TeleopService {
     }
 
     private record Session(Long houseId, Instant seenAt) {}
-    private record Control(Long accountId, String sessionId, long sequence, Instant deadline) {}
+    private record Control(Long accountId, Long houseId, String sessionId, long sequence, Instant deadline) {}
     public record Dispatch(Long robotId) {}
     public record TeleopStatus(String sessionId, long sequence, boolean accepted, String status, Instant observedAt) {}
 }

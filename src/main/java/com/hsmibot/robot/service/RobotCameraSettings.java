@@ -38,10 +38,10 @@ public class RobotCameraSettings {
     private String streamUrl = "";
     /** Robot camera service origin, e.g. http://<pi-tailscale-ip>:8081. */
     private String baseUrl = "";
-    /** Appended to {@link #baseUrl} to build the MJPEG endpoint. */
-    private String streamPath = "/camera/stream";
-    /** Appended to {@link #baseUrl} to build the health endpoint. */
-    private String healthPath = "/camera/health";
+    /** Appended to {@link #baseUrl} to build the MJPEG endpoint; the Robot serves GET /stream. */
+    private String streamPath = "/stream";
+    /** Appended to {@link #baseUrl} to build the health endpoint; the Robot serves GET /health. */
+    private String healthPath = "/health";
     /** Optional per-robot base URL override; keys are robot database ids. */
     private Map<Long, String> robotBaseUrls = new LinkedHashMap<>();
     /** Database ID of the robot that owns the single-robot settings; blank means "any robot". */
@@ -81,11 +81,20 @@ public class RobotCameraSettings {
         return baseUrl == null || baseUrl.isBlank() ? "" : join(baseUrl, streamPath);
     }
 
-    /** Fully resolved upstream health URL for a robot, or "" when the camera is not configured. */
+    /**
+     * Fully resolved upstream health URL for a robot, or "" when the camera is not configured.
+     * When only {@link #streamUrl} is set, the health endpoint is its own origin plus
+     * {@link #healthPath}, so one configured URL covers both Robot endpoints.
+     */
     public String resolveHealthUrl(Long robotId) {
         String explicit = robotId == null ? null : robotBaseUrls.get(robotId);
         if (explicit != null && !explicit.isBlank()) return join(explicit, healthPath);
         if (robotDatabaseId != null && !robotDatabaseId.equals(robotId)) return "";
+        if (streamUrl != null && !streamUrl.isBlank()) {
+            var uri = URI.create(streamUrl.trim());
+            if (uri.getHost() != null)
+                return join(uri.getScheme() + "://" + uri.getRawAuthority(), healthPath);
+        }
         return baseUrl == null || baseUrl.isBlank() ? "" : join(baseUrl, healthPath);
     }
 
