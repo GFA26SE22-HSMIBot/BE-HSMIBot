@@ -61,7 +61,12 @@ public class CaptureRequestService {
         String s = (search != null && !search.trim().isEmpty()) ? search.trim() : null;
         String m = (mode != null && !mode.trim().isEmpty()) ? mode.trim().toUpperCase() : null;
         String st = (status != null && !status.trim().isEmpty()) ? status.trim().toUpperCase() : null;
-        var found = requests.search(houseId, robotId, m, st, from, to, s, PageRequest.of(page, size));
+        org.springframework.data.domain.Page<CaptureRequest> found;
+        if (s == null && m == null && st == null && from == null && to == null) {
+            found = requests.findByHouseHouseIdAndRobotRobotIdOrderByCreatedAtDescRequestIdDesc(houseId, robotId, PageRequest.of(page, size));
+        } else {
+            found = requests.search(houseId, robotId, m, st, from, to, s, PageRequest.of(page, size));
+        }
         List<CaptureRequest> content = found.getContent();
         Map<UUID, Media> mediaMap = content.isEmpty() ? Collections.emptyMap() :
                 media.findByCaptureRequestIn(content).stream()

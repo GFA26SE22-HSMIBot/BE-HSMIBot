@@ -12,27 +12,27 @@ public interface CaptureRequestRepository extends JpaRepository<CaptureRequest,U
 
     @Query(value = "select c from CaptureRequest c left join Media m on m.captureRequest = c "
          + "where c.house.houseId = :house and c.robot.robotId = :robot "
-         + "and (:mode is null or upper(c.mode) = upper(:mode)) "
+         + "and (:mode is null or c.mode = :mode) "
          + "and (:status is null or (:status = 'AVAILABLE' and m.uploadStatus = 'AVAILABLE') or (:status = 'LOCAL_READY' and c.status = 'LOCAL_READY' and (m.uploadStatus is null or m.uploadStatus <> 'AVAILABLE')) or (c.status = :status)) "
          + "and (:from is null or c.createdAt >= :from) "
          + "and (:to is null or c.createdAt <= :to) "
-         + "and (:search is null or lower(cast(c.requestId as string)) like lower(concat('%', :search, '%')) "
-         + "    or lower(c.errorCode) like lower(concat('%', :search, '%')) "
-         + "    or lower(c.mode) like lower(concat('%', :search, '%')) "
-         + "    or lower(c.origin) like lower(concat('%', :search, '%')) "
-         + "    or (m.fileName is not null and lower(m.fileName) like lower(concat('%', :search, '%')))) "
+         + "and (:search is null or lower(cast(c.requestId as string)) like concat('%', lower(cast(:search as string)), '%') "
+         + "    or lower(c.errorCode) like concat('%', lower(cast(:search as string)), '%') "
+         + "    or lower(c.mode) like concat('%', lower(cast(:search as string)), '%') "
+         + "    or lower(c.origin) like concat('%', lower(cast(:search as string)), '%') "
+         + "    or (m.fileName is not null and lower(m.fileName) like concat('%', lower(cast(:search as string)), '%'))) "
          + "order by c.createdAt desc, c.requestId desc",
          countQuery = "select count(c) from CaptureRequest c left join Media m on m.captureRequest = c "
          + "where c.house.houseId = :house and c.robot.robotId = :robot "
-         + "and (:mode is null or upper(c.mode) = upper(:mode)) "
+         + "and (:mode is null or c.mode = :mode) "
          + "and (:status is null or (:status = 'AVAILABLE' and m.uploadStatus = 'AVAILABLE') or (:status = 'LOCAL_READY' and c.status = 'LOCAL_READY' and (m.uploadStatus is null or m.uploadStatus <> 'AVAILABLE')) or (c.status = :status)) "
          + "and (:from is null or c.createdAt >= :from) "
          + "and (:to is null or c.createdAt <= :to) "
-         + "and (:search is null or lower(cast(c.requestId as string)) like lower(concat('%', :search, '%')) "
-         + "    or lower(c.errorCode) like lower(concat('%', :search, '%')) "
-         + "    or lower(c.mode) like lower(concat('%', :search, '%')) "
-         + "    or lower(c.origin) like lower(concat('%', :search, '%')) "
-         + "    or (m.fileName is not null and lower(m.fileName) like lower(concat('%', :search, '%'))))")
+         + "and (:search is null or lower(cast(c.requestId as string)) like concat('%', lower(cast(:search as string)), '%') "
+         + "    or lower(c.errorCode) like concat('%', lower(cast(:search as string)), '%') "
+         + "    or lower(c.mode) like concat('%', lower(cast(:search as string)), '%') "
+         + "    or lower(c.origin) like concat('%', lower(cast(:search as string)), '%') "
+         + "    or (m.fileName is not null and lower(m.fileName) like concat('%', lower(cast(:search as string)), '%')))")
     org.springframework.data.domain.Page<CaptureRequest> search(
         @Param("house") Long house,
         @Param("robot") Long robot,
