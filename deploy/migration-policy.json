@@ -74,5 +74,11 @@
     "backward_compatible": false,
     "compatible_from": [],
     "reason": "Adds immutable queued capture deadlines and direct-SQL late-claim enforcement. Claimed/local-ready jobs and legacy null-deadline jobs are unchanged. Requires release-scoped review; do not deploy as part of offline acceptance."
+  },
+  "V62__gateway_command_deadline_extension.sql": {
+    "sha256": "d52ee48c1a373f77a6c3467ef7860e2b6b376e0e98ca1dd884ee9ac9e63d5eda",
+    "backward_compatible": true,
+    "compatible_from": ["61"],
+    "reason": "Replaces the gateway_command trigger function only: an unacknowledged command's expires_at may move forward (MissionExecutionService.keepLaterDeadlines after a long MOVE_TO_POINT); identity, payload and ACKED outcomes stay immutable. No column changed; the previous app version keeps working."
   }
 }
