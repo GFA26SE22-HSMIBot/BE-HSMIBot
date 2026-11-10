@@ -219,6 +219,13 @@ class IndependentCaptureIntegrationTest extends MediaRetentionIntegrationTest {
         assertThat(searchSnap.items()).noneMatch(v -> v.requestId().equals(vid.requestId()));
     }
 
+    @Test void listSurvivesCaptureRequestWithoutMediaRow() {
+        View snap = captures.create(owner, house, robot, snapshot(UUID.randomUUID()));
+        media.deleteAll(media.findByCaptureRequestRequestId(snap.requestId()).stream().toList());
+        var page = captures.list(owner, house, robot, 0, 20);
+        assertThat(page.items()).anyMatch(v -> v.requestId().equals(snap.requestId()) && v.media() == null);
+    }
+
     @Test void queuedDeadlineIsFixedAndLateClaimCommitsCancellationWithoutQuotaChanges() throws Exception {
         View job=captures.create(owner,house,robot,snapshot(UUID.randomUUID()));
         assertThat(job.queueExpiresAt()).isEqualTo(job.createdAt().plusHours(24));

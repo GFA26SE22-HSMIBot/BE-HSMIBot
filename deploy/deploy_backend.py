@@ -596,7 +596,7 @@ COMMIT;"""
             current = self.inspect(container)
             require(current["State"]["Running"] and current["State"]["StartedAt"] == started
                     and current["RestartCount"] == count, "Backend exited/restarted during validation")
-            p = subprocess.run(["curl", "--fail", "--silent", "--max-time", "5", url], capture_output=True)
+            p = subprocess.run(["curl", "--fail", "--silent", "--max-time", "15", url], capture_output=True)
             if p.returncode == 0:
                 if legacy or json.loads(p.stdout).get("status") == "UP":
                     break
@@ -619,7 +619,7 @@ COMMIT;"""
             current = self.inspect(container)
             require(current["State"]["Running"] and current["State"]["StartedAt"] == started
                     and current["RestartCount"] == count, "Backend unstable")
-            body = self.run(["curl", "--fail", "--silent", "--max-time", "5", url])
+            body = self.run(["curl", "--fail", "--silent", "--max-time", "15", url])
             require(legacy or json.loads(body).get("status") == "UP", "Database/readiness became unhealthy")
             if verify_mqtt:
                 self.run(["bash", str(self.release / "deploy/verify-backend-mqtt.sh")],

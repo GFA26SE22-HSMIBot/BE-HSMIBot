@@ -1,10 +1,13 @@
 package com.hsmibot.media.api;
 
 import com.hsmibot.media.service.MediaService;
+import com.hsmibot.media.service.MediaThumbnailService;
 import org.springframework.web.bind.annotation.*;
 import jakarta.validation.Valid;
 import java.security.Principal;
 import java.util.List;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.MediaType;
@@ -32,8 +35,9 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 public class MediaController {
     private final MediaService service;
     private final com.hsmibot.media.service.MediaUploadService uploads;
+    private final MediaThumbnailService thumbnails;
     private final CurrentAccountResolver accounts;
-    public MediaController(MediaService service, CurrentAccountResolver accounts, com.hsmibot.media.service.MediaUploadService uploads) { this.service = service; this.accounts = accounts; this.uploads = uploads; }
+    public MediaController(MediaService service, CurrentAccountResolver accounts, com.hsmibot.media.service.MediaUploadService uploads, MediaThumbnailService thumbnails) { this.service = service; this.accounts = accounts; this.uploads = uploads; this.thumbnails = thumbnails; }
     @Operation(operationId = "listMediaByAlert", summary = "Liệt kê media của cảnh báo", description = "Yêu cầu Bearer JWT và quyền nhận alert. Chỉ trả metadata/reference, không kiểm tra file tồn tại và không tải file.")
     @ApiResponses({@ApiResponse(responseCode="200", description="Danh sách metadata", content=@Content(mediaType="application/json", schema=@Schema(implementation=com.hsmibot.common.api.ApiResponse.class), examples=@ExampleObject(value="{\"data\":[]}"))), @ApiResponse(responseCode="404", description="Không tìm thấy hoặc không có quyền", content=@Content(mediaType="application/json", schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class), examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Alert not found\",\"fieldErrors\":{}}")))})
     @GetMapping("/alert/{alertId}") public com.hsmibot.common.api.ApiResponse<List<MediaResponse>> byAlert(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p, @io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id", required=false) Long h, @PathVariable Long alertId) { return com.hsmibot.common.api.ApiResponse.of(service.byAlert(accounts.resolve(p,h), alertId)); }
@@ -72,6 +76,15 @@ public class MediaController {
         if(length>=0)response.contentLength(length);if(partial)response.header(HttpHeaders.CONTENT_RANGE,"bytes "+start+"-"+end+"/"+size);return response.body(body);
     }
     private static void close(java.io.InputStream in){try{in.close();}catch(java.io.IOException ignored){}}
+    @Operation(operationId="downloadMediaThumbnail",summary="Tải thumbnail JPEG của media ảnh",description="Ảnh thu nhỏ (tối đa 640px cạnh dài) được Backend tạo một lần và cache trên VPS. Dùng cho lưới thư viện capture thay vì tải file gốc full-size. Media VIDEO trả 415.")
+    @ApiResponses({@ApiResponse(responseCode="200",description="Bytes thumbnail JPEG",content=@Content(mediaType="image/jpeg",schema=@Schema(type="string",format="binary"))),@ApiResponse(responseCode="304",description="ETag chưa đổi, dùng bản cache của trình duyệt"),@ApiResponse(responseCode="404",description="Không tồn tại, chưa AVAILABLE hoặc không có quyền",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"MEDIA_NOT_AVAILABLE\",\"message\":\"Media chưa sẵn sàng.\",\"fieldErrors\":{}}"))),@ApiResponse(responseCode="415",description="Media không phải ảnh",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"THUMBNAIL_UNSUPPORTED\",\"message\":\"Chỉ tạo thumbnail cho media ảnh.\",\"fieldErrors\":{}}")))})
+    @GetMapping("/{id}/thumbnail") public ResponseEntity<Resource> thumbnail(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p,@io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id",required=false) Long h,@io.swagger.v3.oas.annotations.Parameter(description="Media ID AVAILABLE thuộc loại ảnh",required=true,example="7") @PathVariable Long id,@RequestHeader(value=HttpHeaders.IF_NONE_MATCH,required=false) String ifNoneMatch){
+        MediaThumbnailService.Thumbnail thumb=thumbnails.get(accounts.resolve(p,h),id);
+        if(ifNoneMatch!=null && ifNoneMatch.contains(thumb.etag()))
+            return ResponseEntity.status(org.springframework.http.HttpStatus.NOT_MODIFIED).eTag(thumb.etag()).header(HttpHeaders.CACHE_CONTROL,"private, max-age=86400").build();
+        return ResponseEntity.ok().eTag(thumb.etag()).header(HttpHeaders.CACHE_CONTROL,"private, max-age=86400")
+                .contentType(MediaType.IMAGE_JPEG).contentLength(thumb.path().toFile().length()).body(new FileSystemResource(thumb.path()));
+    }
     @Operation(operationId="legacyMediaDownloadUrl",summary="URL cũ đã ngừng phát hành",description="Sau khi kiểm tra quyền House, endpoint trả 410 để client tải bằng content API có Bearer authorization.")
     @ApiResponse(responseCode="410",description="Dùng GET /api/media/{id}/content với Bearer JWT",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"LOCAL_MEDIA_REQUIRES_AUTHENTICATED_CONTENT\",\"message\":\"Hãy tải media qua content API có xác thực.\",\"fieldErrors\":{}}")))
     @GetMapping("/{id}/download-url") public void downloadUrl(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p,@io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id",required=false) Long h,@PathVariable Long id,@RequestParam(defaultValue="300") int expiresIn){uploads.downloadUrl(accounts.resolve(p,h),id,expiresIn);}
