@@ -203,6 +203,22 @@ class IndependentCaptureIntegrationTest extends MediaRetentionIntegrationTest {
         assertThat(captures.list(owner,house,robot,0,20).items()).anyMatch(v->v.requestId().equals(job.requestId()));
     }
 
+    @Test void listFiltersByModeAndStatusAndSearch() {
+        View snap = captures.create(owner, house, robot, snapshot(UUID.randomUUID()));
+        View vid = captures.create(owner, house, robot, new Create(UUID.randomUUID(), "VIDEO", 5));
+        var snapList = captures.list(owner, house, robot, "SNAPSHOT", null, null, null, null, 0, 20);
+        assertThat(snapList.items()).anyMatch(v -> v.requestId().equals(snap.requestId()));
+        assertThat(snapList.items()).noneMatch(v -> v.requestId().equals(vid.requestId()));
+
+        var vidList = captures.list(owner, house, robot, "VIDEO", null, null, null, null, 0, 20);
+        assertThat(vidList.items()).anyMatch(v -> v.requestId().equals(vid.requestId()));
+        assertThat(vidList.items()).noneMatch(v -> v.requestId().equals(snap.requestId()));
+
+        var searchSnap = captures.list(owner, house, robot, null, null, null, null, snap.requestId().toString().substring(0, 8), 0, 20);
+        assertThat(searchSnap.items()).anyMatch(v -> v.requestId().equals(snap.requestId()));
+        assertThat(searchSnap.items()).noneMatch(v -> v.requestId().equals(vid.requestId()));
+    }
+
     @Test void queuedDeadlineIsFixedAndLateClaimCommitsCancellationWithoutQuotaChanges() throws Exception {
         View job=captures.create(owner,house,robot,snapshot(UUID.randomUUID()));
         assertThat(job.queueExpiresAt()).isEqualTo(job.createdAt().plusHours(24));
@@ -380,3 +396,4 @@ class IndependentCaptureIntegrationTest extends MediaRetentionIntegrationTest {
         return local;
     }
 }
+

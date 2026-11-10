@@ -36,9 +36,14 @@ public class CaptureController {
    @Parameter(hidden=true) @RequestHeader(value="X-Account-Id",required=false) Long header,
    @Parameter(description="House ID",required=true,example="3") @PathVariable Long houseId,
    @Parameter(description="Robot ID",required=true,example="2") @PathVariable Long robotId,
+   @Parameter(description="Lọc theo mode: SNAPSHOT hoặc VIDEO",example="SNAPSHOT") @RequestParam(required=false) String mode,
+   @Parameter(description="Lọc theo status capture",example="AVAILABLE") @RequestParam(required=false) String status,
+   @Parameter(description="Từ thời điểm (ISO UTC)",example="2026-11-01T00:00:00") @RequestParam(required=false) @org.springframework.format.annotation.DateTimeFormat(iso=org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME) java.time.LocalDateTime from,
+   @Parameter(description="Đến thời điểm (ISO UTC)",example="2026-11-30T23:59:59") @RequestParam(required=false) @org.springframework.format.annotation.DateTimeFormat(iso=org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME) java.time.LocalDateTime to,
+   @Parameter(description="Tìm kiếm theo mã yêu cầu hoặc mã lỗi",example="0071") @RequestParam(required=false) String search,
    @Parameter(description="Page >= 0",example="0") @RequestParam(defaultValue="0") int page,
    @Parameter(description="Page size 1..100",example="20") @RequestParam(defaultValue="20") int size) {
-     return new CapturePageResponse(service.list(accounts.resolve(principal,header),houseId,robotId,page,size));
+     return new CapturePageResponse(service.list(accounts.resolve(principal,header),houseId,robotId,mode,status,from,to,search,page,size));
  }
 
  @PostMapping(consumes="application/json")

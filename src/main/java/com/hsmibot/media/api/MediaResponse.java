@@ -38,7 +38,7 @@ public record MediaResponse(
             m.getAlert() == null ? null : m.getAlert().getAlertId(),
             m.getMissionEvent() == null ? null : m.getMissionEvent().getMissionEventId(), m.getCapturedAt(), m.getCreatedAt(),
             m.getUploadStatus(), m.getUploadError(), m.getUploadedAt(), key,
-            null, m.getUploadAttempt(), m.getLastUploadAttemptAt(), m.getMediaSource(), m.getRetentionClass(),
+            m.getStorageUrl(), m.getUploadAttempt(), m.getLastUploadAttemptAt(), m.getMediaSource(), m.getRetentionClass(),
             m.isPinned(), m.getExpiresAt(), m.getDeletedAt()); }
     private static String safeReference(String key) {
         if (key == null || key.startsWith("/") || key.contains("..") || key.contains("\\") || key.contains(":")

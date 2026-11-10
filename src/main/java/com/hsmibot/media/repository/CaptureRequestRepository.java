@@ -9,6 +9,39 @@ import java.util.*;
 public interface CaptureRequestRepository extends JpaRepository<CaptureRequest,UUID> {
     org.springframework.data.domain.Page<CaptureRequest> findByHouseHouseIdAndRobotRobotIdOrderByCreatedAtDescRequestIdDesc(
         Long house,Long robot,org.springframework.data.domain.Pageable page);
+
+    @Query(value = "select c from CaptureRequest c left join Media m on m.captureRequest = c "
+         + "where c.house.houseId = :house and c.robot.robotId = :robot "
+         + "and (:mode is null or upper(c.mode) = upper(:mode)) "
+         + "and (:status is null or (:status = 'AVAILABLE' and m.uploadStatus = 'AVAILABLE') or (:status = 'LOCAL_READY' and c.status = 'LOCAL_READY' and (m.uploadStatus is null or m.uploadStatus <> 'AVAILABLE')) or (c.status = :status)) "
+         + "and (:from is null or c.createdAt >= :from) "
+         + "and (:to is null or c.createdAt <= :to) "
+         + "and (:search is null or lower(cast(c.requestId as string)) like lower(concat('%', :search, '%')) "
+         + "    or lower(c.errorCode) like lower(concat('%', :search, '%')) "
+         + "    or lower(c.mode) like lower(concat('%', :search, '%')) "
+         + "    or lower(c.origin) like lower(concat('%', :search, '%')) "
+         + "    or (m.fileName is not null and lower(m.fileName) like lower(concat('%', :search, '%')))) "
+         + "order by c.createdAt desc, c.requestId desc",
+         countQuery = "select count(c) from CaptureRequest c left join Media m on m.captureRequest = c "
+         + "where c.house.houseId = :house and c.robot.robotId = :robot "
+         + "and (:mode is null or upper(c.mode) = upper(:mode)) "
+         + "and (:status is null or (:status = 'AVAILABLE' and m.uploadStatus = 'AVAILABLE') or (:status = 'LOCAL_READY' and c.status = 'LOCAL_READY' and (m.uploadStatus is null or m.uploadStatus <> 'AVAILABLE')) or (c.status = :status)) "
+         + "and (:from is null or c.createdAt >= :from) "
+         + "and (:to is null or c.createdAt <= :to) "
+         + "and (:search is null or lower(cast(c.requestId as string)) like lower(concat('%', :search, '%')) "
+         + "    or lower(c.errorCode) like lower(concat('%', :search, '%')) "
+         + "    or lower(c.mode) like lower(concat('%', :search, '%')) "
+         + "    or lower(c.origin) like lower(concat('%', :search, '%')) "
+         + "    or (m.fileName is not null and lower(m.fileName) like lower(concat('%', :search, '%'))))")
+    org.springframework.data.domain.Page<CaptureRequest> search(
+        @Param("house") Long house,
+        @Param("robot") Long robot,
+        @Param("mode") String mode,
+        @Param("status") String status,
+        @Param("from") java.time.LocalDateTime from,
+        @Param("to") java.time.LocalDateTime to,
+        @Param("search") String search,
+        org.springframework.data.domain.Pageable page);
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from CaptureRequest c where c.requestId=:id")
     Optional<CaptureRequest> lock(@Param("id") UUID id);

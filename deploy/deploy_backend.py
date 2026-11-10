@@ -121,6 +121,73 @@ def validate_no_other_media_mount(root, container, current_id):
                 "Another running container mounts the Media root or an overlapping path")
 
 
+def environment_map(items):
+    """Return Docker's effective environment only when it has one unambiguous value per key."""
+    result = {}
+    for item in items or []:
+        if not isinstance(item, str):
+            return None
+        key, separator, value = item.partition("=")
+        if not separator or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or key in result:
+            return None
+        result[key] = value
+    return result
+
+
+def desired_environment(app_env, media_root=None):
+    env = {**app_env, "FLYWAY_ENABLED": "false", "SPRING_FLYWAY_ENABLED": "false"}
+    if media_root is not None:
+        env.update(MEDIA_STORAGE_PROVIDER="LOCAL_VPS", MEDIA_STORAGE_ROOT="/app/var/media",
+                   MEDIA_STORAGE_REQUIRE_MOUNT="true")
+    return env
+
+
+def runtime_config_matches(container, image_config, image, image_id, sha, app_env, broker,
+                           schema_version, media_root):
+    """Fail-closed proof that an immutable running container already has the desired runtime config.
+
+    Values, including secrets, are compared only in memory. No digest or value is persisted or logged.
+    """
+    config = container.get("Config") or {}
+    host = container.get("HostConfig") or {}
+    labels = config.get("Labels") or {}
+    if config.get("Image") != image or container.get("Image") != image_id:
+        return False
+    if labels.get("org.opencontainers.image.revision") != sha \
+            or labels.get("com.hsmibot.backend") != "true" \
+            or labels.get("com.hsmibot.readiness") != "v1" \
+            or labels.get("com.hsmibot.schema") != schema_version:
+        return False
+    if (host.get("RestartPolicy") or {}).get("Name") != "unless-stopped":
+        return False
+
+    actual_env = environment_map(config.get("Env"))
+    image_env = environment_map(image_config.get("Env"))
+    if actual_env is None or image_env is None:
+        return False
+    desired_env = {**image_env, **desired_environment(app_env, media_root)}
+    if actual_env != desired_env:
+        return False
+
+    desired_bind = str(media_root) + ":/app/var/media"
+    media_binds = []
+    for bind in host.get("Binds") or []:
+        if not isinstance(bind, str):
+            return False
+        parts = bind.split(":")
+        if len(parts) >= 2 and parts[1] == "/app/var/media":
+            media_binds.append(bind)
+    if media_binds != [desired_bind] or any(
+            mount.get("Target") == "/app/var/media" for mount in host.get("Mounts") or []
+            if isinstance(mount, dict)):
+        return False
+
+    broker_prefixes = (broker["host"].lower() + ":", broker["host"].lower() + "=")
+    broker_hosts = [entry for entry in host.get("ExtraHosts") or []
+                    if isinstance(entry, str) and entry.lower().startswith(broker_prefixes)]
+    return broker_hosts == [broker["host"] + ":" + broker["ip"]]
+
+
 def clone_spec(old, old_image, image, sha, app_env, broker, schema_version=None, media_root=None):
     require(not old["HostConfig"].get("AutoRemove"), "AutoRemove container cannot be retained")
     require(not str(old["HostConfig"].get("NetworkMode", "")).startswith("container:"),
@@ -133,7 +200,7 @@ def clone_spec(old, old_image, image, sha, app_env, broker, schema_version=None,
         del config["Hostname"]  # Docker's default; the new container gets its own.
     # As with `docker run --env-file`, the private env file is the whole runtime environment: the new image
     # supplies its own defaults, and a key removed from the file must not survive through the old container.
-    env = {**app_env, "FLYWAY_ENABLED": "false", "SPRING_FLYWAY_ENABLED": "false"}
+    env = desired_environment(app_env, media_root)
     image_labels = old_image.get("Labels") or {}
     labels = {k: v for k, v in (config.get("Labels") or {}).items() if image_labels.get(k) != v}
     config.update(Image=image, Env=[k + "=" + v for k, v in env.items()])
@@ -155,9 +222,6 @@ def clone_spec(old, old_image, image, sha, app_env, broker, schema_version=None,
         if desired not in binds:
             binds.append(desired)
         host["Binds"] = binds
-        env.update(MEDIA_STORAGE_PROVIDER="LOCAL_VPS", MEDIA_STORAGE_ROOT=target,
-                   MEDIA_STORAGE_REQUIRE_MOUNT="true")
-        config["Env"] = [k + "=" + v for k, v in env.items()]
     host["RestartPolicy"] = {"Name": "no", "MaximumRetryCount": 0}
     # The broker pin is set from the release on every deployment; a missing or stale pin of the previous
     # container is replaced, other ExtraHosts are kept.
@@ -325,6 +389,7 @@ COMMIT;"""
                 continue
             key, sep, value = line.partition("=")
             require(sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key), "Invalid Docker env-file syntax")
+            require(key not in self.env, "Duplicate Docker env-file key: " + key)
             self.env[key] = value
             if SECRET_NAME.search(key):
                 self.secrets.append(value)
@@ -400,8 +465,6 @@ COMMIT;"""
             require(self.old["Config"]["Image"] == self.c.get("bootstrap_old_image"), "Previous image schema is unknown")
             self.previous_schema = self.c["bootstrap_old_schema"]
         version(self.previous_schema)
-        self.already_current = (previous_state.get("outcome") == "success" and previous_state.get("sha") == self.sha
-                                and self.old["Config"]["Image"] == self.image)
         for raw in self.docker("ps", "-q").split():
             other = self.inspect(raw)
             is_backend = (other["Config"].get("Labels") or {}).get("com.hsmibot.backend") == "true" or other["Config"]["Image"].startswith(self.c.get("image", "hsmibot-be") + ":")
@@ -440,6 +503,17 @@ COMMIT;"""
         # A long-running Backend's startup lines may be rotated/tailed away; HTTP + MQTT prove it now.
         self.health(self.old["Id"], self.old["Config"]["Image"], fresh=False, verify_mqtt=self.previous_restorable,
                     legacy=labels.get("com.hsmibot.readiness") != "v1")
+        journal_current = previous_state.get("outcome") == "success" and previous_state.get("sha") == self.sha \
+            and previous_state.get("candidate_id") == self.old["Id"]
+        desired_image_id = None
+        if journal_current and self.old["Config"].get("Image") == self.image:
+            try:
+                desired_image_id = json.loads(self.docker("image", "inspect", self.image))[0].get("Id")
+            except (DeployError, KeyError, TypeError, json.JSONDecodeError):
+                pass
+        self.already_current = journal_current and desired_image_id is not None and runtime_config_matches(
+            self.old, self.old_image, self.image, desired_image_id, self.sha, self.env, self.broker,
+            self.expected_version, self.media_root)
         self.log("DEPLOY_PREFLIGHT=PASS sha=" + self.sha + " target=" + self.expected_version)
 
     def extract_release(self, repo):
@@ -709,6 +783,8 @@ COMMIT;"""
                 self.log("BE_CLEANUP=SKIPPED reason=preflight_only")
                 return 0
             if self.already_current:
+                require(hashlib.sha256(Path(self.c["env_file"]).read_bytes()).hexdigest() == self.env_hash,
+                        "Env changed during deployment")
                 self.log("DEPLOY_SUCCESS already_current=true sha=" + self.sha + " version=" + self.expected_version)
                 self.log("BE_CLEANUP=SKIPPED reason=already_current")
                 return 0
