@@ -16,7 +16,9 @@ public final class CaptureDtos {
         @Schema(description="Trang, bat dau tu 0",example="0") int page,
         @Schema(description="Kich thuoc trang 1..100",example="20") int size,
         @Schema(description="Tong so jobs",example="1") long totalElements,
-        @Schema(description="Tong so trang",example="1") int totalPages) {}
+        @Schema(description="Tong so trang",example="1") int totalPages,
+        @Schema(description="Chi muc phan tu bat dau (1-based)",example="1") long fromIndex,
+        @Schema(description="Chi muc phan tu ket thuc (1-based)",example="12") long toIndex) {}
     @Schema(description="Bang chung do Pi bao; VPS xac minh lai bytes khi upload")
     public record CaptureLocalManifest(
         @Schema(description="MIME cua file",example="image/jpeg") String mimeType,
