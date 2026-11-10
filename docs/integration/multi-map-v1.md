@@ -66,7 +66,7 @@ its own idle/UNKNOWN-goal checks.
 Confirmation: `house.active_map_id` changes only when telemetry `mode` reports
 `lastRequestId == requestId`, `lastResult == MAP_APPLIED`, `activeMap == robotMapKey` and
 `activeMapSha256 == image_sha256` (then `previous_active_map_id` = old active). Any failure code or
-no confirmation within 180 s leaves the Active Map unchanged (pending → FAILED/EXPIRED).
+no confirmation within 300 s (longer than the Robot's 240 s relaunch bound) leaves the Active Map unchanged (pending → FAILED/EXPIRED).
 
 Runtime map identity: Mission start, Direct Goal and Initial Pose are rejected with 409
 `ROBOT_MAP_MISMATCH` when live telemetry `mode.activeMap`/`activeMapSha256` differs from the House

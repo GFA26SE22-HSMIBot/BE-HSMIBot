@@ -59,7 +59,7 @@ public class MapActivationService {
     public MapActivationService(HouseAccess access, MapRepository maps, RobotRepository robots, MissionRepository missions,
             TeleopService teleop, RobotModeGuard modes, RobotTelemetryService telemetry, LocalizationService operations,
             ActiveMaps activeMaps, MqttSettings mqtt, JsonMapper json, Clock clock, PlatformTransactionManager manager,
-            @Value("${app.mapping.activation-timeout-seconds:180}") long timeoutSeconds) {
+            @Value("${app.mapping.activation-timeout-seconds:300}") long timeoutSeconds) {
         this.access = access; this.maps = maps; this.robots = robots; this.missions = missions; this.teleop = teleop;
         this.modes = modes; this.telemetry = telemetry; this.operations = operations; this.activeMaps = activeMaps;
         this.mqtt = mqtt; this.json = json; this.clock = clock; this.tx = new TransactionTemplate(manager);

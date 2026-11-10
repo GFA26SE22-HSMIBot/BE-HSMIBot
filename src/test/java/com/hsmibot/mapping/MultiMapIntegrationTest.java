@@ -375,9 +375,9 @@ class MultiMapIntegrationTest {
    +"\"accepted\":false,\"status\":\"GOAL_UNRESOLVED\",\"observedAt\":\"2026-11-10T12:00:00.300Z\"}").getBytes(),false,1,wire);
   assertThat(activation().path("pending").path("status").asText()).isEqualTo("FAILED");
   assertThat(activation().path("pending").path("code").asText()).isEqualTo("GOAL_UNRESOLVED");
-  // No confirmation within 180 s: EXPIRED; a late confirmation changes nothing.
+  // No confirmation within 300 s: EXPIRED; a late confirmation changes nothing.
   String fourth=data(as(owner,post(path)).andExpect(status().isAccepted())).path("pending").path("requestId").asText();
-  clock.advance(Duration.ofSeconds(181));
+  clock.advance(Duration.ofSeconds(301));
   assertThat(activation().path("pending").path("status").asText()).isEqualTo("EXPIRED");
   telemetry(mode("NAVIGATION","ACTIVE","map_two",SHA2,fourth,"MAP_APPLIED"));
   Thread.sleep(300);

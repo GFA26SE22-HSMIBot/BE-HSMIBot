@@ -44,7 +44,7 @@ public final class MappingDtos {
  @Schema(name="MapActivationPending",description="Yêu cầu kích hoạt gần nhất (chỉ trong bộ nhớ; mất khi Backend khởi động lại)")
  public record ActivationPending(@Schema(description="Map đích",example="102") Long mapId,
    @Schema(description="requestId OPERATION APPLY_MAP",example="3f0c2a8e-6b1d-4c1e-9a55-0d7f1d7f6a01") String requestId,
-   @Schema(description="PENDING: chờ telemetry xác nhận; CONFIRMED: đã đổi Map đang dùng; FAILED: Robot từ chối/thất bại; EXPIRED: không xác nhận trong 180 giây",
+   @Schema(description="PENDING: chờ telemetry xác nhận; CONFIRMED: đã đổi Map đang dùng; FAILED: Robot từ chối/thất bại; EXPIRED: không xác nhận trong 300 giây",
      allowableValues={"PENDING","CONFIRMED","FAILED","EXPIRED"},example="PENDING") String status,
    @Schema(description="Mã từ OPERATION_ACK hoặc lastResult telemetry; null khi chưa có",example="MAP_APPLY_REQUESTED",nullable=true) String code,
    @Schema(description="UTC") java.time.Instant sentAt) {}
