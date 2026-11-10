@@ -1,3 +1,17 @@
+> Navigation execution deadline (2026-11-10, source only): `MOVE_TO_POINT` `timeoutSeconds` is now
+> **1..600 with default 600** on the Backend, in `NavigationPayload`, in the Gateway `parameters()` validator
+> and in all three copies of `mqtt-v2.schema.json`. `timeout_seconds` is defined as the Nav2 execution
+> deadline of one goal, measured from goal acceptance; it never includes the COMMAND_ACK wait. The 60 s
+> COMMAND_ACK deadline, the 1 s `WORKFLOW` transport expiry, every safety lease/watchdog and the
+> `PATROL_ZONE` per-leg bound (still 1..120) are unchanged, and `MOVE_TO_POINT` remains exempt from the
+> Gateway's own expiry fencing (`execution_bounded = false`), so the Backend keeps waiting for the terminal
+> STEP_RESULT. A Nav2 execution timeout now reports `NAVIGATION_EXECUTION_TIMEOUT` instead of the generic
+> `NAV2_EXECUTION_FAILED`, so a timeout is distinguishable from `CANCELED_BY_BACKEND`; an unconfirmed cancel
+> is still never reported as a successful stop. No migration, broker, Pi or hardware acceptance is implied.
+> See [FE-BE-ROBOT contract E6.1-E6.3](docs/integration/FE-BE-ROBOT-CONTRACT.md). The Robot change is a
+> separate PR that must be rolled out first: an older Gateway rejects a 600 s payload with
+> `INVALID_NAVIGATION_TIMEOUT`.
+
 > Independent capture queue follow-up (V61, source only): new jobs have immutable
 > queued-only deadlines (default 24 h), CANCELED/QUEUE_EXPIRED and stable Media IDs.
 > Claimed/local-ready and old null-deadline jobs never expire under this policy.

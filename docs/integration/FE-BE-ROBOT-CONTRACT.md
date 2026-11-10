@@ -530,7 +530,7 @@ Mọi Step: `schemaVersion` (nếu có) phải bằng `1`; `inputContract`/`outp
 
 | Step | Input `staticConfig` | Required / Validation | FE | BE | Robot | Output (`STEP_RESULT.output`) |
 |---|---|---|---|---|---|---|
-| MOVE_TO_POINT | `{"schemaVersion":1,"endpointKey":"EP_DEMO_A","maxSpeed":0.15}` | `endpointKey` ✔ (Endpoint ACTIVE); `maxSpeed` > 0, ≤ 0.20 (mặc định 0.1); `timeoutSeconds` 1..120 (mặc định 120) | Dropdown Endpoint, slider tốc độ | Resolve key → pose từ DB; gửi **một lần** trong `WORKFLOW` (không lease) | Admission (ô FREE, localization) + `NavigateToPose`, tự dừng ở `timeout_seconds` | `{"action":"MOVE_TO_POINT"}` |
+| MOVE_TO_POINT | `{"schemaVersion":1,"endpointKey":"EP_DEMO_A","maxSpeed":0.15}` | `endpointKey` ✔ (Endpoint ACTIVE); `maxSpeed` > 0, ≤ 0.20 (mặc định 0.1); `timeoutSeconds` **1..600 (mặc định 600)** | Dropdown Endpoint, slider tốc độ | Resolve key → pose từ DB; gửi **một lần** trong `WORKFLOW` (không lease) | Admission (ô FREE, localization) + `NavigateToPose`, tự dừng ở `timeout_seconds` (hạn Nav2, tính từ lúc goal được chấp nhận — E6.1) | `{"action":"MOVE_TO_POINT"}` |
 | WAIT | `{"schemaVersion":1,"durationSeconds":1}` hoặc `duration_seconds` | integer = 1; `timeoutSeconds` 1..86400 | Cố định 1 s | `WORKFLOW` | Chờ 1 s | `{"duration_seconds":1}` |
 | READ_ENVIRONMENT | `{"schemaVersion":1,"sensors":["SMOKE","TEMPERATURE"],"durationSeconds":5,"sampleIntervalMs":500}` | `sensors` ✔ tập con duy nhất của `SMOKE, TEMPERATURE, HUMIDITY, AIR_QUALITY`; `durationSeconds` 1..60; `sampleIntervalMs` 100..10000 | Multi-select | Map sang snake_case | Lấy mẫu Arduino | `{action, sensors, sample_count, smoke, temperature, humidity, air_quality_raw}` |
 | ANALYZE_VISION | `{"schemaVersion":1,"mode":"PERSON_DETECTION","minConfidence":0.6,"maxAgeSeconds":3}` | `mode` ✔ `PERSON_DETECTION/FACE_DETECTION/FACE_RECOGNITION/MOTION`; `minConfidence` 0..1 chỉ cho 2 mode detection; `maxAgeSeconds` 1..10; timeout 1..30 (mặc định 10); `onDetect` chỉ cho PERSON_DETECTION | Chọn mode | Tính timeout/expiry; `onDetect`: đặt trước Media evidence, step giữ `RUNNING` tới khi BE phân tích khuôn mặt xong (cần `FACE_ANALYSIS_ENABLED=true`) | Đọc Vision Worker | `{action, mode, detected, count, max_confidence, recognition_status, person_id, unknown_person}` |
@@ -603,13 +603,58 @@ Robot chạy lô 1 rồi chờ. BE đánh giá `CHECK_IF` sau khi phân tích kh
 - Step FAILED → Mission FAILED, các Step còn lại `SKIPPED`, **trừ khi** Task `required = false` (Task FAILED, tiếp Task sau). **Lưu ý:** Robot hủy mọi step còn lại của cùng lô `WORKFLOW` sau một step lỗi (`PREVIOUS_STEP_FAILED`), nên `required = false` chỉ cứu được Backend step hoặc Robot step thuộc lô sau `CHECK_IF`.
 - Khi Mission kết thúc mà Robot còn giữ step trong lô (ví dụ step trước lỗi), BE gửi `CANCEL` cho các step đó và ACK kết quả muộn **không** đổi kết quả Mission. Media đã đặt trước cho step không chạy/không thành công chuyển `FAILED`.
 - Không có COMMAND_ACK/STEP_RESULT trước `expiresAt` → `RECONCILING`, Robot vẫn bị giữ; không tự gửi lệnh mới. STEP_RESULT muộn khớp vẫn settle step nhưng không chạy tiếp.
-- Navigation: không còn lease 50 ms. `MOVE_TO_POINT` được gửi một lần; Robot tự dừng ở `timeout_seconds` (`NAVIGATION_EXECUTION_TIMEOUT`; step khác `EXECUTION_TIMEOUT`). Nếu không đủ thời gian trước `expiresAt`, Robot báo `FAILED` (`INSUFFICIENT_EXECUTION_DEADLINE`).
+- Navigation: không còn lease 50 ms. `MOVE_TO_POINT` được gửi một lần; Robot tự dừng ở `timeout_seconds` (`NAVIGATION_EXECUTION_TIMEOUT`; step khác `EXECUTION_TIMEOUT`). `MOVE_TO_POINT` **không** bị `expiresAt` giới hạn nên không bao giờ nhận `INSUFFICIENT_EXECUTION_DEADLINE`; các step có ngân sách (`WAIT`, effect, `PATROL_ZONE`) thì có. Chi tiết ba mốc thời gian: E6.1.
 - Robot chỉ chạy một Mission tại một thời điểm: `WORKFLOW` của Mission khác bị từ chối (`FULL_EXECUTION_BUSY_OR_FAULTED`) cho tới khi Mission hiện tại xong.
 - Cancel: BE publish `CANCEL` cho **mọi** command đã gửi chưa xong (mỗi 500 ms, tối đa 10 s) → step đang chạy dừng, step đang xếp hàng không bắt đầu; Robot trả `FAILED` + `error = "CANCELED_BY_BACKEND"` → Mission `CANCELLED`.
 - Robot step không còn chuẩn bị được khi tạo lô (ví dụ Endpoint bị deactivate sau khi start, hoặc BE restart với `FACE_ANALYSIS_ENABLED=false`): lô dừng tại step đó, các step trước vẫn được gửi và chạy. Khi tới lượt, step đó `FAILED` với thông điệp của handler rồi xử lý như mọi step lỗi (Mission `FAILED`, hoặc tiếp Task sau nếu `required = false`). `STEP_RESULT` dẫn tới việc tạo lô **luôn** được commit và có `RESULT_ACK`.
 - `onDetect` với `FACE_ANALYSIS_ENABLED=false`: BE từ chối ngay lúc start (`409 FACE_ANALYSIS_DISABLED`, Mission giữ `QUEUED`, không gửi lệnh).
 - `PATROL_ZONE`: một chặng Nav2 lỗi → step `FAILED` (`NAV2_EXECUTION_FAILED`, latch như `MOVE_TO_POINT`); Robot mất readiness giữa chặng hoặc chặng sau không còn được admit (ô không FREE, localization) → `PATROL_NAVIGATION_NOT_READY`; hết tổng ngân sách → `NAVIGATION_EXECUTION_TIMEOUT`. Đọc cảm biến/kiểm tra người lỗi hoặc quá hạn ở một Endpoint **không** làm hỏng tuần tra: giá trị đó là `null`. Ảnh đã upload được giữ kể cả khi step lỗi; Media đặt trước chưa dùng → `FAILED`.
 - Pause/Resume: **không hỗ trợ** (API tồn tại nhưng trả `409 MISSION_PAUSE_UNSUPPORTED`).
+
+#### E6.1. Ba mốc thời gian của `MOVE_TO_POINT`
+
+Ba giá trị độc lập, **không** cộng vào nhau:
+
+| Mốc | Giá trị | Ai đo | Ý nghĩa |
+| --- | --- | --- | --- |
+| **Execution timeout** | `timeout_seconds` — **1..600 s, mặc định 600** | Robot (Nav2 adapter) | Hạn chạy của **một** Nav2 Goal, tính **từ lúc Nav2 chấp nhận goal**. Không gồm thời gian chờ `COMMAND_ACK`, không gồm thời gian dò action server. |
+| **COMMAND_ACK deadline** | **60 s** cố định | Backend (`expiresAt` của command) | Chỉ là cửa sổ giao message. Hết 60 s mà không có `COMMAND_ACK` → Mission `RECONCILING`, Robot **vẫn bị giữ**, BE **không** gửi lệnh mới và **không** hủy step. |
+| **Transport expiry** | 1 s trên message `WORKFLOW` (MQTT message expiry), gửi lại mỗi 5 s tới khi có ACK | Broker | Chỉ là độ sống của một bản publish, không liên quan tới hai mốc trên. |
+
+- Sau `COMMAND_ACK`, Backend **chỉ** chờ `STEP_RESULT` terminal. `expiresAt` trôi qua **không** làm BE hủy, gửi lại hay kết luận thay Robot; `STEP_RESULT` muộn vẫn settle step.
+- Không có Mission overall deadline cố định.
+- Gateway **không** đặt đồng hồ riêng cho `MOVE_TO_POINT` (`execution_bounded = false`): chỉ kết quả của Nav2 kết thúc step. Motor lease vẫn được gia hạn 1 s một nhịp trong suốt hành trình — lease **không** phải giới hạn thời gian đi.
+- `PATROL_ZONE` giữ bound riêng **1..120 s mỗi chặng** vì ngân sách step nhân với số chặng và số điểm dừng (E7).
+
+#### E6.2. Kết quả Cancel và Timeout
+
+| Tình huống | `STEP_RESULT` | Mission |
+| --- | --- | --- |
+| Nav2 `SUCCEEDED` trước hạn | `SUCCEEDED`, `output = {"action":"MOVE_TO_POINT"}` | tiếp step sau |
+| Hết `timeout_seconds` | `FAILED`, `error = "NAVIGATION_EXECUTION_TIMEOUT"` | `FAILED` |
+| Nav2 lỗi khác (ABORTED, bị từ chối, server không có) | `FAILED`, `error = "NAV2_EXECUTION_FAILED"` | `FAILED` |
+| User Cancel, Nav2 xác nhận | `FAILED`, `error = "CANCELED_BY_BACKEND"` | `CANCELLED` (chỉ khi Mission đang `CANCEL_REQUESTED`) |
+
+- **Timeout khác Cancel.** Hết hạn thì Robot **tự yêu cầu** Nav2 cancel goal, nhưng kết quả báo về là một **failure** (`NAVIGATION_EXECUTION_TIMEOUT`), không bao giờ là `CANCELED_BY_BACKEND`. Chỉ CANCEL do Backend gửi mới dẫn tới Mission `CANCELLED`.
+- **Không giả báo terminal.** Khi cancel chưa được Nav2 xác nhận (`cancel_accepted = false`, hoặc trạng thái cuối không về kịp), Robot **không** báo đã dừng thành công: kết quả vẫn là failure, goal được đánh dấu `goal_may_still_be_active` và owner bị latch.
+- **Thu hồi motion trước.** Cả CANCEL và mọi failure đều zero motor lease **trước** khi yêu cầu Nav2 cancel; motor watchdog và RRC lease có timeout độc lập nên không bao giờ chờ Nav2 để dừng được motor.
+- **Race**: Nav2 `SUCCEEDED` về trước khi timeout kịp cancel thì kết quả thành công được giữ. Một step cuối thành công vẫn thắng cuộc đua với cancel.
+
+#### E6.3. Điều kiện chặn một Navigation goal mới
+
+Chỉ **một** navigation execution tồn tại tại một thời điểm. Một goal mới bị chặn khi:
+
+| Điều kiện | Cơ chế |
+| --- | --- |
+| Đã có Nav2 goal handle đang giữ | Adapter từ chối ngay (`active_goal = true`), **không** gửi goal thứ hai |
+| Navigation execution trước đã latch fault | `FullRos.ready() = false`; `WORKFLOW` của Mission mới bị từ chối `FULL_EXECUTION_BUSY_OR_FAULTED` |
+| Goal trước bị cancel mà Nav2 chưa xác nhận | Owner ở trạng thái `confirming`/`faulted`, không nhận goal mới |
+| Trùng `commandId` (gửi lại, MQTT reconnect) | Journal nhận ra command cũ: ACK được phát lại, **không** chạy lại; `commandId` trùng nhưng input khác → `Rejected` |
+| Chưa tới lượt trong lô | Chỉ step `RECEIVED` cũ nhất được chạy; step sau chờ terminal result của step trước |
+| Mission khác đang chạy | `FULL_EXECUTION_BUSY_OR_FAULTED` |
+| Teleop đang `ACTIVE`, localization chưa verified, ô goal không FREE, đang `SYNCING` | `FULL_ADMISSION_FAILED` (goal bị defer hoặc step `FAILED`) |
+
+Trạng thái không xác định luôn **fail-closed**: Gateway restart khi còn row `RECEIVED`/`IN_FLIGHT` thì latch fault ngay lúc khởi tạo, và safety fencing **không** tự clear khi chưa xác minh được Nav2 đã thật sự rảnh.
 
 ### E7. PATROL_ZONE — tuần tra theo Endpoint của Zone
 

@@ -13,6 +13,9 @@ import static com.hsmibot.house.service.HouseAccess.error;
 @Component @RequiredArgsConstructor
 public class MoveToPointHandler implements RobotStepHandler {
     private static final Set<String> KEYS=Set.of("schemaVersion","endpointKey","maxSpeed");
+    /** Nav2 execution deadline, measured by the Robot from the moment Nav2 accepts the goal. */
+    public static final int MAX_TIMEOUT_SECONDS=600;
+    public static final int DEFAULT_TIMEOUT_SECONDS=600;
     private final JsonMapper json;
     private final com.hsmibot.mapping.repository.MapRepository maps;
     private final com.hsmibot.mapping.repository.EndpointRepository endpoints;
@@ -24,12 +27,12 @@ public class MoveToPointHandler implements RobotStepHandler {
         StepChecks.text(c,"endpointKey",255,true,problems);
         if(c.get("maxSpeed")!=null&&!(c.get("maxSpeed") instanceof Number n&&Double.isFinite(n.doubleValue())&&n.doubleValue()>0))problems.add("maxSpeed phải là số dương.");
         int timeout=timeout(step);
-        if(timeout<1||timeout>120)problems.add("MOVE_TO_POINT cần timeoutSeconds 1..120.");
+        if(timeout<1||timeout>MAX_TIMEOUT_SECONDS)problems.add("MOVE_TO_POINT cần timeoutSeconds 1.."+MAX_TIMEOUT_SECONDS+".");
         return problems;
     }
     public Command command(Mission m,StepView step){
         int timeout=timeout(step);
-        if(timeout<1||timeout>120)throw error(409,"NAVIGATION_TIMEOUT_UNSUPPORTED","MOVE_TO_POINT cần timeoutSeconds 1..120.");
+        if(timeout<1||timeout>MAX_TIMEOUT_SECONDS)throw error(409,"NAVIGATION_TIMEOUT_UNSUPPORTED","MOVE_TO_POINT cần timeoutSeconds 1.."+MAX_TIMEOUT_SECONDS+".");
         var config=StepChecks.config(step);
         if(!(config.get("endpointKey") instanceof String key)||key.isBlank())throw error(409,"WORKFLOW_ENDPOINT_NOT_FOUND","endpointKey là bắt buộc.");
         var map=maps.findByHouseHouseId(m.getRobot().getHouse().getHouseId()).filter(x->"READY".equals(x.getStatus()))
@@ -45,10 +48,11 @@ public class MoveToPointHandler implements RobotStepHandler {
         tools.jackson.databind.JsonNode payload;
         try{payload=NavigationPayload.validate(input);}
         catch(com.hsmibot.common.api.ApiException e){throw error(409,"NAVIGATION_TARGET_INVALID","Tọa độ hoặc tốc độ Endpoint vượt giới hạn điều hướng.");}
-        // 60s is only the wait for COMMAND_ACK (message accepted). After that the Robot
-        // runs Nav2 with no execution deadline. timeout_seconds stays in the payload for
-        // older workflows and is not a travel limit.
+        // 60s is only the wait for COMMAND_ACK (message accepted) and never counts towards
+        // timeout_seconds. timeout_seconds is the Robot's Nav2 execution deadline, measured from
+        // goal acceptance; the Backend itself never cancels this step when expiresAt passes and
+        // keeps waiting for the terminal STEP_RESULT.
         return new Command(payload.toString(),timeout,60L,true);
     }
-    private static int timeout(StepView step){return step.timeoutSeconds()==null?120:step.timeoutSeconds();}
+    private static int timeout(StepView step){return step.timeoutSeconds()==null?DEFAULT_TIMEOUT_SECONDS:step.timeoutSeconds();}
 }
