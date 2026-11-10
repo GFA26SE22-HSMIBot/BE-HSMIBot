@@ -160,7 +160,7 @@ public class MappingStudioService {
     /** map_server YAML for the uploaded raster; numbers are plain decimals so YAML never reads them as text. */
     static String yaml(String name, MappingPreviewStore.Meta m) {
         return "image: " + name + ".pgm\nmode: trinary\nresolution: " + plain(m.resolution())
-                + "\norigin: [" + plain(m.originX()) + ", " + plain(m.originY()) + ", 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n";
+                + "\norigin: [" + plain(m.originX()) + ", " + plain(m.originY()) + ", 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n";
     }
     private static String plain(double v) {
         var s = BigDecimal.valueOf(v).stripTrailingZeros().toPlainString();

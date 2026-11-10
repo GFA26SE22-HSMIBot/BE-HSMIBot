@@ -340,7 +340,7 @@ class MappingStudioIntegrationTest {
   assertThat(files.getValue()).containsKeys("map.pgm","map.yaml","endpoints.yaml","zones.yaml","map.png");
   assertThat(files.getValue().get("map.pgm")).isEqualTo(pgm(6,4,255));
   assertThat(new String(files.getValue().get("map.yaml"),StandardCharsets.UTF_8)).isEqualTo(
-   "image: home_20261110.pgm\nmode: trinary\nresolution: 0.05\norigin: [-10.0, -7.5, 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n");
+   "image: home_20261110.pgm\nmode: trinary\nresolution: 0.05\norigin: [-10.0, -7.5, 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n");
   assertThat(new String(files.getValue().get("endpoints.yaml"),StandardCharsets.UTF_8)).isEqualTo("map_id: home_20261110\nendpoints: {}\n");
   verify(storage,timeout(2000)).delete(anyString());
   mode(NAVIGATION);
