@@ -1,0 +1,190 @@
+FACE GALLERY SYNC V1 — FE / VPS / RASPBERRY PI
+Source implementation and offline acceptance: 2026-11-10.
+No production Backend deployment or real enrolled-person transfer was performed.
+
+1. DATA OWNERSHIP
+
+VPS is the source of truth for House -> HouseMember -> FaceProfile -> FaceImage.
+FE continues using the existing authenticated Face Profile APIs:
+  POST /api/houses/{houseId}/members/{memberId}/face-profile
+  POST /api/houses/{houseId}/members/{memberId}/face-profile/images
+       multipart/form-data, field file
+  PUT  /api/houses/{houseId}/members/{memberId}/face-profile/status
+       {"status":"ACTIVE"} or {"status":"INACTIVE"}
+  GET  /api/houses/{houseId}/members/{memberId}/face-profile/images/{imageId}
+  DELETE /api/houses/{houseId}/members/{memberId}/face-profile/images/{imageId}
+
+Existing OWNER/self-member authorization remains unchanged. FE does not receive
+the Robot Gateway secret, a storage path or a public face-image URL.
+Upload still validates and re-encodes JPEG/PNG, strips source metadata and limits
+each normalized file to 5,242,880 bytes / 25 million pixels / 5 images per profile.
+Profile activation is a business state, not proof that AI found exactly one face.
+This change does not automatically activate a profile or enroll camera captures.
+
+2. FILE NAMES
+
+For NEW uploads, the private VPS storage key is:
+  house-{houseId}_member-{houseMemberId}_profile-{faceProfileId}_{uuid}.jpg
+  house-{houseId}_member-{houseMemberId}_profile-{faceProfileId}_{uuid}.png
+
+The server supplies every component. The UUID prevents collisions. Extension
+follows decoded/normalized MIME, never the filename or MIME supplied by FE.
+No display name, email, phone number or user-supplied path appears in a key.
+Image ID is assigned after storage and linked in the database; never infer
+authorization from a filename. Legacy UUID.jpg / UUID.png keys remain readable,
+deletable and discoverable by cleanup; there is no bulk rename or migration.
+
+The manifest/Robot download filename is:
+  house-{houseId}_member-{houseMemberId}_profile-{faceProfileId}_image-{imageId}_{sha256}.jpg
+  ... .png for image/png
+
+SHA-256 is the full 64-character lowercase digest of the normalized VPS bytes,
+not the original FE upload bytes. Pi preserves those normalized bytes exactly.
+The manifest filename is a logical transfer name, not a VPS storage path.
+
+3. ROBOT AUTHENTICATED API
+
+Header on BOTH operations: X-Robot-Gateway-Key: <provisioned secret>
+Backend also requires robotId to equal its configured provisioned Robot mapping.
+House comes from the current Robot database relationship, never a caller input.
+Both operations use the House -> Robot lock order and re-read Robot ownership.
+
+GET /api/gateway/robots/{robotId}/face-gallery
+200 application/json, Cache-Control: no-store:
+{
+  "data": {
+    "schemaVersion": 1,
+    "robotId": 2,
+    "houseId": 10,
+    "version": "<64 lowercase hex characters>",
+    "images": [
+      {
+        "imageId": 7,
+        "faceProfileId": 5,
+        "houseMemberId": 3,
+        "fileName": "house-10_member-3_profile-5_image-7_<sha256>.jpg",
+        "contentType": "image/jpeg",
+        "sizeBytes": 92834,
+        "sha256": "<64 lowercase hex characters>",
+        "width": 640,
+        "height": 480
+      }
+    ]
+  }
+}
+
+Only AVAILABLE images belonging to ACTIVE profiles and ACTIVE members in the
+Robot's ACTIVE House are included. Profiles requiring OWNER reactivation are
+excluded. There are no embeddings or person display names in this manifest.
+This is a full snapshot sorted by imageId, capped at 500 images; it never silently
+truncates. An empty images array is a valid authoritative empty gallery.
+
+GET /api/gateway/robots/{robotId}/face-gallery/images/{imageId}/content?version={version}
+200 image/jpeg or image/png; normalized bytes; Content-Length; ETag=<SHA-256>;
+Content-Disposition attachment with the manifest filename; Cache-Control no-store.
+The Backend rechecks current gallery membership and version on every download.
+There are no arbitrary URLs, paths, House IDs or storage keys in the request.
+
+Errors (standard ApiError JSON):
+400 INVALID_REQUEST: malformed image ID or version.
+401 GATEWAY_UNAUTHORIZED: missing/invalid Gateway credential.
+403 GATEWAY_ROBOT_MISMATCH: Robot not provisioned for this Gateway.
+404 ROBOT_NOT_FOUND / HOUSE_NOT_FOUND / FACE_IMAGE_NOT_FOUND: no accessible resource.
+409 ROBOT_HOUSE_UNRESOLVED / HOUSE_INACTIVE: no usable ownership scope.
+409 FACE_GALLERY_CHANGED: fetch a new manifest; do not publish the partial snapshot.
+409 FACE_GALLERY_TOO_LARGE: snapshot exceeds 500 images; no partial success.
+503 FACE_STORAGE_UNAVAILABLE: missing/unreadable/inconsistent registered image.
+
+4. VERSION ALGORITHM
+
+version = SHA256(UTF-8 canonical text), lowercase hexadecimal.
+Canonical text uses LF, a final LF, and ordinary base-10 positive integer IDs:
+  face-gallery-v1|{robotId}|{houseId}\n
+  {fileName}|{contentType}|{sizeBytes}|{width}|{height}\n
+  ... one line per image in ascending imageId order
+
+For an empty gallery, hash only the header line including its final LF.
+This is a content/scope hash, not an increasing counter or an AI model fingerprint.
+Returning to exactly the same active gallery may return a previous version.
+Pi independently reconstructs this hash and rejects malformed names, IDs, MIME,
+ordering, duplicate IDs, byte limits and invalid manifest versions.
+No database schema change is needed; legacy canonical bytes are hashed on read.
+
+5. SSD SYNC / RECOVERY
+
+Use a separate private SSD root; never reuse independent capture storage.
+  face-gallery/
+    context.json                 Backend origin + Robot binding, no credential
+    .capture.lock                exclusive process owner
+    current.json                 atomically committed version + last successful sync time
+    generations/{version}/
+      manifest.json
+      house-..._image-..._{sha256}.jpg
+    download-<random>/           incomplete staging only, never visible to recognition
+
+Pi requests the manifest, streams each file to a .part file with a 5,242,880-byte
+bound, verifies MIME/size/SHA-256, fsyncs and renames the completed file. It re-fetches
+the manifest before publishing the whole snapshot. The new directory and current
+pointer are committed on the same SSD with fsync + atomic rename/replace.
+
+Interrupted downloads are removed under the root lock on startup. A crash after
+generation rename but before pointer commit reuses the fully verified generation.
+Existing corrupt cache is rejected and downloaded again. Low disk space refuses
+downloads rather than deleting the current gallery to make room.
+
+For ordinary network/server errors, the last complete gallery remains readable
+offline. Known removals, changed image evidence or House reassignment invalidate
+the old gallery before downloading further images. Authorization denial or a
+stale-version response clears the active cache. Empty authoritative snapshots
+remove old images. Reader guards prevent deleting files while cooperating AI
+readers are using them. Readers must use FaceGalleryStore.read(expectedHouseId)
+and must not retain paths after leaving that context.
+
+Offline limitation: Pi cannot learn an FE deletion/revocation until it contacts
+Backend again. Immediate revocation while offline is not promised. current.json
+records last sync time; this change does not introduce a gallery lease/TTL.
+
+6. OPERATION / SCOPE
+
+Robot modules:
+  robot_agent.media.face_gallery_sync: authenticated client + versioned SSD store
+  robot_agent.media.face_gallery_node: opt-in one-shot or polling entry point
+
+Private JSON config: backend_url, robot_id, gateway_key (0600; do not commit).
+An existing private capture config containing these keys can be reused.
+Run within the existing ROS container after sourcing ROS:
+
+  export PYTHONPATH=/home/ubuntu/ros2_ws/src/robot_agent:${PYTHONPATH:-}
+  python3 -m robot_agent.media.face_gallery_node \
+    --config /home/ubuntu/ros2_ws/media/face-trigger-config.json \
+    --root /home/ubuntu/ros2_ws/vision/private/face-gallery \
+    --ssd-mount /home/ubuntu/ros2_ws
+
+Default: exactly one sync; exit 0 success, 2 failure. Optional --poll-seconds 30
+keeps syncing (allowed 5..300); SIGTERM/SIGINT stop between attempts. The existing
+SSD mount preflight and exclusive storage lock apply. No FULL service is enabled
+automatically, no Robot navigation/Mission/Step is started, and no AI model/env
+or production Backend configuration is changed by implementing these modules.
+
+This phase transfers original normalized enrollment images, not embeddings.
+The next recognition phase must derive/cache Pi embeddings by BOTH gallery
+version and AI model fingerprint; vectors from different models must not mix.
+FE sync-status/ACK UI and unattended FULL supervision are not implemented here.
+
+7. ACCEPTANCE EVIDENCE
+
+Backend Java/H2: 37 tests, 0 failures, 0 errors, 0 skipped:
+  FaceGallerySyncIntegrationTest 8; HouseIntegrationTest 19; FaceRecognizerTest 10.
+Includes actual normalized storage, legacy/new names, auth, active filters,
+revocation, House transfer, missing files and generated OpenAPI JSON/YAML.
+The actual Java-generated manifest and image were consumed and verified by the
+Python client validation code in a separate cross-language contract probe.
+
+Robot gallery HTTP/filesystem tests: 21 passed on Windows and Pi Linux/ext4.
+Pi combined gallery + face trigger + independent capture/HTTP: 77 passed,
+0 failures, 0 errors, 0 skipped. Covers response interruption, bad MIME/checksum,
+retry, offline reads, staged restart recovery, corrupt-cache repair, revocation,
+House transfer, reader/deletion coordination and low-space refusal.
+
+No PostgreSQL/live FE-enrollment-to-Pi acceptance is claimed by these tests.
+Deploy the Backend endpoints before enabling the Robot sync against VPS.
