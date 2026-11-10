@@ -16,6 +16,7 @@ import static com.hsmibot.house.service.HouseAccess.error;
 @Component
 public class PrivateFaceStorage {
  public static final long MAX_BYTES=5_242_880;
+ private static final String KEY_PATTERN="(?:house-[1-9][0-9]{0,18}_member-[1-9][0-9]{0,18}_profile-[1-9][0-9]{0,18}_)?[a-f0-9-]{36}\\.(jpg|png)";
  private final Path root;
  public PrivateFaceStorage(@Value("${app.face.storage-root:./var/private-faces}") String directory) {
    root=Path.of(directory).toAbsolutePath().normalize();
@@ -63,13 +64,21 @@ public class PrivateFaceStorage {
    try {Files.setPosixFilePermissions(root,PosixFilePermissions.fromString("rwx------"));} catch(UnsupportedOperationException ignored) {}
  }
  private Path path(String key) throws IOException {
-   if(key==null||!key.matches("[a-f0-9-]{36}\\.(jpg|png)")) throw new IOException("Invalid storage key");
+   if(key==null||!key.matches(KEY_PATTERN)) throw new IOException("Invalid storage key");
    var p=root.resolve(key).normalize();
    if(!p.getParent().equals(root)||Files.isSymbolicLink(p)) throw new IOException("Unsafe storage path");
    return p;
  }
  public String write(Prepared image) {
-   String key=UUID.randomUUID()+(image.contentType().equals("image/png")?".png":".jpg");
+   return writeNamed(image, "");
+ }
+ public String write(Prepared image,Long houseId,Long memberId,Long profileId) {
+   if(houseId==null||houseId<=0||memberId==null||memberId<=0||profileId==null||profileId<=0)
+     throw new IllegalArgumentException("Positive ownership IDs required");
+   return writeNamed(image,"house-"+houseId+"_member-"+memberId+"_profile-"+profileId+"_");
+ }
+ private String writeNamed(Prepared image,String prefix) {
+   String key=prefix+UUID.randomUUID()+(image.contentType().equals("image/png")?".png":".jpg");
    Path staging=null;
    try {
      initialize();staging=Files.createTempFile(root,"stage-",".tmp");
@@ -98,7 +107,7 @@ public class PrivateFaceStorage {
    initialize();
    try(var files=Files.list(root)) {
      return files.filter(p->!Files.isSymbolicLink(p)&&Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS))
-       .filter(p->p.getFileName().toString().matches("[a-f0-9-]{36}\\.(jpg|png)|stage-.*\\.tmp"))
+       .filter(p->p.getFileName().toString().matches(KEY_PATTERN+"|stage-.*\\.tmp"))
        .filter(p->{try{return Files.getLastModifiedTime(p,LinkOption.NOFOLLOW_LINKS).toInstant().isBefore(cutoff);}catch(IOException e){return false;}})
        .map(p->p.getFileName().toString()).toList();
    }
