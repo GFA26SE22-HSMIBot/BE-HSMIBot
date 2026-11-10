@@ -134,7 +134,8 @@ same START rules (official active map, FREE cell), atomically, keeping the previ
 
 - `status` ∈ READY, UNVERIFIED; `startPose` ∈ CONFIGURED, UNCONFIGURED, INVALID;
   `amcl` ∈ ACTIVE, INACTIVE; `ageMs` 0..60000; `covariance` standard deviations (m, m, rad)
-  from the latest `/amcl_pose`, or null.
+  from the latest `/amcl_pose`, each 0..100, or null (the Robot reports null above 100 because the
+  Backend rejects the whole TELEMETRY sample on an out-of-range value).
 - Absent key: the Robot has no localization source (older Gateway). `null`: source configured
   but no fresh status. Display only; it never grants execution authority.
 
