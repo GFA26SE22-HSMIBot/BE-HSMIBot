@@ -677,6 +677,16 @@ Trạng thái không xác định luôn **fail-closed**: Gateway restart khi cò
 
 Endpoint thứ ba ở ví dụ: cả hai lần đọc lỗi nên toàn `null`. Sau `PATROL_ZONE` có thể đặt `CHECK_IF` `person_detected EQ true` → `PUSH_ALERT` (kiểm chứng offline: `MissionPatrolZoneIntegrationTest`).
 
+### E8. Direct Goal, Initial Pose và trạng thái localization (BE IMPLEMENTED 2026-11-10, offline)
+
+Hợp đồng đầy đủ (REST, MQTT `OPERATION`/`OPERATION_ACK`, telemetry `localization`): [navigation-ops-v1.md](navigation-ops-v1.md).
+
+- **Direct Goal** (`/api/houses/{houseId}/robots/{robotId}/navigation/goals`): Mission một bước `NAVIGATE/MOVE_TO_POINT` do BE tạo và start trong cùng transaction, nguồn là Workflow hệ thống ẩn `SYSTEM_DIRECT_GOAL` (một/House, `triggerType = DIRECT_GOAL`). Mọi quy tắc E6.1–E6.3 giữ nguyên: một `WORKFLOW`, `COMMAND_ACK` 60 s, `timeout_seconds` 1..600 (mặc định 600), CANCEL, `NAVIGATION_EXECUTION_TIMEOUT` ≠ `CANCELED_BY_BACKEND`. Không đổi MQTT hay Robot.
+- Kiểm tra BE trước khi tạo: Map READY đúng `mapId`, `originYaw = 0`, `x`,`y` trong raster (B3), ngoài Zone `KEEP_OUT` ACTIVE (biên tính là bên trong), không có Mission QUEUED/đang chạy, không có Teleop window. Robot vẫn kiểm tra ô FREE.
+- **Initial Pose / Confirm** (`/localization/initial-pose`, `/localization/confirm`, OWNER): topic mới `{prefix}/operations` (QoS 1, expiry 10 s) và `{prefix}/operation-acks`. Subscription `operation-acks` bị từ chối chỉ log cảnh báo, không chặn navigation. Publish `/initialpose` không làm localization READY.
+- `GET /api/robots/{id}/status` có thêm `localization` (null khi telemetry không có khóa; object field null + `live=false` khi Robot gửi `localization: null`).
+- Robot (Gateway `operations`, telemetry `localization`) là PR riêng; schema `mqtt-v2.schema.json` do Robot sở hữu, sẽ đồng bộ sau.
+
 ---
 
 ## F. World Model của Robot
