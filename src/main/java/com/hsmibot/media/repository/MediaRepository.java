@@ -9,6 +9,7 @@ import org.springframework.data.repository.query.Param;
 
 public interface MediaRepository extends JpaRepository<Media, Long> {
     java.util.Optional<Media> findByCaptureRequestRequestId(java.util.UUID requestId);
+    List<Media> findByCaptureRequestIn(java.util.Collection<com.hsmibot.media.entity.CaptureRequest> requests);
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from Media m where m.mediaId = :id")
     Optional<Media> lockById(@Param("id") Long id);

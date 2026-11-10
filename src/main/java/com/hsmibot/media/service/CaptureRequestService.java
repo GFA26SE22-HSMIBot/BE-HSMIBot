@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.PageRequest;
 import java.time.*;
 import java.util.*;
+import java.util.stream.Collectors;
 import static com.hsmibot.house.service.HouseAccess.error;
 
 /** Durable HTTP work queue; no Mission, Step, automatic dispatch or Step timeout dependency. */
@@ -54,11 +55,23 @@ public class CaptureRequestService {
         requireBinding(request,robotId,houseId);
         return view(request,false);
     }
-    public CapturePage list(Long accountId,Long houseId,Long robotId,int page,int size) {
+    public CapturePage list(Long accountId,Long houseId,Long robotId,String mode,String status,LocalDateTime from,LocalDateTime to,String search,int page,int size) {
         policies.require(accountId,houseId,HousePolicyService.Permission.MEDIA);
         if(page<0 || size<1 || size>100)throw error(400,"INVALID_REQUEST","page >= 0; size 1..100.");
-        var found=requests.findByHouseHouseIdAndRobotRobotIdOrderByCreatedAtDescRequestIdDesc(houseId,robotId,PageRequest.of(page,size));
-        return new CapturePage(found.stream().map(r->view(r,false)).toList(),page,size,found.getTotalElements(),found.getTotalPages());
+        String s = (search != null && !search.trim().isEmpty()) ? search.trim() : null;
+        String m = (mode != null && !mode.trim().isEmpty()) ? mode.trim().toUpperCase() : null;
+        String st = (status != null && !status.trim().isEmpty()) ? status.trim().toUpperCase() : null;
+        var found = requests.search(houseId, robotId, m, st, from, to, s, PageRequest.of(page, size));
+        List<CaptureRequest> content = found.getContent();
+        Map<UUID, Media> mediaMap = content.isEmpty() ? Collections.emptyMap() :
+                media.findByCaptureRequestIn(content).stream()
+                        .filter(mr -> mr.getCaptureRequest() != null)
+                        .collect(Collectors.toMap(mr -> mr.getCaptureRequest().getRequestId(), mr -> mr, (a, b) -> a));
+        return new CapturePage(content.stream().map(r -> viewWithMedia(r, mediaMap.get(r.getRequestId()), false)).toList(),
+                page, size, found.getTotalElements(), found.getTotalPages());
+    }
+    public CapturePage list(Long accountId,Long houseId,Long robotId,int page,int size) {
+        return list(accountId,houseId,robotId,null,null,null,null,null,page,size);
     }
     public List<View> pending(Long robotId) {
         Robot robot=gatewayRobot(robotId);
@@ -174,6 +187,16 @@ public class CaptureRequestService {
         entityManager.refresh(current,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
         if("DELETED".equals(current.getUploadStatus()))throw error(409,"MEDIA_DELETED","Media has been deleted.");
     }
+    private View viewWithMedia(CaptureRequest r, Media mediaRow, boolean forGateway) {
+        boolean expired = CaptureQueueExpiry.isExpired(r, now());
+        Media m = mediaRow != null ? mediaRow : row(r);
+        return new View(r.getRequestId(), r.getHouse().getHouseId(), r.getRobot().getRobotId(), r.getMode(),
+                r.getDurationSeconds(), r.getOrigin(), expired ? "CANCELED" : r.getStatus(), forGateway ? r.getClaimToken() : null,
+                r.getErrorCode(), "LOCAL_READY".equals(r.getStatus()) ? new CaptureLocalManifest(
+                        r.getLocalMimeType(), r.getLocalSizeBytes(), r.getLocalSha256(), r.getLocalDurationSeconds()) : null,
+                r.getCreatedAt(), expired ? r.getQueueExpiresAt() : r.getUpdatedAt(), r.getQueueExpiresAt(),
+                expired ? "QUEUE_EXPIRED" : r.getCancellationReason(), MediaResponse.from(m));
+    }
     private View view(CaptureRequest r,boolean forGateway) {
         boolean expired=CaptureQueueExpiry.isExpired(r,now());
         return new View(r.getRequestId(),r.getHouse().getHouseId(),r.getRobot().getRobotId(),r.getMode(),
@@ -191,3 +214,4 @@ public class CaptureRequestService {
     private static com.hsmibot.common.api.ApiException missing(){return error(404,"CAPTURE_NOT_FOUND","Capture request not found.");}
     private static com.hsmibot.common.api.ApiException terminal(){return error(409,"CAPTURE_TERMINAL","Capture is terminal.");}
 }
+
