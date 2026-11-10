@@ -267,10 +267,10 @@ class MappingStudioIntegrationTest {
     new Object[]{query(1,6,4),PGM,pgm(6,4,65535)},
     new Object[]{query(1,6,4),PGM,("P2\n6 4\n255\n"+"0 ".repeat(24)).getBytes(StandardCharsets.US_ASCII)},
     new Object[]{query(1,6,4),PGM,Arrays.copyOf(body,body.length-1)},
-    new Object[]{query(1,6,4),PGM,new byte[0]},
-    new Object[]{query(1,2048,2048),PGM,pgm(2048,2048,255)}))
+    new Object[]{query(1,6,4),PGM,new byte[0]}))
    upload("/preview",KEY,(String)bad[0],(String)bad[1],(byte[])bad[2]).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("MAPPING_PREVIEW_INVALID"));
 
+  upload("/preview",KEY,query(4,2048,2048),PGM,pgm(2048,2048,255)).andExpect(status().isNoContent()); // full 2048 x 2048 raster plus header
   upload("/preview",KEY,query(5,6,4),PGM,body).andExpect(status().isNoContent());
   upload("/preview",KEY,query(5,6,4),PGM,body).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAPPING_PREVIEW_STALE"));
   upload("/preview",KEY,query(4,6,4),PGM,body).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAPPING_PREVIEW_STALE"));

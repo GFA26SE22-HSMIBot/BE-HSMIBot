@@ -36,7 +36,8 @@ import static com.hsmibot.house.service.HouseAccess.error;
 @Service
 public class MappingStudioService {
     public static final Pattern MAP_NAME = Pattern.compile("[a-z][a-z0-9_]{2,47}");
-    public static final int BODY_LIMIT = 4 * 1024 * 1024, PIXELS_MAX = 2048;
+    /** A full 2048 x 2048 raster plus its PGM header must fit. */
+    public static final int PIXELS_MAX = 2048, BODY_LIMIT = PIXELS_MAX * PIXELS_MAX + 64;
     private static final List<String> BUSY = java.util.stream.Stream.concat(java.util.stream.Stream.of("QUEUED"),
             MissionExecutionService.EXECUTING.stream()).toList();
     private final HouseAccess access; private final RobotRepository robots; private final MissionRepository missions;

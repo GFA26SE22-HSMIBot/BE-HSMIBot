@@ -79,7 +79,7 @@ Rejections: `ROBOT_BUSY`, `GOAL_UNRESOLVED`, `MODE_MISMATCH`, `MODE_SWITCH_IN_PR
 `Content-Type: image/x-portable-graymap`, body = binary PGM P5 8-bit (trinary: 0 occupied,
 254 free, 205 unknown; row 0 = top = highest y), query `sequence` (long > 0), `resolution`,
 `originX`, `originY` (metres), `width`, `height` (pixels, 1..2048, matching the PGM header).
-Body ≤ 4 MiB. Sent only in MAPPING mode, at most every 2 s and only when `/map` changed.
+Body ≤ 2048·2048 + 64 bytes (a full 2048 × 2048 raster plus its header). Sent only in MAPPING mode, at most every 2 s and only when `/map` changed.
 204 on success; 401 `GATEWAY_UNAUTHORIZED`; 400 `MAPPING_PREVIEW_INVALID`; 409
 `MAPPING_PREVIEW_STALE` for a sequence ≤ the stored one. Backend keeps only the latest preview
 per Robot in memory.
