@@ -54,6 +54,7 @@ public class HouseRealtimePublisher {
         data.put("plan", status.plan());
         data.put("environment", status.environment());
         data.put("localization", status.localization());
+        data.put("mode", status.mode());
         send(houseId, StompDestinations.ROBOT, eventType, null, status.robotId(), data);
     }
 

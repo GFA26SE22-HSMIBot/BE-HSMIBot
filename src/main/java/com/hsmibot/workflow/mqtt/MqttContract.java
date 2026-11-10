@@ -18,10 +18,14 @@ public class MqttContract {
             "pose","batteryMillivolts","navigation");
     // The robot omits "plan" (never null) when Nav2 has no fresh global plan, and "environment"
     // (null when the Arduino link gave no usable sample) when it has no environment source at all.
-    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment","localization");
+    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment","localization","mode");
     private static final Set<String> LOCALIZATION = Set.of("status","startPose","amcl","ageMs","covariance");
+    private static final Set<String> MODE = Set.of("mode","state","activeMap","previousMap","maps","lastRequestId","lastResult","ageMs");
+    public static final String MAP_STEM = "[A-Za-z][A-Za-z0-9_-]{0,63}";
+    public static final int MODE_MAPS_MAX = 32;
     public static final double COVARIANCE_MAX = 100;
-    public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION");
+    public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION",
+            "START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP");
     private static final Set<String> OPERATION_ACK = Set.of("schemaVersion","type","robotId","requestId","operation","accepted","status","observedAt");
     public static final String REQUEST_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     public static final int PLAN_MAX_POINTS = 32;
@@ -159,6 +163,9 @@ public class MqttContract {
         if (v.isNull()) return nullable;
         return v.isIntegralNumber() && v.canConvertToLong() && v.asLong() >= min && v.asLong() <= max;
     }
+    private static boolean nullableMatch(JsonNode v, String pattern) {
+        return v.isNull() || v.isTextual() && v.asText().matches(pattern);
+    }
     private static boolean number(JsonNode v, double min, double max, boolean nullable) {
         if (v.isNull()) return nullable;
         return v.isNumber() && Double.isFinite(v.asDouble()) && v.asDouble() >= min && v.asDouble() <= max;
@@ -278,6 +285,22 @@ public class MqttContract {
                     || !cov.isNull() && (!cov.isObject() || !cov.propertyNames().equals(Set.of("x","y","yaw"))
                         || !number(cov.path("x"), 0, COVARIANCE_MAX, false) || !number(cov.path("y"), 0, COVARIANCE_MAX, false)
                         || !number(cov.path("yaw"), 0, COVARIANCE_MAX, false)))) throw invalid();
+        }
+        if (n.has("mode")) {
+            var mode = n.path("mode"); var maps = mode.path("maps");
+            // Display and admission hint only: the Robot Mode Manager stays the authority for its mode.
+            if (!mode.isNull() && (!mode.isObject() || !mode.propertyNames().equals(MODE)
+                    || !text(mode.path("mode"), Set.of("NAVIGATION","MAPPING"))
+                    || !text(mode.path("state"), Set.of("ACTIVE","SWITCHING","FAILED"))
+                    || !nullableMatch(mode.path("activeMap"), MAP_STEM) || !nullableMatch(mode.path("previousMap"), MAP_STEM)
+                    || !maps.isArray() || maps.size() > MODE_MAPS_MAX
+                    || !nullableMatch(mode.path("lastRequestId"), REQUEST_ID)
+                    || !nullableMatch(mode.path("lastResult"), "[A-Z0-9_]{1,80}")
+                    || !integer(mode.path("ageMs"), 0, 60000, false))) throw invalid();
+            if (!mode.isNull()) {
+                var seen = new java.util.HashSet<String>();
+                for (var map : maps) if (!map.isTextual() || !map.asText().matches(MAP_STEM) || !seen.add(map.asText())) throw invalid();
+            }
         }
         if (n.has("plan")) {
             var plan = n.path("plan"); var points = plan.path("points");

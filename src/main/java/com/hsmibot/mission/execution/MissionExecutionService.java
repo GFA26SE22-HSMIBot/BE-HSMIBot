@@ -40,6 +40,7 @@ public class MissionExecutionService {
  private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
  private final com.hsmibot.safety.service.SafetyEvaluationService safety;
  private final MissionMediaCleanupWorker cleanupWorker;
+ private final com.hsmibot.robot.service.RobotModeGuard modes;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.MqttMediaCoordinator> mediaCoordinator;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
@@ -75,19 +76,24 @@ public class MissionExecutionService {
   var m=lock(id);control(accountId,m);
   if(!"QUEUED".equals(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Chỉ bắt đầu Mission QUEUED.");
   if(executing(m.getRobot().getRobotId()))throw error(409,"ROBOT_BUSY","Robot đang chạy Mission khác.");
+  modes.requireNavigation(m.getRobot().getRobotId());
   var head=missions.findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(m.getRobot().getRobotId(),"QUEUED");
   if(head.isEmpty()||!id.equals(head.get().getMissionId()))throw error(409,"MISSION_QUEUE_BLOCKED","Mission này chưa tới lượt.");
   run(m);
  }
  /** Starts the oldest QUEUED Mission once the Robot is idle. A Mission that cannot start is failed and the next one is tried. */
  public void releaseQueue(Long robotId){
-  if(executing(robotId))return;
+  // Mapping mode leaves the queue QUEUED instead of failing it; an explicit start is refused meanwhile.
+  if(executing(robotId)||blockedByMode(robotId))return;
   var head=missions.findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(robotId,"QUEUED");
   if(head.isEmpty())return;
   var m=lock(head.get().getMissionId());
   if(!"QUEUED".equals(m.getStatus())||executing(robotId))return;
   try{run(m);}
   catch(com.hsmibot.common.api.ApiException e){if("QUEUED".equals(m.getStatus()))finish(m,"FAILED",e.getMessage());}
+ }
+ private boolean blockedByMode(Long robotId){
+  try{modes.requireNavigation(robotId);return false;}catch(com.hsmibot.common.api.ApiException e){return true;}
  }
  private void run(Mission m){
   Long id=m.getMissionId();

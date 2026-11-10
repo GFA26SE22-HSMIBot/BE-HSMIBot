@@ -36,7 +36,9 @@ public class RobotController {
             + "\"temperatureC\":{\"status\":\"LIVE\",\"value\":27.4,\"unit\":\"CELSIUS\",\"metric\":\"TEMPERATURE\",\"ageMs\":1420},"
             + "\"humidityPct\":{\"status\":\"UNAVAILABLE\",\"value\":null,\"unit\":\"PERCENT\",\"metric\":\"HUMIDITY\",\"ageMs\":null}},"
             + "\"localization\":{\"status\":\"UNVERIFIED\",\"startPose\":\"CONFIGURED\",\"amcl\":\"ACTIVE\",\"ageMs\":400,"
-            + "\"covariance\":{\"x\":0.21,\"y\":0.18,\"yaw\":0.12},\"live\":true}}";
+            + "\"covariance\":{\"x\":0.21,\"y\":0.18,\"yaw\":0.12},\"live\":true},"
+            + "\"mode\":{\"mode\":\"NAVIGATION\",\"state\":\"ACTIVE\",\"activeMap\":\"map_apartment_20261104\",\"previousMap\":null,"
+            + "\"maps\":[\"map_apartment_20261104\"],\"lastRequestId\":null,\"lastResult\":\"MODE_ACTIVE\",\"ageMs\":800,\"live\":true}}";
     private static final String UNAUTHORIZED = "{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}";
     private static final String DENIED = "{\"code\":\"HOUSE_ACCESS_DENIED\",\"message\":\"Bạn không có quyền truy cập nhà này.\",\"fieldErrors\":{}}";
     private final RobotService robots;
