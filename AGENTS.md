@@ -12,6 +12,16 @@
 > separate PR that must be rolled out first: an older Gateway rejects a 600 s payload with
 > `INVALID_NAVIGATION_TIMEOUT`.
 
+> Face gallery SSD sync (2026-11-10, source only): new registered face files use
+> house/member/profile IDs plus a server UUID; legacy UUID keys remain supported.
+> Authenticated Gateway manifest/content APIs export only the provisioned Robot's
+> ACTIVE House/member/profile gallery, with content-hash versions and SHA-256.
+> Robot opt-in sync publishes complete verified SSD snapshots, preserves offline
+> reads on network failures and invalidates known revocations/reassignment.
+> No schema migration, production deploy, FULL activation or identity recognition
+> integration is implied. Contract: docs/integration/face-gallery-sync-v1.txt.
+> Backend/H2 selected: 37 PASS; Robot Pi/Linux related: 77 PASS; no failures/errors/skips.
+>
 > Independent capture queue follow-up (V61, source only): new jobs have immutable
 > queued-only deadlines (default 24 h), CANCELED/QUEUE_EXPIRED and stable Media IDs.
 > Claimed/local-ready and old null-deadline jobs never expire under this policy.
