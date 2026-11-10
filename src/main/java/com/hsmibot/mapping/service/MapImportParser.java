@@ -30,6 +30,10 @@ public class MapImportParser {
      var bytes=in.readNBytes(limit+1);if(bytes.length>limit)throw error(413,"FILE_TOO_LARGE","File bản đồ vượt giới hạn.");return bytes;
    } catch(IOException failed){throw error(400,"INVALID_MAP_FILE","Không đọc được file bản đồ.");}
  }
+ private static void bytes(byte[] b,int limit) {
+   if(b==null||b.length==0)throw error(400,"INVALID_MAP_FILE","Thiếu file bản đồ.");
+   if(b.length>limit)throw error(413,"FILE_TOO_LARGE","File bản đồ vượt giới hạn.");
+ }
  @SuppressWarnings("unchecked")
  public Map<String,Object> yaml(byte[] bytes) {
    try {
@@ -68,7 +72,11 @@ public class MapImportParser {
    @SuppressWarnings("unchecked") var result=(Map<String,Object>)m;return result;
  }
  public Parsed parse(MultipartFile pgmFile,MultipartFile mapFile,MultipartFile epFile,MultipartFile zoneFile) {
-   var pgm=file(pgmFile,PGM_LIMIT);var mapBytes=file(mapFile,YAML_LIMIT);var epBytes=file(epFile,YAML_LIMIT);var zoneBytes=file(zoneFile,YAML_LIMIT);
+   return parse(file(pgmFile,PGM_LIMIT),file(mapFile,YAML_LIMIT),file(epFile,YAML_LIMIT),file(zoneFile,YAML_LIMIT));
+ }
+ /** Same validation for an in-memory bundle (Mapping Studio promote) as for the multipart upload. */
+ public Parsed parse(byte[] pgm,byte[] mapBytes,byte[] epBytes,byte[] zoneBytes) {
+   bytes(pgm,PGM_LIMIT);bytes(mapBytes,YAML_LIMIT);bytes(epBytes,YAML_LIMIT);bytes(zoneBytes,YAML_LIMIT);
    var raster=pgm(pgm);var meta=yaml(mapBytes);var eps=yaml(epBytes);var zs=yaml(zoneBytes);
    String key=text(eps.get("map_id"));if(!key.equals(text(zs.get("map_id"))))throw error(400,"INVALID_MAP_METADATA","map_id của Endpoint và Zone không khớp.");
    String image=text(meta.get("image"));
@@ -109,6 +117,16 @@ public class MapImportParser {
    }
    if(endpoints.size()>1000||zones.size()>1000)throw error(400,"INVALID_MAP_METADATA","Tối đa 1000 Endpoint và 1000 Zone.");
    return new Parsed(m,endpoints,zones,Map.of("map.pgm",pgm,"map.yaml",mapBytes,"endpoints.yaml",epBytes,"zones.yaml",zoneBytes,"map.png",raster.png()));
+ }
+ public record PgmHeader(String format,int width,int height,int max) {}
+ /** Header tokens only (magic, width, height, maxval); pixels are checked by {@link #pgm(byte[])}. */
+ public PgmHeader header(byte[] bytes) {
+   try {
+     var reader=new PgmReader(bytes);String format=reader.token();
+     return new PgmHeader(format,Integer.parseInt(reader.token()),Integer.parseInt(reader.token()),Integer.parseInt(reader.token()));
+   } catch(IllegalArgumentException|IndexOutOfBoundsException invalid){
+     throw error(400,"INVALID_MAP_FILE","PGM sai header, pixel, kích thước hoặc độ dài.");
+   }
  }
  /** P2/P5, comments, 8/16-bit samples; P5 delimiter must not consume whitespace-valued pixels. */
  public Raster pgm(byte[] bytes) {
