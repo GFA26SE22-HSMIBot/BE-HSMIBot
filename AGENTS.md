@@ -1,3 +1,10 @@
+> Mapping Studio T06 (2026-11-10, source only, offline H2 + opt-in PostgreSQL): optional telemetry `mode` (strict,
+> null allowed) is exposed on robot status/realtime; live MAPPING/SWITCHING blocks Mission start, Direct Goal and
+> Initial Pose/Confirm with 409 `ROBOT_MODE_MAPPING`. START/STOP_MAPPING, SAVE/APPLY/ROLLBACK_MAP reuse the OPERATION
+> request registry; Gateway preview/saved-map PGM ingest and the 3 saved bundles live in memory only; promote deletes
+> the House Map with the existing MAP_IN_USE rules and imports the bundle in one transaction. No migration, broker,
+> Robot or live acceptance implied. See [mapping-studio-v1](docs/integration/mapping-studio-v1.md) and contract E9.
+
 > Direct Goal + Initial Pose (2026-11-10, source only, offline H2 tests): `navigation/goals` creates and starts a
 > one-step `MOVE_TO_POINT` Mission from a hidden per-House `SYSTEM_DIRECT_GOAL` Workflow (never listed, edited,
 > scheduled or usable for user Missions), so Mission exclusivity, 60 s COMMAND_ACK, 600 s Nav2 deadline and CANCEL

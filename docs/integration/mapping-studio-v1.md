@@ -116,3 +116,18 @@ Mode gating: Mission start, Direct Goal and Initial Pose/confirm are rejected wi
 2. If the House Map in Backend is not the applied map, promote the saved bundle (or import it)
    so Direct Goal / Initial Pose map identity matches (else `MAP_MISMATCH`).
 3. Initial Pose with "Save as START" → `START_SAVED` → Confirm localization.
+
+## 7. Backend implementation notes (2026-11-10, offline)
+
+- Gateway ingest also returns 403 `GATEWAY_ROBOT_MISMATCH` (robotId ≠ MQTT-configured Robot), 404
+  `ROBOT_NOT_FOUND` and, for `saved-maps/{name}`, 400 `MAP_NAME_INVALID`. Query bounds: `resolution`
+  (0, 10], `|originX|`, `|originY|` ≤ 1000. Re-uploading the identical saved bundle (same name,
+  sequence and bytes) returns 204 so a Gateway retry is safe; otherwise sequence ≤ stored → 409.
+- `stop`/`save` return 409 `ROBOT_MODE_NAVIGATION` only when live telemetry reports NAVIGATION;
+  `apply`/`rollback` additionally require live NAVIGATION/not SWITCHING (409 `ROBOT_MODE_MAPPING`),
+  and reject `MAP_NOT_FOUND` / `NO_PREVIOUS_MAP` only from a live catalog shorter than 32 names.
+  `save` does not check Teleop (driving while mapping is expected).
+- Promote returns 200 with the new `MapView`; 404 `SAVED_MAP_NOT_FOUND`; 409 `ROBOT_BUSY` when any
+  Robot of the House has a QUEUED/executing Mission. The old Map is deleted with the existing
+  `DELETE /api/maps/{id}` rules, so in practice its Zones/Endpoints/Groups must be removed and the
+  Robot detached first; delete + import share one transaction and old files go only after commit.
