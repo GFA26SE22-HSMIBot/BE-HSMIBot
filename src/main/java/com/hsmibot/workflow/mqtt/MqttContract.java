@@ -18,7 +18,12 @@ public class MqttContract {
             "pose","batteryMillivolts","navigation");
     // The robot omits "plan" (never null) when Nav2 has no fresh global plan, and "environment"
     // (null when the Arduino link gave no usable sample) when it has no environment source at all.
-    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment");
+    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment","localization");
+    private static final Set<String> LOCALIZATION = Set.of("status","startPose","amcl","ageMs","covariance");
+    public static final double COVARIANCE_MAX = 100;
+    public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION");
+    private static final Set<String> OPERATION_ACK = Set.of("schemaVersion","type","robotId","requestId","operation","accepted","status","observedAt");
+    public static final String REQUEST_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     public static final int PLAN_MAX_POINTS = 32;
     /** Same bound as the READ_ENVIRONMENT output: the wire carries the raw ADC count unscaled. */
     public static final int ENVIRONMENT_RAW_MAX = 65535;
@@ -262,6 +267,18 @@ public class MqttContract {
                     || !number(env.path("temperatureC"), -50, 150, true)
                     || !number(env.path("humidityPct"), 0, 100, true))) throw invalid();
         }
+        if (n.has("localization")) {
+            var loc = n.path("localization"); var cov = loc.path("covariance");
+            // Display only: null is a configured source with no fresh status; it never grants execution authority.
+            if (!loc.isNull() && (!loc.isObject() || !loc.propertyNames().equals(LOCALIZATION)
+                    || !text(loc.path("status"), Set.of("READY","UNVERIFIED"))
+                    || !text(loc.path("startPose"), Set.of("CONFIGURED","UNCONFIGURED","INVALID"))
+                    || !text(loc.path("amcl"), Set.of("ACTIVE","INACTIVE"))
+                    || !integer(loc.path("ageMs"), 0, 60000, false)
+                    || !cov.isNull() && (!cov.isObject() || !cov.propertyNames().equals(Set.of("x","y","yaw"))
+                        || !number(cov.path("x"), 0, COVARIANCE_MAX, false) || !number(cov.path("y"), 0, COVARIANCE_MAX, false)
+                        || !number(cov.path("yaw"), 0, COVARIANCE_MAX, false)))) throw invalid();
+        }
         if (n.has("plan")) {
             var plan = n.path("plan"); var points = plan.path("points");
             if (!plan.isObject() || !plan.propertyNames().equals(Set.of("frameId","ageMs","points"))
@@ -272,6 +289,31 @@ public class MqttContract {
                 if (!point.isArray() || point.size() != 2 || !bounded(point.path(0), 1000) || !bounded(point.path(1), 1000)) throw invalid();
         }
         return n;
+    }
+    /** OPERATION on {prefix}/operations: QoS 1, not retained, the Robot never executes it after expiresAt. */
+    public String operation(String requestId, String operation, java.time.Instant sentAt, java.time.Instant expiresAt, JsonNode params) {
+        var n = json.createObjectNode().put("schemaVersion", 2).put("type", "OPERATION").put("robotId", ROBOT)
+                .put("requestId", requestId).put("operation", operation)
+                .put("sentAt", sentAt.toString()).put("expiresAt", expiresAt.toString());
+        n.set("params", params);
+        return n.toString();
+    }
+    /** OPERATION_ACK from {prefix}/operation-acks; the caller matches requestId and operation to its own request. */
+    public JsonNode operationAck(byte[] payload) {
+        var n = strict(payload);
+        if (!n.isObject() || !n.propertyNames().equals(OPERATION_ACK)
+                || !n.path("schemaVersion").isIntegralNumber() || !n.path("schemaVersion").canConvertToInt() || n.path("schemaVersion").asInt() != 2
+                || !"OPERATION_ACK".equals(n.path("type").asText()) || !n.path("type").isTextual()
+                || !ROBOT.equals(n.path("robotId").asText()) || !n.path("robotId").isTextual()
+                || !n.path("requestId").isTextual() || !n.path("requestId").asText().matches(REQUEST_ID)
+                || !text(n.path("operation"), OPERATIONS) || !n.path("accepted").isBoolean()
+                || !n.path("status").isTextual() || !n.path("status").asText().matches("[A-Z0-9_]{1,80}")
+                || !n.path("observedAt").isTextual()) throw invalid();
+        try { java.time.Instant.parse(n.path("observedAt").asText()); } catch (Exception e) { throw invalid(); }
+        return n;
+    }
+    private static boolean text(JsonNode v, Set<String> allowed) {
+        return v.isTextual() && allowed.contains(v.asText());
     }
     /** Exactly the required envelope, plus any subset of the optional keys a newer Robot may add. */
     private static boolean telemetryFields(java.util.Collection<String> names) {

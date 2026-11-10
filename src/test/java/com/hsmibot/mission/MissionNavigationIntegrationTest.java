@@ -288,6 +288,16 @@ class MissionNavigationIntegrationTest {
   assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,1})).isTrue();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0x87,1})).isTrue();
   assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,0,0,1})).isFalse();assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,0x87})).isFalse();
  }
+ @Test void aDeniedOperationAcksSubscriptionNeverBlocksNavigation(){
+  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,1,1})).isTrue();
+  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,1,0x87})).as("navigation still subscribed").isTrue();
+  assertThat(PahoMqttWire.operationAcksGranted(new int[]{1,1,0,1,0x87})).isFalse();
+  assertThat(PahoMqttWire.operationAcksGranted(new int[]{1,1,0,1,0})).as("operation ACKs need QoS 1").isFalse();
+  assertThat(PahoMqttWire.operationAcksGranted(new int[]{1,1,0,1,1})).isTrue();
+  assertThat(PahoMqttWire.commandSubscriptionsGranted(new int[]{1,1,0,0x87,1})).isFalse();
+  assertThat(settings.operations()).isEqualTo("hsmibot/v2/robots/hsmibot/operations");
+  assertThat(settings.operationAcks()).isEqualTo("hsmibot/v2/robots/hsmibot/operation-acks");
+ }
  @Test void openApiExposesRobotEndpoints() throws Exception{
   var api=json.readTree(mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("paths");
   assertThat(api.path("/api/houses/{houseId}/robots").path("post").path("operationId").asText()).isEqualTo("createHouseRobot");

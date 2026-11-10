@@ -53,6 +53,7 @@ public class HouseRealtimePublisher {
         data.put("navigation", status.navigation());
         data.put("plan", status.plan());
         data.put("environment", status.environment());
+        data.put("localization", status.localization());
         send(houseId, StompDestinations.ROBOT, eventType, null, status.robotId(), data);
     }
 
@@ -67,6 +68,18 @@ public class HouseRealtimePublisher {
         if (errorCode != null && !errorCode.isBlank()) data.put("errorCode", errorCode);
         if (message != null && !message.isBlank()) data.put("message", message);
         send(houseId, StompDestinations.ROBOT, "robot.teleop.ack", null, null, data);
+    }
+
+    public void operationAck(Long houseId, Long robotId, String requestId, String operation, boolean accepted,
+                             String status, Instant observedAt) {
+        if (houseId == null || requestId == null || requestId.isBlank()) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("requestId", requestId);
+        data.put("operation", operation);
+        data.put("accepted", accepted);
+        data.put("status", status == null ? "" : status);
+        data.put("observedAt", observedAt == null ? null : observedAt.toString());
+        send(houseId, StompDestinations.ROBOT, "robot.operation.ack", null, robotId, data);
     }
 
     public void alertCreated(Alert alert, Long houseId) {

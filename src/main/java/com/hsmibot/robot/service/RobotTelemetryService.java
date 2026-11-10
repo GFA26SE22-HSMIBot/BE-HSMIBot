@@ -82,7 +82,20 @@ public class RobotTelemetryService {
             @Schema(description="Phần trăm ước lượng; null nếu chưa cấu hình dải mV.",example="72.50",nullable=true) BigDecimal batteryLevel,
             @Schema(nullable=true) Navigation navigation,
             @Schema(description="Đường Nav2 đang đi; null khi robot không có đường mới (đứng yên, đã tới đích) hoặc offline.",nullable=true) Plan plan,
-            @Schema(description="Môi trường mới nhất; null khi Backend chưa từng nhận trường environment cho robot này (telemetry cũ vẫn hợp lệ).",nullable=true) Environment environment) {}
+            @Schema(description="Môi trường mới nhất; null khi Backend chưa từng nhận trường environment cho robot này (telemetry cũ vẫn hợp lệ).",nullable=true) Environment environment,
+            @Schema(description="Localization mới nhất; null khi telemetry gần nhất không có khóa localization (Gateway cũ, không có nguồn). Chỉ để hiển thị, không cấp quyền thực thi.",nullable=true) Localization localization) {}
+    @Schema(name="RobotLocalizationCovariance") public record Covariance(
+            @Schema(description="Độ lệch chuẩn x (m).",example="0.21") double x,
+            @Schema(description="Độ lệch chuẩn y (m).",example="0.18") double y,
+            @Schema(description="Độ lệch chuẩn yaw (rad).",example="0.12") double yaw) {}
+    @Schema(name="RobotLocalization") public record Localization(
+            @Schema(description="READY chỉ khi LocalizationGuard xác nhận; null khi Robot có nguồn nhưng chưa có trạng thái mới (localization:null).",allowableValues={"READY","UNVERIFIED"},example="UNVERIFIED",nullable=true) String status,
+            @Schema(description="START của map đang dùng.",allowableValues={"CONFIGURED","UNCONFIGURED","INVALID"},example="CONFIGURED",nullable=true) String startPose,
+            @Schema(allowableValues={"ACTIVE","INACTIVE"},example="ACTIVE",nullable=true) String amcl,
+            @Schema(description="Tuổi trạng thái khi robot gửi (ms).",example="400",nullable=true) Integer ageMs,
+            @Schema(description="Độ lệch chuẩn từ /amcl_pose gần nhất; null nếu chưa có.",nullable=true) Covariance covariance,
+            @Schema(description="Còn mới: thời gian Backend giữ mẫu + ageMs không vượt cửa sổ online telemetry.",example="true") boolean live) {}
+    private record LocalizationSample(String status, String startPose, String amcl, int ageMs, Covariance covariance) {}
     /** One Arduino line as it arrived on the wire: every sensor shares ageMs, a null value is that sensor reporting nothing. */
     private record Sample(int ageMs, Integer mq2RawAdc, Integer mq135RawAdc, BigDecimal temperatureC, BigDecimal humidityPct) {}
     /**
@@ -93,7 +106,8 @@ public class RobotTelemetryService {
      */
     private record Snapshot(String bootId, long sequence, Instant sentAt, Instant receivedAt, Pose pose,
                             Integer batteryMillivolts, Navigation navigation, Plan plan,
-                            boolean environmentReported, Sample environment) {}
+                            boolean environmentReported, Sample environment,
+                            boolean localizationReported, LocalizationSample localization) {}
 
     private static final Logger log = LoggerFactory.getLogger(RobotTelemetryService.class);
     private final MqttSettings settings;
@@ -231,7 +245,7 @@ public class RobotTelemetryService {
         Instant seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
         // Environment is in-memory latest state only; a database view never claims a sensor reading.
         return new Status(robot.getRobotId(), false, "DATABASE", seen, null, pose, null, robot.getBatteryVoltage(),
-                robot.getBatteryLevel(), null, null, null);
+                robot.getBatteryLevel(), null, null, null, null);
     }
 
     @Scheduled(fixedDelayString="${app.robot.mqtt.telemetry-sweep-ms:1000}")
@@ -315,7 +329,17 @@ public class RobotTelemetryService {
         Integer mv = s.batteryMillivolts();
         return new Status(robotId, online, "MQTT", s.receivedAt(), s.sentAt(), s.pose(), mv,
                 mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation(), online ? s.plan() : null,
-                environment(robotId, s));
+                environment(robotId, s), localization(s));
+    }
+
+    /** Freshness uses the Backend receive time plus the robot-reported age, never the robot clock alone. */
+    private Localization localization(Snapshot s) {
+        if (!s.localizationReported()) return null;
+        var l = s.localization();
+        if (l == null) return new Localization(null, null, null, null, null, false);
+        long held = Math.max(0, java.time.Duration.between(s.receivedAt(), Instant.now()).toMillis());
+        boolean live = held + l.ageMs() <= settings.getTelemetryOnlineSeconds() * 1000L;
+        return new Localization(l.status(), l.startPose(), l.amcl(), l.ageMs(), l.covariance(), live);
     }
 
     /**
@@ -351,7 +375,15 @@ public class RobotTelemetryService {
                 p.isNull() ? null : new Pose("map", p.path("x").asDouble(), p.path("y").asDouble(), p.path("yaw").asDouble(), p.path("ageMs").asInt()),
                 battery.isNull() ? null : battery.asInt(),
                 nav.isNull() ? null : new Navigation(nav.path("armed").asBoolean(), nav.path("faulted").asBoolean(), nav.path("graphReady").asBoolean()),
-                plan(n.path("plan")), n.has("environment"), sample(n.path("environment")));
+                plan(n.path("plan")), n.has("environment"), sample(n.path("environment")),
+                n.has("localization"), localizationSample(n.path("localization")));
+    }
+
+    private static LocalizationSample localizationSample(JsonNode l) {
+        if (l.isMissingNode() || l.isNull()) return null;
+        var c = l.path("covariance");
+        return new LocalizationSample(l.path("status").asText(), l.path("startPose").asText(), l.path("amcl").asText(), l.path("ageMs").asInt(),
+                c.isNull() ? null : new Covariance(c.path("x").asDouble(), c.path("y").asDouble(), c.path("yaw").asDouble()));
     }
 
     private static Sample sample(JsonNode e) {

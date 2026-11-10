@@ -39,6 +39,9 @@ public class MqttSettings {
     public String telemetry() { return topicPrefix + "/telemetry"; }
     public String teleop() { return topicPrefix + "/teleop"; }
     public String teleopAcks() { return topicPrefix + "/teleop-acks"; }
+    /** Localization operations (SET_INITIAL_POSE, CONFIRM_LOCALIZATION); never Mission execution. */
+    public String operations() { return topicPrefix + "/operations"; }
+    public String operationAcks() { return topicPrefix + "/operation-acks"; }
     public String configurationSyncRequests() { return topicPrefix + "/config-sync/requests"; }
 
     public void validate() {
