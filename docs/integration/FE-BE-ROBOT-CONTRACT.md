@@ -698,6 +698,17 @@ Hợp đồng đầy đủ: [mapping-studio-v1.md](mapping-studio-v1.md). Không
 - **Gateway ingest** (`X-Robot-Gateway-Key`, Robot MQTT đã cấu hình, `Content-Type: image/x-portable-graymap`, PGM P5 8-bit ≤ 4 MiB, 1..2048 px khớp query): `POST /api/gateway/robots/{r}/mapping/preview` và `/mapping/saved-maps/{name}` → 204; 400 `MAPPING_PREVIEW_INVALID`, 401, 403 `GATEWAY_ROBOT_MISMATCH`, 409 `MAPPING_PREVIEW_STALE` (sequence ≤ bản đã lưu; gửi lại đúng bundle cũ → 204).
 - **Promote** `POST mapping/saved-maps/{name}/promote` (OWNER): không có Mission QUEUED/đang chạy trong House → xóa Map cũ bằng đúng quy tắc `DELETE /api/maps/{id}` (409 `MAP_IN_USE` giữ nguyên khi còn Zone/Endpoint/Group, Robot gán `current_map_id` hoặc lịch sử) → import bundle qua importer hiện có (map YAML sinh tự động, endpoints/zones rỗng, `robotMapKey = mapName = name`) trong **một transaction**; Robot chưa có Map được gán Map mới. Thực tế: phải xóa Zone/Endpoint/Group và bỏ gán Robot (PATCH status INACTIVE + `detachInactiveRobots=true`) trước.
 - Sau Apply Map: START bị cất đi; phải promote/import để Map của House khớp (`mapMismatch=false`), rồi Initial Pose + "Save as START" → `START_SAVED` → Confirm.
+- *Đã thay bởi E10 (Multi-Map):* promote/register không còn xóa Map; `maps/apply`/`maps/rollback` theo Robot ủy quyền cho kích hoạt Map của House.
+
+### E10. Multi-Map per House — Active Map, kích hoạt có xác nhận (BE IMPLEMENTED 2026-11-10, offline)
+
+Hợp đồng: [multi-map-v1.md](multi-map-v1.md) (mục 5 là ghi chú Backend và JSON). Migration V63 (chưa áp dụng DB thật).
+
+- House có nhiều Map và một **Active Map** (`house.active_map_id`, `previous_active_map_id`); Robot chỉ thuộc House. Zone/Endpoint/Group theo Map, cùng key (`EP_0001`) được phép trên hai Map. Workflow có `mapId` (NAVIGATE tra key trên Map đó).
+- REST: `GET /api/houses/{h}/maps`, `GET .../maps/active` (404 `ACTIVE_MAP_NOT_SET`), `GET .../maps/activation`, OWNER `POST .../maps/{mapId}/activate` và `POST .../maps/rollback` (202 khi gửi `APPLY_MAP {name, imageSha256}`, 200 khi House chưa có Robot). Import thêm Map (409 `MAP_KEY_EXISTS`); `DELETE /api/maps/{id}` từ chối Active Map (409 `MAP_ACTIVE`).
+- Cổng kích hoạt (409): `ROBOT_BUSY` (QUEUED/đang chạy/RECONCILING, kể cả Direct Goal), `TELEOP_ACTIVE`, `ROBOT_MODE_MAPPING`, `MAP_NOT_READY`, `MAP_HASH_UNKNOWN`, `MAP_ALREADY_ACTIVE`, `ACTIVATION_PENDING`; 503 `ROBOT_OPERATION_UNAVAILABLE`. Active Map chỉ đổi khi telemetry `mode` báo cùng `lastRequestId`, `MAP_APPLIED`, đúng `activeMap` và `activeMapSha256`; lỗi/180 giây không xác nhận → giữ Map cũ.
+- Runtime: Mission start, Direct Goal, Initial Pose → 409 `ACTIVE_MAP_NOT_SET`, `ROBOT_MAP_MISMATCH` (telemetry còn mới báo map/hash khác), Mission có Workflow gắn Map khác → 409 `WORKFLOW_MAP_NOT_ACTIVE` trước khi gửi WORKFLOW; `mapId` của Direct Goal/Initial Pose phải là Active Map (`MAP_MISMATCH`).
+- Telemetry `mode.activeMapSha256` (64 hex chữ thường hoặc null) là khóa tùy chọn; Robot cũ không gửi vẫn hợp lệ nhưng không thể xác nhận kích hoạt.
 
 ---
 
