@@ -78,7 +78,7 @@ class MissionPatrolZoneIntegrationTest {
    endpoint(m,"EP_OFF","3.0","3.0","0","INACTIVE",zoneA,3);
    endpoint(m,"EP_FAR","15.0","15.0","0","ACTIVE",zoneA,4);
    endpoint(m,"EP_IN_EMPTY","7.0","7.0","0","ACTIVE",null,null);
-   var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
+   var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());houses.findById(house).ifPresent(x->{x.setActiveMapId(m.getMapId());houses.saveAndFlush(x);});robot=robots.saveAndFlush(r).getRobotId();
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   when(wire.ready()).thenReturn(true);

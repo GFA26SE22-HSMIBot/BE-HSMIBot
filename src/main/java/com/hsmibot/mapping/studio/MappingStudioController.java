@@ -52,7 +52,7 @@ public class MappingStudioController {
 
  @Operation(operationId="getRobotMappingStatus",summary="Xem trạng thái Mapping Studio của Robot")
  @ApiResponses({
-  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="mode lấy từ telemetry (null với Robot cũ); preview/houseMap null khi chưa có",content=@Content(mediaType="application/json",schema=@Schema(implementation=StatusResponse.class),examples=@ExampleObject(value="{\"data\":{\"robotId\":3,\"mode\":{\"mode\":\"MAPPING\",\"state\":\"ACTIVE\",\"activeMap\":\"map_apartment_20261104\",\"previousMap\":null,\"maps\":[\"map_apartment_20261104\"],\"lastRequestId\":\"3f0c2a8e-6b1d-4c1e-9a55-0d7f1d7f6a01\",\"lastResult\":\"MODE_ACTIVE\",\"ageMs\":800,\"live\":true},\"preview\":{\"sequence\":42,\"resolution\":0.05,\"originX\":-10.0,\"originY\":-10.0,\"width\":384,\"height\":384,\"receivedAt\":\"2026-11-10T12:00:01Z\",\"ageMs\":1200},\"houseMap\":{\"mapId\":101,\"robotMapKey\":\"map_apartment_20261104\",\"status\":\"READY\"},\"mapMismatch\":false}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="mode lấy từ telemetry (null với Robot cũ); preview/houseMap null khi chưa có",content=@Content(mediaType="application/json",schema=@Schema(implementation=StatusResponse.class),examples=@ExampleObject(value="{\"data\":{\"robotId\":3,\"mode\":{\"mode\":\"MAPPING\",\"state\":\"ACTIVE\",\"activeMap\":\"map_apartment_20261104\",\"activeMapSha256\":null,\"previousMap\":null,\"maps\":[\"map_apartment_20261104\"],\"lastRequestId\":\"3f0c2a8e-6b1d-4c1e-9a55-0d7f1d7f6a01\",\"lastResult\":\"MODE_ACTIVE\",\"ageMs\":800,\"live\":true},\"preview\":{\"sequence\":42,\"resolution\":0.05,\"originX\":-10.0,\"originY\":-10.0,\"width\":384,\"height\":384,\"receivedAt\":\"2026-11-10T12:00:01Z\",\"ageMs\":1200},\"houseMap\":{\"mapId\":101,\"robotMapKey\":\"map_apartment_20261104\",\"status\":\"READY\",\"imageSha256\":null},\"mapMismatch\":false}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Không phải thành viên ACTIVE của House",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=DENIED)))
  })
  @GetMapping("/mapping/status")
@@ -131,13 +131,30 @@ public class MappingStudioController {
   return ApiResponse.of(service.savedMaps(id(jwt),houseId,robotId));
  }
 
- @Operation(operationId="promoteRobotSavedMap",summary="Dùng bundle đã lưu làm Map của House")
+ @Operation(operationId="registerRobotSavedMap",summary="Đăng ký bundle đã lưu thành Map mới của House")
  @ApiResponses({
-  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Map mới READY, robotMapKey = name, không có Zone/Endpoint; Map cũ bị xóa cùng transaction",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"mapId\":102,\"houseId\":10,\"mapName\":\"home_20261110\",\"robotMapKey\":\"home_20261110\",\"frameId\":\"map\",\"status\":\"READY\",\"resolution\":0.05,\"originX\":-10.0,\"originY\":-10.0,\"originYaw\":0,\"width\":384,\"height\":384,\"imageUrl\":\"/api/maps/102/image\"}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Map mới READY, robotMapKey = name, imageSha256 của PGM bundle, không có Zone/Endpoint; không xóa Map nào và không đổi Map đang dùng (kích hoạt riêng)",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"mapId\":102,\"houseId\":10,\"mapName\":\"home_20261110\",\"robotMapKey\":\"home_20261110\",\"frameId\":\"map\",\"status\":\"READY\",\"resolution\":0.05,\"originX\":-10.0,\"originY\":-10.0,\"originYaw\":0,\"width\":384,\"height\":384,\"imageUrl\":\"/api/maps/102/image\",\"imageSha256\":\"9f2c4e0a1b3d5f7092a4c6e8b0d2f4a6c8e0a2b4d6f8091a3c5e7f9b1d3f5a7c\"}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="MAP_NAME_INVALID hoặc lỗi import (INVALID_MAP_FILE, INVALID_MAP_METADATA)",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=NAME))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Chỉ OWNER ACTIVE của House",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=OWNER))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="404",description="ROBOT_NOT_FOUND hoặc SAVED_MAP_NOT_FOUND",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"SAVED_MAP_NOT_FOUND\",\"message\":\"Không có bundle đã lưu với tên này.\",\"fieldErrors\":{}}"))),
-  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="ROBOT_BUSY (House có Mission QUEUED/đang chạy) hoặc MAP_IN_USE của thao tác xóa Map hiện có (Zone/Endpoint/Group, Robot gán current_map_id, lịch sử)",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"MAP_IN_USE\",\"message\":\"Map không thể xóa vì vẫn còn dữ liệu hoặc lịch sử tham chiếu. Dependencies: zones=1, endpoints=1, groups=0, robots=1, activeMissions=0, history=0.\",\"fieldErrors\":{}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="MAP_KEY_EXISTS (House đã có Map cùng robotMapKey)",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"MAP_KEY_EXISTS\",\"message\":\"House đã có Map với robotMapKey 'home_20261110'.\",\"fieldErrors\":{}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="MAP_STORAGE_UNAVAILABLE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"MAP_STORAGE_UNAVAILABLE\",\"message\":\"Không lưu được file bản đồ.\",\"fieldErrors\":{}}")))
+ })
+ @PostMapping("/mapping/saved-maps/{name}/register")
+ public ApiResponse<MapView> register(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,
+   @Parameter(description="ID House; chỉ OWNER",required=true,example="10") @PathVariable Long houseId,
+   @Parameter(description="ID Robot thuộc House",required=true,example="3") @PathVariable Long robotId,
+   @Parameter(description="Tên bundle đã lưu",required=true,example="home_20261110") @PathVariable String name){
+  return ApiResponse.of(service.register(id(jwt),houseId,robotId,name));
+ }
+
+ @Operation(operationId="promoteRobotSavedMap",summary="Bí danh cũ của đăng ký bundle (không xóa Map)",deprecated=true)
+ @ApiResponses({
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Map mới READY, robotMapKey = name, imageSha256 của PGM bundle, không có Zone/Endpoint; không xóa Map nào và không đổi Map đang dùng (kích hoạt riêng)",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"mapId\":102,\"houseId\":10,\"mapName\":\"home_20261110\",\"robotMapKey\":\"home_20261110\",\"frameId\":\"map\",\"status\":\"READY\",\"resolution\":0.05,\"originX\":-10.0,\"originY\":-10.0,\"originYaw\":0,\"width\":384,\"height\":384,\"imageUrl\":\"/api/maps/102/image\",\"imageSha256\":\"9f2c4e0a1b3d5f7092a4c6e8b0d2f4a6c8e0a2b4d6f8091a3c5e7f9b1d3f5a7c\"}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="MAP_NAME_INVALID hoặc lỗi import (INVALID_MAP_FILE, INVALID_MAP_METADATA)",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=NAME))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Chỉ OWNER ACTIVE của House",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=OWNER))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="404",description="ROBOT_NOT_FOUND hoặc SAVED_MAP_NOT_FOUND",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"SAVED_MAP_NOT_FOUND\",\"message\":\"Không có bundle đã lưu với tên này.\",\"fieldErrors\":{}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="MAP_KEY_EXISTS (House đã có Map cùng robotMapKey)",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"MAP_KEY_EXISTS\",\"message\":\"House đã có Map với robotMapKey 'home_20261110'.\",\"fieldErrors\":{}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="MAP_STORAGE_UNAVAILABLE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"MAP_STORAGE_UNAVAILABLE\",\"message\":\"Không lưu được file bản đồ.\",\"fieldErrors\":{}}")))
  })
  @PostMapping("/mapping/saved-maps/{name}/promote")
@@ -145,15 +162,15 @@ public class MappingStudioController {
    @Parameter(description="ID House; chỉ OWNER",required=true,example="10") @PathVariable Long houseId,
    @Parameter(description="ID Robot thuộc House",required=true,example="3") @PathVariable Long robotId,
    @Parameter(description="Tên bundle đã lưu",required=true,example="home_20261110") @PathVariable String name){
-  return ApiResponse.of(service.promote(id(jwt),houseId,robotId,name));
+  return ApiResponse.of(service.register(id(jwt),houseId,robotId,name));
  }
 
- @Operation(operationId="applyRobotMap",summary="Áp dụng map trong danh mục Robot cho Navigation")
+ @Operation(operationId="applyRobotMap",summary="Kích hoạt Map của House theo tên (đường dẫn cũ)")
  @ApiResponses({
-  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="202",description="OPERATION APPLY_MAP {name} đã gửi; Robot khởi động lại NAVIGATION, START bị cất đi nên phải đặt Initial Pose + xác nhận lại",content=@Content(mediaType="application/json",schema=@Schema(implementation=LocalizationRequestResponse.class),examples=@ExampleObject(value=APPLY_SENT))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="202",description="Ủy quyền cho POST /api/houses/{houseId}/maps/{mapId}/activate với Map có robotMapKey = name: OPERATION APPLY_MAP {name, imageSha256}; Map đang dùng đổi khi telemetry xác nhận. START bị cất đi nên phải đặt Initial Pose + xác nhận lại",content=@Content(mediaType="application/json",schema=@Schema(implementation=LocalizationRequestResponse.class),examples=@ExampleObject(value=APPLY_SENT))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="MAP_NAME_INVALID hoặc VALIDATION_FAILED",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=NAME))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Chỉ OWNER ACTIVE của House",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=OWNER))),
-  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="ROBOT_BUSY, TELEOP_ACTIVE, ROBOT_MODE_MAPPING hoặc MAP_NOT_FOUND (danh mục telemetry còn mới không chứa name)",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=BUSY))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="MAP_NOT_FOUND (House chưa đăng ký map tên này), ROBOT_BUSY, TELEOP_ACTIVE, ROBOT_MODE_MAPPING, MAP_NOT_READY, MAP_HASH_UNKNOWN, MAP_ALREADY_ACTIVE, ACTIVATION_PENDING",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=BUSY))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="ROBOT_OPERATION_UNAVAILABLE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=UNAVAILABLE)))
  })
  @PostMapping("/maps/apply") @ResponseStatus(HttpStatus.ACCEPTED)
@@ -164,11 +181,11 @@ public class MappingStudioController {
   return ApiResponse.of(service.apply(id(jwt),houseId,robotId,body));
  }
 
- @Operation(operationId="rollbackRobotMap",summary="Khôi phục map trước đó trên Robot")
+ @Operation(operationId="rollbackRobotMap",summary="Quay lại Map trước đó của House (đường dẫn cũ)")
  @ApiResponses({
-  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="202",description="OPERATION ROLLBACK_MAP đã gửi; Robot khôi phục registry và START backup của map trước",content=@Content(mediaType="application/json",schema=@Schema(implementation=LocalizationRequestResponse.class),examples=@ExampleObject(value=ROLLBACK_SENT))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="202",description="Ủy quyền cho POST /api/houses/{houseId}/maps/rollback: APPLY_MAP với previousActiveMapId của House (không gửi ROLLBACK_MAP)",content=@Content(mediaType="application/json",schema=@Schema(implementation=LocalizationRequestResponse.class),examples=@ExampleObject(value=ROLLBACK_SENT))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Chỉ OWNER ACTIVE của House",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=OWNER))),
-  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="ROBOT_BUSY, TELEOP_ACTIVE, ROBOT_MODE_MAPPING hoặc NO_PREVIOUS_MAP (telemetry còn mới không có previousMap)",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"NO_PREVIOUS_MAP\",\"message\":\"Robot không có map trước đó để rollback.\",\"fieldErrors\":{}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="NO_PREVIOUS_MAP (House không có Map trước đó), ROBOT_BUSY, TELEOP_ACTIVE, ROBOT_MODE_MAPPING, MAP_NOT_READY, MAP_HASH_UNKNOWN, ACTIVATION_PENDING",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"NO_PREVIOUS_MAP\",\"message\":\"House không có Map trước đó để quay lại.\",\"fieldErrors\":{}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="ROBOT_OPERATION_UNAVAILABLE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=UNAVAILABLE)))
  })
  @PostMapping("/maps/rollback") @ResponseStatus(HttpStatus.ACCEPTED)

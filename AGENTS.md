@@ -1,3 +1,13 @@
+> Multi-Map per House (2026-11-10, source only, offline H2 + opt-in disposable PostgreSQL): additive V63 replaces
+> `uq_map_house` with `UNIQUE(house_id, robot_map_key)`/`(house_id, map_id)`, adds `house.active_map_id`/
+> `previous_active_map_id` (composite FKs), `map.image_sha256` and `workflow.map_id`; a verified
+> `robot.current_map_id` moves into the House, ambiguous data stays null; no row deleted; policy
+> `backward_compatible: false`. `Robot.currentMap/currentZone` are unmapped. Import adds Maps (409 `MAP_KEY_EXISTS`);
+> OWNER activates/rolls back through `APPLY_MAP {name, imageSha256}` and the Active Map changes only on confirming
+> telemetry `mode` (`activeMapSha256`). Mission start / Direct Goal / Initial Pose enforce `ACTIVE_MAP_NOT_SET`,
+> `WORKFLOW_MAP_NOT_ACTIVE`, `ROBOT_MAP_MISMATCH`. T06 promote is now register (never deletes). V63 not applied to
+> any shared DB; no broker/Pi/hardware acceptance implied. See [multi-map v1](docs/integration/multi-map-v1.md) §5.
+
 > Mapping Studio T06 (2026-11-10, source only, offline H2 + opt-in PostgreSQL): optional telemetry `mode` (strict,
 > null allowed) is exposed on robot status/realtime; live MAPPING/SWITCHING blocks Mission start, Direct Goal and
 > Initial Pose/Confirm with 409 `ROBOT_MODE_MAPPING`. START/STOP_MAPPING, SAVE/APPLY/ROLLBACK_MAP reuse the OPERATION

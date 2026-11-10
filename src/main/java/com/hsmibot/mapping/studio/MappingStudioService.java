@@ -3,7 +3,8 @@ package com.hsmibot.mapping.studio;
 import com.hsmibot.common.api.ApiException;
 import com.hsmibot.house.service.HouseAccess;
 import com.hsmibot.mapping.dto.MappingDtos.MapView;
-import com.hsmibot.mapping.repository.MapRepository;
+import com.hsmibot.mapping.service.ActiveMaps;
+import com.hsmibot.mapping.service.MapActivationService;
 import com.hsmibot.mapping.service.MapImportParser;
 import com.hsmibot.mapping.service.MappingService;
 import com.hsmibot.mapping.studio.MappingStudioDtos.*;
@@ -16,7 +17,6 @@ import com.hsmibot.robot.repository.RobotRepository;
 import com.hsmibot.robot.service.RobotModeGuard;
 import com.hsmibot.robot.service.RobotTelemetryService;
 import com.hsmibot.robot.service.TeleopService;
-import com.hsmibot.workflow.mqtt.MqttContract;
 import com.hsmibot.workflow.mqtt.MqttSettings;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,7 +30,7 @@ import static com.hsmibot.house.service.HouseAccess.error;
 
 /**
  * Mapping Studio: mode/map OPERATIONs through the shared localization request registry, Gateway preview
- * and saved-bundle ingest (memory only) and promoting a saved bundle to the House Map. Every OPERATION
+ * and saved-bundle ingest (memory only) and registering a saved bundle as a new House Map. Every OPERATION
  * outcome is reported later by telemetry {@code mode}; the Robot Mode Manager stays the authority.
  */
 @Service
@@ -42,16 +42,17 @@ public class MappingStudioService {
             MissionExecutionService.EXECUTING.stream()).toList();
     private final HouseAccess access; private final RobotRepository robots; private final MissionRepository missions;
     private final TeleopService teleop; private final RobotModeGuard modes; private final RobotTelemetryService telemetry;
-    private final LocalizationService operations; private final MappingPreviewStore store; private final MapRepository maps;
+    private final LocalizationService operations; private final MappingPreviewStore store; private final ActiveMaps activeMaps;
     private final MappingService mapping; private final MapImportParser parser; private final MqttSettings mqtt;
-    private final JsonMapper json; private final Clock clock;
+    private final JsonMapper json; private final Clock clock; private final MapActivationService activation;
 
     public MappingStudioService(HouseAccess access, RobotRepository robots, MissionRepository missions, TeleopService teleop,
             RobotModeGuard modes, RobotTelemetryService telemetry, LocalizationService operations, MappingPreviewStore store,
-            MapRepository maps, MappingService mapping, MapImportParser parser, MqttSettings mqtt, JsonMapper json, Clock clock) {
+            ActiveMaps activeMaps, MappingService mapping, MapImportParser parser, MqttSettings mqtt, JsonMapper json, Clock clock,
+            MapActivationService activation) {
         this.access=access; this.robots=robots; this.missions=missions; this.teleop=teleop; this.modes=modes; this.telemetry=telemetry;
-        this.operations=operations; this.store=store; this.maps=maps; this.mapping=mapping; this.parser=parser; this.mqtt=mqtt;
-        this.json=json; this.clock=clock;
+        this.operations=operations; this.store=store; this.activeMaps=activeMaps; this.mapping=mapping; this.parser=parser; this.mqtt=mqtt;
+        this.json=json; this.clock=clock; this.activation=activation;
     }
 
     @Transactional(readOnly=true)
@@ -59,9 +60,10 @@ public class MappingStudioService {
         access.member(accountId, houseId); robot(houseId, robotId);
         var mode = telemetry.latestMode(robotId);
         var preview = store.preview(robotId).map(p -> meta(p.meta())).orElse(null);
-        var map = maps.findByHouseHouseId(houseId).map(m -> new HouseMapRef(m.getMapId(), m.getRobotMapKey(), m.getStatus())).orElse(null);
-        boolean mismatch = mode != null && mode.live() && mode.activeMap() != null && map != null
-                && "READY".equals(map.status()) && !mode.activeMap().equals(map.robotMapKey());
+        var map = activeMaps.find(houseId).map(m -> new HouseMapRef(m.getMapId(), m.getRobotMapKey(), m.getStatus(), m.getImageSha256())).orElse(null);
+        boolean mismatch = mode != null && mode.live() && mode.activeMap() != null && map != null && "READY".equals(map.status())
+                && (!mode.activeMap().equals(map.robotMapKey())
+                    || mode.activeMapSha256() != null && map.imageSha256() != null && !mode.activeMapSha256().equals(map.imageSha256()));
         return new StatusView(robotId, mode, preview, map, mismatch);
     }
 
@@ -85,25 +87,23 @@ public class MappingStudioService {
         modes.requireMapping(robotId);
         return operations.publish(houseId, robotId, "SAVE_MAP", json.createObjectNode().put("name", name));
     }
-    @Transactional(readOnly=true)
+    /** T06 robot-catalog path, kept as a delegation: activates the House Map registered under {@code name}. */
+    @Transactional
     public LocalizationRequestView apply(Long accountId, Long houseId, Long robotId, MapNameRequest req) {
         access.owner(accountId, houseId); robot(houseId, robotId);
         String name = name(req == null ? null : req.name());
-        idle(robotId); modes.requireNavigation(robotId);
-        var mode = modes.current(robotId);
-        // The catalog in telemetry is capped at 32 names, so only a shorter list proves absence.
-        if (mode != null && mode.mode() != null && mode.maps().size() < MqttContract.MODE_MAPS_MAX && !mode.maps().contains(name))
-            throw error(409, "MAP_NOT_FOUND", "Robot không có map này trong danh mục.");
-        return operations.publish(houseId, robotId, "APPLY_MAP", json.createObjectNode().put("name", name));
+        return request(activation.activateKey(accountId, houseId, name));
     }
-    @Transactional(readOnly=true)
+    /** T06 path, kept as a delegation: activates the House's previous Active Map (never the Robot's own ROLLBACK_MAP). */
+    @Transactional
     public LocalizationRequestView rollback(Long accountId, Long houseId, Long robotId) {
         access.owner(accountId, houseId); robot(houseId, robotId);
-        idle(robotId); modes.requireNavigation(robotId);
-        var mode = modes.current(robotId);
-        if (mode != null && mode.mode() != null && mode.previousMap() == null)
-            throw error(409, "NO_PREVIOUS_MAP", "Robot không có map trước đó để rollback.");
-        return operations.publish(houseId, robotId, "ROLLBACK_MAP", json.createObjectNode());
+        return request(activation.rollback(accountId, houseId));
+    }
+    /** The OPERATION registry view; a House without a Robot never reaches here because robot() found one. */
+    private LocalizationRequestView request(MapActivationService.Result result) {
+        if (result.requestId() == null) throw new IllegalStateException("Activation without a Robot request");
+        return operations.find(result.requestId()).orElseThrow(() -> new IllegalStateException("Activation request evicted"));
     }
 
     @Transactional(readOnly=true)
@@ -120,26 +120,18 @@ public class MappingStudioService {
     }
 
     /**
-     * Replaces the House Map with a saved bundle in one transaction: the existing delete rules decide whether
-     * the old Map may go (their 409 is returned unchanged), then the existing importer stores the new one
-     * with no Zones/Endpoints. The old bundle files are removed only after commit.
+     * Registers a saved bundle as a new Map of the House (robotMapKey = name, image_sha256 of the bundle PGM, no
+     * Zones/Endpoints). Never deletes a Map and never changes the Active Map; activation is a separate step.
      */
     @Transactional
-    public MapView promote(Long accountId, Long houseId, Long robotId, String rawName) {
+    public MapView register(Long accountId, Long houseId, Long robotId, String rawName) {
         access.lock(houseId); access.owner(accountId, houseId);
-        var robot = robot(houseId, robotId);
+        robot(houseId, robotId);
         String name = name(rawName);
         var bundle = store.saved(robotId, name).orElseThrow(() -> error(404, "SAVED_MAP_NOT_FOUND", "Không có bundle đã lưu với tên này."));
-        for (var r : robots.findByHouseHouseIdOrderByRobotId(houseId))
-            if (missions.existsByRobotRobotIdAndStatusIn(r.getRobotId(), BUSY))
-                throw error(409, "ROBOT_BUSY", "House đang có Mission chờ hoặc đang chạy.");
-        maps.findByHouseHouseId(houseId).ifPresent(old -> mapping.deleteMap(accountId, old.getMapId()));
-        var view = mapping.importMap(accountId, houseId, name, bundle.pgm(), bundle.yaml().getBytes(StandardCharsets.UTF_8),
+        return mapping.importMap(accountId, houseId, name, bundle.pgm(), bundle.yaml().getBytes(StandardCharsets.UTF_8),
                 ("map_id: " + name + "\nendpoints: {}\n").getBytes(StandardCharsets.UTF_8),
                 ("map_id: " + name + "\nzones: {}\n").getBytes(StandardCharsets.UTF_8));
-        // Same rule as Robot registration: a Robot without a Map is attached to the House READY Map.
-        if (robot.getCurrentMap() == null) robot.setCurrentMap(maps.getReferenceById(view.mapId()));
-        return view;
     }
 
     public record Upload(String sequence, String resolution, String originX, String originY, String width, String height) {}

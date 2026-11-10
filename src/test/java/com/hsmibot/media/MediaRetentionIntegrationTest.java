@@ -110,7 +110,7 @@ class MediaRetentionIntegrationTest {
    m.setOriginYaw(BigDecimal.ZERO);m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);
    m.setResolution(new BigDecimal("0.05"));m.setWidth(100);m.setHeight(100);
    m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
-   var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
+   var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());houses.findById(house).ifPresent(x->{x.setActiveMapId(m.getMapId());houses.saveAndFlush(x);});robot=robots.saveAndFlush(r).getRobotId();
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);
   when(wire.ready()).thenReturn(true);

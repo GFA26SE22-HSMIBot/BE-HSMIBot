@@ -80,5 +80,11 @@
     "backward_compatible": true,
     "compatible_from": ["61"],
     "reason": "Replaces the gateway_command trigger function only: an unacknowledged command's expires_at may move forward (MissionExecutionService.keepLaterDeadlines after a long MOVE_TO_POINT); identity, payload and ACKED outcomes stay immutable. No column changed; the previous app version keeps working."
+  },
+  "V63__multi_map_per_house.sql": {
+    "sha256": "6a3b3d356c08debcb7d5cbcec239b4621efadbbea328f7a7f18df6fde7156885",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Multi-Map per House: drops uq_map_house (adds per-House key/scope uniques), adds house.active_map_id/previous_active_map_id, map.image_sha256 and workflow.map_id, and moves a verified robot.current_map_id into the House. An older app reads one Map per House (findByHouseHouseId fails once a second Map exists), still reads/writes robot.current_map_id and ignores the Active Map and workflow Map, so it must not run against V63. Data-preserving; requires release-scoped review."
   }
 }

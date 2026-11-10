@@ -64,4 +64,8 @@ public class Workflow extends AuditableEntity {
 
     @Column(name = "is_template")
     private Boolean template;
+
+    /** The Map whose Endpoints/Zones the NAVIGATE steps use; null for workflows without NAVIGATE steps. */
+    @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "map_id")
+    private com.hsmibot.mapping.entity.RobotMap map;
 }

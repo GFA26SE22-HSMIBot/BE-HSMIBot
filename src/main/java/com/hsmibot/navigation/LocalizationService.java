@@ -49,7 +49,7 @@ public class LocalizationService {
 
  @Transactional(readOnly=true) public LocalizationRequestView initialPose(Long accountId,Long houseId,Long robotId,InitialPoseRequest req){
   access.owner(accountId,houseId);robot(houseId,robotId);modes.requireNavigation(robotId);
-  var goal=goals.validate(houseId,req.mapId(),req.x(),req.y(),req.yaw());var map=goal.map();
+  var goal=goals.validate(houseId,robotId,req.mapId(),req.x(),req.y(),req.yaw());var map=goal.map();
   var params=json.createObjectNode();
   params.putObject("map").put("name",map.getRobotMapKey()).put("resolution",map.getResolution().doubleValue())
     .put("originX",map.getOriginX().doubleValue()).put("originY",map.getOriginY().doubleValue()).put("width",map.getWidth()).put("height",map.getHeight());
@@ -65,6 +65,11 @@ public class LocalizationService {
   Entry e;synchronized(requests){e=requests.get(requestId);}
   if(e==null||!e.houseId().equals(houseId)||!e.robotId().equals(robotId))throw error(404,"LOCALIZATION_REQUEST_NOT_FOUND","Không tìm thấy yêu cầu localization.");
   return view(e);
+ }
+ /** The registry view of one request; empty when unknown or evicted. Callers check House scope themselves. */
+ public Optional<LocalizationRequestView> find(String requestId){
+  Entry e;synchronized(requests){e=requests.get(requestId);}
+  return Optional.ofNullable(e).map(this::view);
  }
  /** Unknown, malformed, retained or QoS 0 ACKs are dropped; the first ACK of a request wins. */
  public void acceptAck(byte[] payload,boolean retained,int qos){

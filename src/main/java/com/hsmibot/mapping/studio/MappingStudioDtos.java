@@ -21,18 +21,19 @@ public final class MappingStudioDtos {
             @Schema(example="384") int height,
             @Schema(description="Thời điểm Backend nhận (UTC)") Instant receivedAt,
             @Schema(description="Tuổi theo đồng hồ Backend (ms)",example="1200") long ageMs) {}
-    @Schema(name="MappingHouseMapRef",description="Map hiện tại của House")
+    @Schema(name="MappingHouseMapRef",description="Map đang dùng (Active Map) của House")
     public record HouseMapRef(
             @Schema(example="101") Long mapId,
             @Schema(description="map_id trên Robot",example="map_apartment_20261104") String robotMapKey,
-            @Schema(allowableValues={"READY","INACTIVE"},example="READY") String status) {}
+            @Schema(allowableValues={"READY","INACTIVE"},example="READY") String status,
+            @Schema(description="SHA-256 PGM; null khi chưa biết",nullable=true) String imageSha256) {}
     @Schema(name="MappingStatusView",description="Trạng thái Mapping Studio của Robot")
     public record StatusView(
             @Schema(example="3") Long robotId,
             @Schema(description="telemetry mode mới nhất; null khi Robot cũ không gửi khóa mode",nullable=true) RobotTelemetryService.Mode mode,
             @Schema(description="null khi chưa nhận preview nào kể từ khi Backend khởi động",nullable=true) PreviewMeta preview,
-            @Schema(description="null khi House chưa có Map",nullable=true) HouseMapRef houseMap,
-            @Schema(description="true khi telemetry mode còn mới báo activeMap khác robotMapKey của Map READY của House",example="false") boolean mapMismatch) {}
+            @Schema(description="Active Map của House; null khi chưa có",nullable=true) HouseMapRef houseMap,
+            @Schema(description="true khi telemetry mode còn mới báo activeMap khác robotMapKey, hoặc activeMapSha256 khác imageSha256 (khi cả hai đều biết), của Active Map READY",example="false") boolean mapMismatch) {}
     @Schema(name="MappingStatusResponse",description="Envelope trạng thái Mapping")
     public record StatusResponse(StatusView data) {}
     @Schema(name="SavedMapView",description="Bundle SAVE_MAP Gateway đã tải lên (tối đa 3 mỗi Robot, chỉ trong bộ nhớ)")

@@ -11,7 +11,7 @@ import java.util.*;
 import static com.hsmibot.house.service.HouseAccess.error;
 
 /**
- * Resolves the goal on the House's READY Map (database, no Sync Now needed) into the Robot's absolute map pose:
+ * Resolves the goal on the House's READY Active Map, which must be the workflow's Map (database, no Sync Now needed), into the Robot's absolute map pose:
  * an endpointKey for user Workflows, or a map target {mapId,x,y,yaw} only inside a Direct Goal snapshot.
  */
 @Component @RequiredArgsConstructor
@@ -23,7 +23,7 @@ public class MoveToPointHandler implements RobotStepHandler {
     public static final int MAX_TIMEOUT_SECONDS=600;
     public static final int DEFAULT_TIMEOUT_SECONDS=600;
     private final JsonMapper json;
-    private final com.hsmibot.mapping.repository.MapRepository maps;
+    private final com.hsmibot.mapping.service.ActiveMaps activeMaps;
     private final com.hsmibot.mapping.repository.EndpointRepository endpoints;
     private final com.hsmibot.navigation.MapGoalValidator goals;
     public String type(){return "NAVIGATE";}
@@ -55,10 +55,9 @@ public class MoveToPointHandler implements RobotStepHandler {
             x=goal.x();y=goal.y();yaw=goal.yaw();
         }else{
             if(!(config.get("endpointKey") instanceof String key)||key.isBlank())throw error(409,"WORKFLOW_ENDPOINT_NOT_FOUND","endpointKey là bắt buộc.");
-            var map=maps.findByHouseHouseId(houseId).filter(v->"READY".equals(v.getStatus()))
-                .orElseThrow(()->error(409,"ROBOT_MAP_UNAVAILABLE","Nhà cần Map READY."));
+            var map=activeMaps.forMission(m);
             var endpoint=endpoints.findByMapMapIdAndEndpointKey(map.getMapId(),key).filter(e->"ACTIVE".equals(e.getStatus()))
-                .orElseThrow(()->error(409,"WORKFLOW_ENDPOINT_NOT_FOUND","Endpoint không ACTIVE trên Map của House."));
+                .orElseThrow(()->error(409,"WORKFLOW_ENDPOINT_NOT_FOUND","Endpoint không ACTIVE trên Map đang dùng của House."));
             if(!"map".equals(endpoint.getFrameId()))throw error(409,"NAVIGATION_FRAME_UNSUPPORTED","Endpoint phải thuộc frame map.");
             x=endpoint.getPositionX().doubleValue();y=endpoint.getPositionY().doubleValue();yaw=endpoint.getOrientation().doubleValue();
         }
