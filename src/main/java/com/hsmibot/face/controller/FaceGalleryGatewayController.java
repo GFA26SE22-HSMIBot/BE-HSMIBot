@@ -17,19 +17,19 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/gateway/robots/{robotId}/face-gallery")
 @Tag(name="House Management") @SecurityRequirements
 @ApiResponses({
-    @ApiResponse(responseCode="400",description="INVALID_REQUEST: ID/version sai; version phai la SHA-256 lowercase",content=@Content(schema=@Schema(implementation=ApiError.class))),
-    @ApiResponse(responseCode="401",description="GATEWAY_UNAUTHORIZED: thieu/sai X-Robot-Gateway-Key",content=@Content(schema=@Schema(implementation=ApiError.class))),
-    @ApiResponse(responseCode="403",description="GATEWAY_ROBOT_MISMATCH: Robot khong khop mapping da provision",content=@Content(schema=@Schema(implementation=ApiError.class))),
-    @ApiResponse(responseCode="404",description="ROBOT_NOT_FOUND, HOUSE_NOT_FOUND hoac FACE_IMAGE_NOT_FOUND: resource ngoai scope hien tai",content=@Content(schema=@Schema(implementation=ApiError.class))),
-    @ApiResponse(responseCode="409",description="ROBOT_HOUSE_UNRESOLVED, HOUSE_INACTIVE, FACE_GALLERY_TOO_LARGE hoac FACE_GALLERY_CHANGED; tai lai manifest khi version doi",content=@Content(schema=@Schema(implementation=ApiError.class))),
-    @ApiResponse(responseCode="503",description="FACE_STORAGE_UNAVAILABLE: khong doc duoc bang chung anh; khong tra snapshot thieu anh",content=@Content(schema=@Schema(implementation=ApiError.class)))
+    @ApiResponse(responseCode="400",description="INVALID_REQUEST: ID/version sai; version phai la SHA-256 lowercase",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"INVALID_REQUEST\",\"message\":\"Positive image ID and 64-character lowercase version required.\",\"fieldErrors\":{}}"))),
+    @ApiResponse(responseCode="401",description="GATEWAY_UNAUTHORIZED: thieu/sai X-Robot-Gateway-Key",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"GATEWAY_UNAUTHORIZED\",\"message\":\"Robot Gateway credential không hợp lệ.\",\"fieldErrors\":{}}"))),
+    @ApiResponse(responseCode="403",description="GATEWAY_ROBOT_MISMATCH: Robot khong khop mapping da provision",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"GATEWAY_ROBOT_MISMATCH\",\"message\":\"Robot is not mapped to this Gateway.\",\"fieldErrors\":{}}"))),
+    @ApiResponse(responseCode="404",description="ROBOT_NOT_FOUND, HOUSE_NOT_FOUND hoac FACE_IMAGE_NOT_FOUND: resource ngoai scope hien tai",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"FACE_IMAGE_NOT_FOUND\",\"message\":\"Image is not in the active Robot gallery.\",\"fieldErrors\":{}}"))),
+    @ApiResponse(responseCode="409",description="ROBOT_HOUSE_UNRESOLVED, HOUSE_INACTIVE, FACE_GALLERY_TOO_LARGE hoac FACE_GALLERY_CHANGED; tai lai manifest khi version doi",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"FACE_GALLERY_CHANGED\",\"message\":\"Gallery changed; fetch a new manifest.\",\"fieldErrors\":{}}"))),
+    @ApiResponse(responseCode="503",description="FACE_STORAGE_UNAVAILABLE: khong doc duoc bang chung anh; khong tra snapshot thieu anh",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"FACE_STORAGE_UNAVAILABLE\",\"message\":\"Registered image evidence does not match storage.\",\"fieldErrors\":{}}")))
 })
 public class FaceGalleryGatewayController {
     private final FaceGallerySyncService service;
     private final GatewayCredentials credentials;
     @GetMapping(produces=MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId="getRobotFaceGalleryManifest",summary="Lay manifest anh nguoi nha de dong bo Pi")
-    @ApiResponse(responseCode="200",description="Snapshot toi da 500 anh; khong co storage path/URL public/embedding",content=@Content(schema=@Schema(implementation=ManifestResponse.class),examples=@ExampleObject(value="{\"data\":{\"schemaVersion\":1,\"robotId\":2,\"houseId\":10,\"version\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"images\":[]}}")))
+    @ApiResponse(responseCode="200",description="Snapshot toi da 500 anh; khong co storage path/URL public/embedding",content=@Content(mediaType="application/json",schema=@Schema(implementation=ManifestResponse.class),examples=@ExampleObject(value="{\"data\":{\"schemaVersion\":1,\"robotId\":2,\"houseId\":10,\"version\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"images\":[]}}")))
     public ResponseEntity<ManifestResponse> manifest(
             @Parameter(description="Robot ID da provision",required=true,example="2") @PathVariable Long robotId,
             @Parameter(description="Credential Gateway da provision",required=true) @RequestHeader(value="X-Robot-Gateway-Key",required=false) String key) {
