@@ -59,8 +59,8 @@ public class CaptureRequestService {
         policies.require(accountId,houseId,HousePolicyService.Permission.MEDIA);
         if(page<0 || size<1 || size>100)throw error(400,"INVALID_REQUEST","page >= 0; size 1..100.");
         String s = (search != null && !search.trim().isEmpty()) ? search.trim() : null;
-        String m = (mode != null && !mode.trim().isEmpty()) ? mode.trim() : null;
-        String st = (status != null && !status.trim().isEmpty()) ? status.trim() : null;
+        String m = (mode != null && !mode.trim().isEmpty()) ? mode.trim().toUpperCase() : null;
+        String st = (status != null && !status.trim().isEmpty()) ? status.trim().toUpperCase() : null;
         var found = requests.search(houseId, robotId, m, st, from, to, s, PageRequest.of(page, size));
         List<CaptureRequest> content = found.getContent();
         Map<UUID, Media> mediaMap = content.isEmpty() ? Collections.emptyMap() :
@@ -214,3 +214,4 @@ public class CaptureRequestService {
     private static com.hsmibot.common.api.ApiException missing(){return error(404,"CAPTURE_NOT_FOUND","Capture request not found.");}
     private static com.hsmibot.common.api.ApiException terminal(){return error(409,"CAPTURE_TERMINAL","Capture is terminal.");}
 }
+
