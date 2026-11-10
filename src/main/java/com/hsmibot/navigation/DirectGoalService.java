@@ -59,7 +59,7 @@ public class DirectGoalService {
   var fingerprint=fingerprint(req,timeout,speed);
   if(requestKey!=null){var old=missions.findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(robotId,accountId,requestKey);
    if(old.isPresent()){if(!directGoal(old.get())||!fingerprint.equals(old.get().getRequestFingerprint()))throw error(409,"MISSION_REQUEST_KEY_CONFLICT","Khóa đã dùng với nội dung khác.");return view(old.get());}}
-  var goal=goals.validate(houseId,req.mapId(),req.x(),req.y(),req.yaw());
+  var goal=goals.validate(houseId,robotId,req.mapId(),req.x(),req.y(),req.yaw());
   if(missions.existsByRobotRobotIdAndStatusIn(robotId,BUSY))throw error(409,"ROBOT_BUSY","Robot đang có Mission chờ hoặc đang chạy.");
   if(teleop.controlActive(robotId))throw error(409,"TELEOP_ACTIVE","Robot đang được điều khiển Teleop.");
   modes.requireNavigation(robotId);
@@ -72,7 +72,7 @@ public class DirectGoalService {
   var stepView=new StepView(step.getTaskStepId(),step.getStepName(),"NAVIGATE","MOVE_TO_POINT",step.getDescription(),1,timeout,0,0,DefinitionStatus.ENABLED,config,Map.of(),Map.of());
   var snapshot=new WorkflowView(workflow.getWorkflowId(),houseId,workflow.getWorkflowKey(),workflow.getVersionNo(),null,workflow.getWorkflowName(),
     workflow.getDescription(),workflow.getStatus(),false,Map.of(),null,null,workflow.getCreatedAt(),workflow.getUpdatedAt(),
-    List.of(new TaskView(task.getWorkflowTaskId(),task.getTaskName(),task.getTaskType(),task.getDescription(),1,true,DefinitionStatus.ENABLED,List.of(stepView))));
+    List.of(new TaskView(task.getWorkflowTaskId(),task.getTaskName(),task.getTaskType(),task.getDescription(),1,true,DefinitionStatus.ENABLED,List.of(stepView))),null);
   var record=new LinkedHashMap<String,Object>(target);record.put("timeoutSeconds",timeout);record.put("maxSpeed",speed);
   var m=new Mission();m.setRobot(robot);m.setRequestedBy(member.getAccount());m.setWorkflow(workflow);
   m.setMissionName(String.format(Locale.ROOT,"Direct Goal (%.2f, %.2f)",goal.x(),goal.y()));m.setTriggerType(TRIGGER);

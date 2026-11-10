@@ -29,16 +29,17 @@ public class WorkflowService {
  private final TaskStepRepository steps; private final MapRepository maps; private final EndpointRepository endpoints;
  private final ZoneRepository zones; private final JsonMapper json; private final Clock clock; private final JdbcTemplate jdbc;
  private final com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints;
+ private final com.hsmibot.mapping.service.ActiveMaps activeMaps;
  public WorkflowService(HouseAccess access,WorkflowRepository workflows,WorkflowTaskRepository tasks,
    TaskStepRepository steps,MapRepository maps,EndpointRepository endpoints,ZoneRepository zones,
    JsonMapper json,Clock clock,JdbcTemplate jdbc,StepCapabilityRegistry capabilities,com.hsmibot.mission.execution.StepHandlerRegistry handlers,
-   com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints){this.zoneEndpoints=zoneEndpoints;this.capabilities=capabilities;this.handlers=handlers;this.access=access;this.workflows=workflows;this.tasks=tasks;this.steps=steps;
+   com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints,com.hsmibot.mapping.service.ActiveMaps activeMaps){this.activeMaps=activeMaps;this.zoneEndpoints=zoneEndpoints;this.capabilities=capabilities;this.handlers=handlers;this.access=access;this.workflows=workflows;this.tasks=tasks;this.steps=steps;
    this.maps=maps;this.endpoints=endpoints;this.zones=zones;this.json=json;this.clock=clock;this.jdbc=jdbc;}
 
  @Transactional public WorkflowView create(Long accountId,Long houseId,WorkflowWrite body){
    var owner=access.owner(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
    w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setStatus(WorkflowStatus.DRAFT);w.setCreatedBy(owner.getAccount());
-   w.setCreatedAt(now);write(w,body);return view(workflows.saveAndFlush(w),true);
+   w.setCreatedAt(now);write(w,body);bindMap(w,body.mapId());return view(workflows.saveAndFlush(w),true);
  }
  @Transactional public WorkflowView createComposite(Long accountId,Long houseId,WorkflowCompositeWrite body){
    var owner=access.owner(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
@@ -68,6 +69,7 @@ public class WorkflowService {
        }
      }
    }
+   bindMap(w,body.mapId());workflows.saveAndFlush(w);
    if(Boolean.TRUE.equals(body.activateNow())){
      return activate(accountId,houseId,w.getWorkflowId());
    }
@@ -106,6 +108,7 @@ public class WorkflowService {
        }
      }
    }
+   bindMap(w,body.mapId());workflows.saveAndFlush(w);
    if(Boolean.TRUE.equals(body.activateNow())){
      return activate(accountId,houseId,w.getWorkflowId());
    }
@@ -123,7 +126,7 @@ public class WorkflowService {
    return view(w,true);
  }
  @Transactional public WorkflowView update(Long accountId,Long houseId,Long workflowId,WorkflowWrite body){
-   access.owner(accountId,houseId);var w=editable(houseId,workflowId);write(w,body);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);
+   access.owner(accountId,houseId);var w=editable(houseId,workflowId);write(w,body);bindMap(w,body.mapId());w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);
  }
  @Transactional public Deleted delete(Long accountId,Long houseId,Long workflowId){
    access.owner(accountId,houseId);var w=editable(houseId,workflowId);
@@ -163,7 +166,7 @@ public class WorkflowService {
    var lineage=workflows.lockLineage(houseId,source.getWorkflowKey());int next=lineage.stream().mapToInt(Workflow::getVersionNo).max().orElse(0)+1;
    var copy=new Workflow();copy.setHouse(source.getHouse());copy.setWorkflowKey(source.getWorkflowKey());copy.setVersionNo(next);copy.setPreviousWorkflow(source);
    copy.setStatus(WorkflowStatus.DRAFT);copy.setWorkflowName(source.getWorkflowName());copy.setDescription(source.getDescription());copy.setWorkflowType(source.getWorkflowType());
-   copy.setTemplate(source.getTemplate());copy.setVariableContract(normalize(source.getVariableContract(),32768,"variableContract"));copy.setCreatedBy(owner.getAccount());copy.setCreatedAt(now());copy=workflows.saveAndFlush(copy);
+   copy.setTemplate(source.getTemplate());copy.setMap(source.getMap());copy.setVariableContract(normalize(source.getVariableContract(),32768,"variableContract"));copy.setCreatedBy(owner.getAccount());copy.setCreatedAt(now());copy=workflows.saveAndFlush(copy);
    var idMap=new HashMap<Long,Long>();var originals=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(source.getWorkflowId());
    for(var oldTask:originals){var nt=new WorkflowTask();nt.setWorkflow(copy);nt.setTaskName(oldTask.getTaskName());nt.setTaskType(oldTask.getTaskType());nt.setDescription(oldTask.getDescription());nt.setSequenceNo(oldTask.getSequenceNo());nt.setRequired(oldTask.getRequired());nt.setStatus(oldTask.getStatus());nt.setCreatedAt(now());nt=tasks.saveAndFlush(nt);
      for(var old:steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(oldTask.getWorkflowTaskId())){var ns=cloneStep(old,nt);ns=steps.saveAndFlush(ns);idMap.put(old.getTaskStepId(),ns.getTaskStepId());}}
@@ -174,7 +177,7 @@ public class WorkflowService {
  @Transactional public WorkflowView activate(Long accountId,Long houseId,Long workflowId){
    access.owner(accountId,houseId);var target=find(houseId,workflowId);var lineage=workflows.lockLineage(houseId,target.getWorkflowKey());
    target=lineage.stream().filter(w->w.getWorkflowId().equals(workflowId)).findFirst().orElseThrow();
-   if(target.getStatus()!=WorkflowStatus.DRAFT)throw error(409,"WORKFLOW_NOT_EDITABLE","Chỉ DRAFT được kích hoạt.");var result=validation(target);
+   if(target.getStatus()!=WorkflowStatus.DRAFT)throw error(409,"WORKFLOW_NOT_EDITABLE","Chỉ DRAFT được kích hoạt.");bindMap(target,null);var result=validation(target);
    if(!result.valid())throw error(409,"WORKFLOW_VALIDATION_FAILED",result.issues().getFirst().message());
    for(var w:lineage)if(w.getStatus()==WorkflowStatus.ACTIVE){w.setStatus(WorkflowStatus.INACTIVE);w.setUpdatedAt(now());w.setUpdatedBy(access.account(accountId));workflows.saveAndFlush(w);}
    target.setStatus(WorkflowStatus.ACTIVE);target.setUpdatedAt(now());target.setUpdatedBy(access.account(accountId));return view(workflows.saveAndFlush(target),true);
@@ -183,7 +186,7 @@ public class WorkflowService {
  @Transactional public WorkflowView archive(Long accountId,Long houseId,Long workflowId){access.owner(accountId,houseId);var w=locked(houseId,workflowId);if(w.getStatus()!=WorkflowStatus.INACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ INACTIVE được lưu trữ.");w.setStatus(WorkflowStatus.ARCHIVED);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
  public Capabilities capabilities(){return new Capabilities(Map.of("stepType","NAVIGATE","actions",List.of("MOVE_TO_POINT","PATROL_ZONE","DOCK"),"maxSpeedMps",0.20),List.copyOf(TYPES),List.copyOf(SOURCES),List.copyOf(SCOPES),"1",capabilities.catalog());}
 
- private ValidationView validation(Workflow w){var issues=new ArrayList<ValidationIssue>();RobotMap map=maps.findByHouseHouseId(w.getHouse().getHouseId()).orElse(null);if(map==null||!"READY".equals(map.getStatus()))issues.add(issue("map","WORKFLOW_MAP_NOT_FOUND","Nhà cần có Map READY."));
+ private ValidationView validation(Workflow w){var issues=new ArrayList<ValidationIssue>();RobotMap map=w.getMap()!=null?w.getMap():activeMaps.find(w.getHouse().getHouseId()).orElse(null);if(map==null||!"READY".equals(map.getStatus()))issues.add(issue("map","WORKFLOW_MAP_NOT_FOUND","Workflow cần Map READY (Map gắn với Workflow hoặc Map đang dùng của House)."));
    var ts=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(w.getWorkflowId());if(ts.stream().noneMatch(t->t.getStatus()==DefinitionStatus.ENABLED))issues.add(issue("tasks","WORKFLOW_VALIDATION_FAILED","Workflow cần ít nhất một Task ENABLED."));checkSequence(ts.stream().map(WorkflowTask::getSequenceNo).toList(),"tasks",issues);
    var tree=new LinkedHashMap<Long,List<TaskStep>>();var executionOrder=new HashMap<Long,Integer>();var sequence=new ArrayList<StepView>();int rank=0;
    for(var t:ts){var ss=steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(t.getWorkflowTaskId());tree.put(t.getWorkflowTaskId(),ss);if(t.getStatus()==DefinitionStatus.ENABLED)for(var s:ss)if(s.getStatus()==DefinitionStatus.ENABLED){executionOrder.put(s.getTaskStepId(),rank++);sequence.add(step(s));}}
@@ -209,6 +212,20 @@ public class WorkflowService {
  private void range(Map<String,Object> c,String key,double min,double max,String path,List<ValidationIssue> issues,boolean required){Object v=c.get(key);if(v==null){if(required)issues.add(issue(path,"WORKFLOW_STATIC_CONFIG_INVALID",key+" là bắt buộc."));return;}if(!(v instanceof Number n)||!Double.isFinite(n.doubleValue())||n.doubleValue()<min||n.doubleValue()>max)issues.add(issue(path+"."+key,"WORKFLOW_STATIC_CONFIG_INVALID",key+" không hợp lệ."));}
  private void checkSequence(List<Integer> values,String path,List<ValidationIssue> issues){for(int i=0;i<values.size();i++)if(values.get(i)==null||values.get(i)!=i+1){issues.add(issue(path,"WORKFLOW_VALIDATION_FAILED","sequenceNo phải liên tục từ 1."));break;}}
 
+ private static Long mapId(Workflow w){return w.getMap()==null?null:w.getMap().getMapId();}
+ /**
+  * An explicit mapId must be a Map of the same House. Without one the current Map stays; a still unbound workflow with
+  * a NAVIGATE step is bound to the House Active Map (if any), so endpointKey/zoneKey never resolve on an arbitrary Map.
+  */
+ private void bindMap(Workflow w,Long mapId){
+   Long houseId=w.getHouse().getHouseId();
+   if(mapId!=null){w.setMap(maps.findByMapIdAndHouseHouseId(mapId,houseId).orElseThrow(()->error(404,"MAP_NOT_FOUND","Map không thuộc House.")));return;}
+   if(w.getMap()!=null||w.getWorkflowId()==null||!navigates(w.getWorkflowId()))return;
+   activeMaps.find(houseId).ifPresent(w::setMap);
+ }
+ private boolean navigates(Long workflowId){
+   return steps.findByWorkflowTaskWorkflowWorkflowIdOrderByWorkflowTaskSequenceNoAscSequenceNoAsc(workflowId).stream().anyMatch(s->"NAVIGATE".equals(s.getStepType()));
+ }
  private void write(Workflow w,WorkflowWrite b){w.setWorkflowName(b.name());w.setDescription(b.description());w.setTemplate(b.template());w.setVariableContract(normalize(b.variableContract(),32768,"variableContract"));}
  private void write(WorkflowTask t,TaskWrite b){t.setTaskName(b.name());t.setTaskType(b.taskType());t.setDescription(b.description());t.setRequired(b.required());t.setStatus(b.status());}
  private void write(TaskStep s,StepWrite b){if("CAPTURE_MEDIA".equalsIgnoreCase(b.action()))throw error(400,"WORKFLOW_ACTION_RETIRED","Use independent capture requests.");s.setStepName(b.name());s.setStepType(b.stepType());s.setAction(b.action());s.setDescription(b.description());s.setTimeoutSeconds(b.timeoutSeconds());s.setRetryCount(b.retryCount());s.setRetryDelaySeconds(b.retryDelaySeconds());s.setStatus(b.status());s.setConditionExpression(null);s.setStaticConfig(normalize(b.staticConfig(),16384,"staticConfig"));s.setInputContract(normalize(b.inputContract(),32768,"inputContract"));s.setOutputMapping(normalize(b.outputMapping(),16384,"outputMapping"));}
@@ -225,12 +242,12 @@ public class WorkflowService {
  private WorkflowTask task(Long w,Long t){return tasks.findByWorkflowWorkflowIdAndWorkflowTaskId(w,t).orElseThrow(()->error(404,"WORKFLOW_TASK_NOT_FOUND","Không tìm thấy Task trong Workflow."));}
  private TaskStep step(Long t,Long s){return steps.findByWorkflowTaskWorkflowTaskIdAndTaskStepId(t,s).orElseThrow(()->error(404,"WORKFLOW_STEP_NOT_FOUND","Không tìm thấy Step trong Task."));}
  private WorkflowView view(Workflow w,boolean tree){
-    if(!tree)return new WorkflowView(w.getWorkflowId(),w.getHouse().getHouseId(),w.getWorkflowKey(),w.getVersionNo(),w.getPreviousWorkflow()==null?null:w.getPreviousWorkflow().getWorkflowId(),w.getWorkflowName(),w.getDescription(),w.getStatus(),w.getTemplate(),read(w.getVariableContract()),w.getCreatedBy()==null?null:w.getCreatedBy().getAccountId(),w.getUpdatedBy()==null?null:w.getUpdatedBy().getAccountId(),w.getCreatedAt(),w.getUpdatedAt(),List.of());
+    if(!tree)return new WorkflowView(w.getWorkflowId(),w.getHouse().getHouseId(),w.getWorkflowKey(),w.getVersionNo(),w.getPreviousWorkflow()==null?null:w.getPreviousWorkflow().getWorkflowId(),w.getWorkflowName(),w.getDescription(),w.getStatus(),w.getTemplate(),read(w.getVariableContract()),w.getCreatedBy()==null?null:w.getCreatedBy().getAccountId(),w.getUpdatedBy()==null?null:w.getUpdatedBy().getAccountId(),w.getCreatedAt(),w.getUpdatedAt(),List.of(),mapId(w));
     var taskList=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(w.getWorkflowId());
     var allSteps=steps.findByWorkflowTaskWorkflowWorkflowIdOrderByWorkflowTaskSequenceNoAscSequenceNoAsc(w.getWorkflowId());
     var stepsByTask=allSteps.stream().collect(java.util.stream.Collectors.groupingBy(s->s.getWorkflowTask().getWorkflowTaskId(),java.util.LinkedHashMap::new,java.util.stream.Collectors.toList()));
     var tv=taskList.stream().map(t->new TaskView(t.getWorkflowTaskId(),t.getTaskName(),t.getTaskType(),t.getDescription(),t.getSequenceNo(),t.getRequired(),t.getStatus(),stepsByTask.getOrDefault(t.getWorkflowTaskId(),List.of()).stream().map(this::step).toList())).toList();
-    return new WorkflowView(w.getWorkflowId(),w.getHouse().getHouseId(),w.getWorkflowKey(),w.getVersionNo(),w.getPreviousWorkflow()==null?null:w.getPreviousWorkflow().getWorkflowId(),w.getWorkflowName(),w.getDescription(),w.getStatus(),w.getTemplate(),read(w.getVariableContract()),w.getCreatedBy()==null?null:w.getCreatedBy().getAccountId(),w.getUpdatedBy()==null?null:w.getUpdatedBy().getAccountId(),w.getCreatedAt(),w.getUpdatedAt(),tv);
+    return new WorkflowView(w.getWorkflowId(),w.getHouse().getHouseId(),w.getWorkflowKey(),w.getVersionNo(),w.getPreviousWorkflow()==null?null:w.getPreviousWorkflow().getWorkflowId(),w.getWorkflowName(),w.getDescription(),w.getStatus(),w.getTemplate(),read(w.getVariableContract()),w.getCreatedBy()==null?null:w.getCreatedBy().getAccountId(),w.getUpdatedBy()==null?null:w.getUpdatedBy().getAccountId(),w.getCreatedAt(),w.getUpdatedAt(),tv,mapId(w));
  }
  private TaskView task(WorkflowTask t,boolean children){return new TaskView(t.getWorkflowTaskId(),t.getTaskName(),t.getTaskType(),t.getDescription(),t.getSequenceNo(),t.getRequired(),t.getStatus(),children?steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(t.getWorkflowTaskId()).stream().map(this::step).toList():List.of());}
  private StepView step(TaskStep s){return new StepView(s.getTaskStepId(),s.getStepName(),s.getStepType(),s.getAction(),s.getDescription(),s.getSequenceNo(),s.getTimeoutSeconds(),s.getRetryCount(),s.getRetryDelaySeconds(),s.getStatus(),read(s.getStaticConfig()),read(s.getInputContract()),read(s.getOutputMapping()));}

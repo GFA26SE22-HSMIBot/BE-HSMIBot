@@ -42,4 +42,12 @@ public class House extends AuditableEntity {
 
     @Column(name = "status")
     private String status;
+
+    /** The Map the House's Robot navigates on; changed only by a Robot-confirmed activation. Same House (composite FK). */
+    @Column(name = "active_map_id")
+    private Long activeMapId;
+
+    /** The Active Map before the last activation; the rollback target. */
+    @Column(name = "previous_active_map_id")
+    private Long previousActiveMapId;
 }

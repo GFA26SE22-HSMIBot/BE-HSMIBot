@@ -22,6 +22,7 @@ public class MqttContract {
     private static final Set<String> LOCALIZATION = Set.of("status","startPose","amcl","ageMs","covariance");
     private static final Set<String> MODE = Set.of("mode","state","activeMap","previousMap","maps","lastRequestId","lastResult","ageMs");
     public static final String MAP_STEM = "[A-Za-z][A-Za-z0-9_-]{0,63}";
+    public static final String SHA256 = "[0-9a-f]{64}";
     public static final int MODE_MAPS_MAX = 32;
     public static final double COVARIANCE_MAX = 100;
     public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION",
@@ -289,7 +290,8 @@ public class MqttContract {
         if (n.has("mode")) {
             var mode = n.path("mode"); var maps = mode.path("maps");
             // Display and admission hint only: the Robot Mode Manager stays the authority for its mode.
-            if (!mode.isNull() && (!mode.isObject() || !mode.propertyNames().equals(MODE)
+            if (!mode.isNull() && (!mode.isObject() || !modeFields(mode.propertyNames())
+                    || mode.has("activeMapSha256") && !nullableMatch(mode.path("activeMapSha256"), SHA256)
                     || !text(mode.path("mode"), Set.of("NAVIGATION","MAPPING"))
                     || !text(mode.path("state"), Set.of("ACTIVE","SWITCHING","FAILED"))
                     || !nullableMatch(mode.path("activeMap"), MAP_STEM) || !nullableMatch(mode.path("previousMap"), MAP_STEM)
@@ -337,6 +339,12 @@ public class MqttContract {
     }
     private static boolean text(JsonNode v, Set<String> allowed) {
         return v.isTextual() && allowed.contains(v.asText());
+    }
+    /** activeMapSha256 is optional so an older Robot's mode stays valid. */
+    private static boolean modeFields(java.util.Collection<String> names) {
+        var rest = new java.util.HashSet<>(names);
+        rest.remove("activeMapSha256");
+        return rest.equals(MODE);
     }
     /** Exactly the required envelope, plus any subset of the optional keys a newer Robot may add. */
     private static boolean telemetryFields(java.util.Collection<String> names) {

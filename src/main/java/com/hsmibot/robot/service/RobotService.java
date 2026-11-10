@@ -1,7 +1,6 @@
 package com.hsmibot.robot.service;
 
 import com.hsmibot.house.service.HouseAccess;
-import com.hsmibot.mapping.repository.MapRepository;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -27,14 +26,13 @@ public class RobotService {
             @Schema(example="HSMIBot phòng khách") String robotName, @Schema(example="HSMI-PI5-0001") String serialNumber,
             @Schema(example="HSMIBot-MK1", nullable=true) String model,
             @Schema(description="ONLINE/OFFLINE do telemetry cập nhật", example="OFFLINE") String status,
-            @Schema(description="Map READY của House tại thời điểm tạo", example="3", nullable=true) Long currentMapId,
+            @Schema(description="Map đang dùng (Active Map) của House; Robot không sở hữu Map riêng. Giữ tên trường để tương thích", example="3", nullable=true) Long currentMapId,
             @Schema(nullable=true) LocalDateTime lastSeenAt) {}
 
     private final RobotRepository robots;
-    private final MapRepository maps;
     private final HouseAccess access;
-    public RobotService(RobotRepository robots, MapRepository maps, HouseAccess access) {
-        this.robots = robots; this.maps = maps; this.access = access;
+    public RobotService(RobotRepository robots, HouseAccess access) {
+        this.robots = robots; this.access = access;
     }
 
     @Transactional
@@ -48,7 +46,6 @@ public class RobotService {
         r.setHouse(house); r.setRobotName(body.robotName().trim()); r.setSerialNumber(serial);
         r.setModel(body.model() == null || body.model().isBlank() ? null : body.model().trim());
         r.setStatus("OFFLINE");
-        maps.findByHouseHouseId(houseId).filter(m -> "READY".equals(m.getStatus())).ifPresent(r::setCurrentMap);
         return view(robots.saveAndFlush(r));
     }
 
@@ -60,6 +57,6 @@ public class RobotService {
 
     private View view(Robot r) {
         return new View(r.getRobotId(), r.getHouse().getHouseId(), r.getRobotName(), r.getSerialNumber(), r.getModel(),
-                r.getStatus(), r.getCurrentMap() == null ? null : r.getCurrentMap().getMapId(), r.getLastSeenAt());
+                r.getStatus(), r.getHouse().getActiveMapId(), r.getLastSeenAt());
     }
 }

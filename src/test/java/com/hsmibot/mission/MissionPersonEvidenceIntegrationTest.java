@@ -87,7 +87,7 @@ class MissionPersonEvidenceIntegrationTest {
    var m=new RobotMap();m.setHouse(h);m.setMapName("Classroom");m.setStatus("READY");m.setRobotMapKey("map_"+UUID.randomUUID());m.setFrameId("map");
    m.setResolution(BigDecimal.ONE);m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);m.setWidth(20);m.setHeight(20);
    m.setOriginYaw(BigDecimal.ZERO);m.setBundleKey(UUID.randomUUID().toString());maps.saveAndFlush(m);
-   var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
+   var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());houses.findById(house).ifPresent(x->{x.setActiveMapId(m.getMapId());houses.saveAndFlush(x);});robot=robots.saveAndFlush(r).getRobotId();
    // The registered gallery: one ACTIVE profile with one stored image of "Anna" (the Owner member).
    var p=new FaceProfile();p.setHouseMember(member);p.setStatus(FaceStatus.ACTIVE);p.setCreatedAt(LocalDateTime.now());p.setUpdatedAt(LocalDateTime.now());profile=profiles.saveAndFlush(p).getFaceProfileId();
    var i=new FaceImage();i.setProfile(p);i.setStorageKey("gallery-"+UUID.randomUUID());i.setContentType("image/jpeg");i.setSizeBytes(1);i.setWidth(200);i.setHeight(200);

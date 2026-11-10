@@ -2,8 +2,6 @@ package com.hsmibot.robot.entity;
 
 import com.hsmibot.common.entity.AuditableEntity;
 import com.hsmibot.house.entity.House;
-import com.hsmibot.mapping.entity.RobotMap;
-import com.hsmibot.mapping.entity.Zone;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -65,14 +63,6 @@ public class Robot extends AuditableEntity {
 
     @Column(name = "battery_voltage")
     private BigDecimal batteryVoltage;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "current_map_id")
-    private RobotMap currentMap;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "current_zone_id")
-    private Zone currentZone;
 
     @Column(name = "last_position_x")
     private BigDecimal lastPositionX;

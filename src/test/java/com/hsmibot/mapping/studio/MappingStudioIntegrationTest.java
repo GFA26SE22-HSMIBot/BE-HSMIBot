@@ -44,7 +44,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/** H2 + MockMvc + MQTT wire double: telemetry mode gating, Mapping Studio OPERATIONs, Gateway preview ingest and promote. */
+/** H2 + MockMvc + MQTT wire double: telemetry mode gating, Mapping Studio OPERATIONs, Gateway preview ingest and register. */
 @SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false",
     "app.robot.gateway.shared-secret=mapping-test-key"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
@@ -77,7 +77,7 @@ class MappingStudioIntegrationTest {
    z.setBoundaryData("[{\"x\":2,\"y\":2},{\"x\":3,\"y\":2},{\"x\":3,\"y\":3},{\"x\":2,\"y\":3}]");zones.saveAndFlush(z);
    var e=new Endpoint();e.setMap(m);e.setEndpointKey("EP_DOOR");e.setEndpointName("Cửa");e.setEndpointType("WAYPOINT");e.setFrameId("map");e.setStatus("ACTIVE");
    e.setPositionX(new BigDecimal("1.4"));e.setPositionY(new BigDecimal("2.0"));e.setOrientation(new BigDecimal("0.5"));endpoints.saveAndFlush(e);
-   var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
+   var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());houses.findById(house).ifPresent(x->{x.setActiveMapId(m.getMapId());houses.saveAndFlush(x);});robot=robots.saveAndFlush(r).getRobotId();
    var w=new Workflow();w.setHouse(h);w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Go to door");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(Map.of());workflow=workflows.saveAndFlush(w).getWorkflowId();
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Move");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);tasks.saveAndFlush(t);
    var s=new TaskStep();s.setWorkflowTask(t);s.setSequenceNo(1);s.setStepName("Move to door");s.setStepType("NAVIGATE");s.setAction("MOVE_TO_POINT");s.setStatus(DefinitionStatus.ENABLED);
@@ -131,7 +131,7 @@ class MappingStudioIntegrationTest {
  @Test void telemetryModeIsExposedAndGatesMissionDirectGoalAndLocalization() throws Exception{
   mode(MAPPING);
   var view=data(as(owner,get("/api/robots/"+robot+"/status")).andExpect(status().isOk())).path("mode");
-  assertThat(view.propertyNames()).containsExactlyInAnyOrder("mode","state","activeMap","previousMap","maps","lastRequestId","lastResult","ageMs","live");
+  assertThat(view.propertyNames()).containsExactlyInAnyOrder("mode","state","activeMap","activeMapSha256","previousMap","maps","lastRequestId","lastResult","ageMs","live");
   assertThat(view.path("mode").asText()).isEqualTo("MAPPING");assertThat(view.path("live").asBoolean()).isTrue();
   assertThat(view.path("maps").get(0).asText()).isEqualTo("map_apartment_20261104");
   assertThat(data(as(owner,get("/api/houses/"+house+"/robots/status"))).get(0).path("mode").path("state").asText()).isEqualTo("ACTIVE");
@@ -175,8 +175,6 @@ class MappingStudioIntegrationTest {
   post(member,"/mapping/start",null).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HOUSE_OWNER_REQUIRED"));
   var queued=missions.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
   post(owner,"/mapping/start",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROBOT_BUSY"));
-  post(owner,"/maps/apply","{\"name\":\"home_20261110\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROBOT_BUSY"));
-  post(owner,"/maps/rollback",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROBOT_BUSY"));
   execution.cancel(owner,queued,null);
   doReturn(true).when(teleop).controlActive(robot);
   post(owner,"/mapping/start",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TELEOP_ACTIVE"));
@@ -216,15 +214,33 @@ class MappingStudioIntegrationTest {
   post(owner,"/mapping/stop",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROBOT_MODE_MAPPING"));
  }
 
- @Test void applyAndRollbackPublishAndShareTheRequestRegistry() throws Exception{
+ Long secondMap(String key){
+  return new TransactionTemplate(manager).execute(tx->{
+   var m=new RobotMap();m.setHouse(houses.findById(house).orElseThrow());m.setMapName(key);m.setStatus("READY");m.setRobotMapKey(key);m.setFrameId("map");
+   m.setResolution(new BigDecimal("0.05"));m.setOriginX(BigDecimal.ZERO);m.setOriginY(BigDecimal.ZERO);m.setWidth(10);m.setHeight(10);m.setOriginYaw(BigDecimal.ZERO);
+   m.setBundleKey(UUID.randomUUID().toString());m.setImageSha256("a".repeat(64));return maps.saveAndFlush(m).getMapId();
+  });
+ }
+
+ /** The T06 robot-scoped paths delegate to the House activation by robotMapKey and keep the request registry shape. */
+ @Test void applyAndRollbackDelegateToHouseActivationAndShareTheRequestRegistry() throws Exception{
+  secondMap("home_20261110");
   mode(NAVIGATION);
   post(owner,"/maps/apply","{\"name\":\"Bad\"}").andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("MAP_NAME_INVALID"));
-  post(owner,"/maps/apply","{\"name\":\"not_in_catalog\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_NOT_FOUND"));
+  post(owner,"/maps/apply","{\"name\":\"not_in_house\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_NOT_FOUND"));
+  post(owner,"/maps/apply","{\"name\":\"map_apartment_20261104\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_ALREADY_ACTIVE"));
+  post(owner,"/maps/rollback",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NO_PREVIOUS_MAP"));
+  post(member,"/maps/rollback",null).andExpect(status().isForbidden());
+  mode(MAPPING);
+  post(owner,"/maps/apply","{\"name\":\"home_20261110\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROBOT_MODE_MAPPING"));
+  mode(NAVIGATION);
   var view=data(post(owner,"/maps/apply","{\"name\":\"home_20261110\"}").andExpect(status().isAccepted()));
+  assertThat(view.propertyNames()).containsExactlyInAnyOrder("requestId","operation","status","code","sentAt","observedAt");
   assertThat(view.path("operation").asText()).isEqualTo("APPLY_MAP");
   var n=lastOperation();
   assertThat(n.path("operation").asText()).isEqualTo("APPLY_MAP");
-  assertThat(n.path("params").propertyNames()).containsExactly("name");assertThat(n.path("params").path("name").asText()).isEqualTo("home_20261110");
+  assertThat(n.path("params").propertyNames()).containsExactlyInAnyOrder("name","imageSha256");
+  assertThat(n.path("params").path("name").asText()).isEqualTo("home_20261110");assertThat(n.path("params").path("imageSha256").asText()).isEqualTo("a".repeat(64));
   var id=view.path("requestId").asText();
   inbound.accept(settings.operationAcks(),("{\"schemaVersion\":2,\"type\":\"OPERATION_ACK\",\"robotId\":\"hsmibot\",\"requestId\":\""+id+"\",\"operation\":\"APPLY_MAP\","
    +"\"accepted\":true,\"status\":\"MAP_APPLY_REQUESTED\",\"observedAt\":\"2026-11-10T12:00:00.300Z\"}").getBytes(),false,1,wire);
@@ -232,17 +248,8 @@ class MappingStudioIntegrationTest {
    .andExpect(jsonPath("$.data.status").value("ACCEPTED")).andExpect(jsonPath("$.data.code").value("MAP_APPLY_REQUESTED"))
    .andExpect(jsonPath("$.data.operation").value("APPLY_MAP"));
   verify(realtime).operationAck(eq(house),eq(robot),eq(id),eq("APPLY_MAP"),eq(true),eq("MAP_APPLY_REQUESTED"),any());
-
-  post(owner,"/maps/rollback",null).andExpect(status().isAccepted()).andExpect(jsonPath("$.data.operation").value("ROLLBACK_MAP"));
-  assertThat(lastOperation().path("params").isEmpty()).isTrue();
-  mode(mode("NAVIGATION","ACTIVE","map_apartment_20261104",null,"[\"map_apartment_20261104\"]"));
-  post(owner,"/maps/rollback",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NO_PREVIOUS_MAP"));
-  mode(MAPPING);
-  post(owner,"/maps/apply","{\"name\":\"map_apartment_20261104\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROBOT_MODE_MAPPING"));
-  post(member,"/maps/rollback",null).andExpect(status().isForbidden());
-  mode(null);
-  // Older Robot: the Robot checks its own catalog.
-  post(owner,"/maps/apply","{\"name\":\"anything_goes\"}").andExpect(status().isAccepted());
+  post(owner,"/maps/apply","{\"name\":\"home_20261110\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ACTIVATION_PENDING"));
+  assertThat(houses.findById(house).orElseThrow().getActiveMapId()).as("unchanged until the Robot confirms").isEqualTo(map);
  }
 
  @Test void gatewayPreviewIngestAuthValidationStaleAndPngOutput() throws Exception{
@@ -311,30 +318,22 @@ class MappingStudioIntegrationTest {
   assertThat(list.get(0).path("width").asInt()).isEqualTo(6);assertThat(list.get(0).path("originY").asDouble()).isEqualTo(-7.5);
  }
 
- @Test void promoteRefusesAnUndeletableMapUnchangedThenReplacesItAtomically() throws Exception{
+ @Test void registerAddsANewMapAndPromoteIsOnlyAnAlias() throws Exception{
   upload("/saved-maps/home_20261110",KEY,query(3,6,4),PGM,pgm(6,4,255)).andExpect(status().isNoContent());
-  post(member,"/mapping/saved-maps/home_20261110/promote",null).andExpect(status().isForbidden());
-  post(owner,"/mapping/saved-maps/unknown_map/promote",null).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("SAVED_MAP_NOT_FOUND"));
-  post(owner,"/mapping/saved-maps/home_20261110/promote",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_IN_USE"));
-  assertThat(maps.findById(map)).as("refused delete leaves the old Map").isPresent();
+  post(member,"/mapping/saved-maps/home_20261110/register",null).andExpect(status().isForbidden());
+  post(owner,"/mapping/saved-maps/unknown_map/register",null).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("SAVED_MAP_NOT_FOUND"));
   var queued=missions.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
-  post(owner,"/mapping/saved-maps/home_20261110/promote",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROBOT_BUSY"));
+  var view=data(post(owner,"/mapping/saved-maps/home_20261110/register",null).andExpect(status().isOk()));
   execution.cancel(owner,queued,null);
-
-  new TransactionTemplate(manager).executeWithoutResult(tx->{
-   zones.deleteAll(zones.findByMapMapIdOrderByZoneId(map));endpoints.deleteAll(endpoints.findByMapMapIdOrderByEndpointId(map));
-   robots.findById(robot).orElseThrow().setCurrentMap(null);
-  });
-  var view=data(post(owner,"/mapping/saved-maps/home_20261110/promote",null).andExpect(status().isOk()));
   assertThat(view.path("robotMapKey").asText()).isEqualTo("home_20261110");assertThat(view.path("mapName").asText()).isEqualTo("home_20261110");
   assertThat(view.path("status").asText()).isEqualTo("READY");assertThat(view.path("width").asInt()).isEqualTo(6);assertThat(view.path("height").asInt()).isEqualTo(4);
   assertThat(view.path("resolution").asDouble()).isEqualTo(0.05);assertThat(view.path("originX").asDouble()).isEqualTo(-10.0);assertThat(view.path("originY").asDouble()).isEqualTo(-7.5);
+  assertThat(view.path("imageSha256").asText()).isEqualTo(com.hsmibot.mapping.service.ActiveMaps.sha256(pgm(6,4,255)));
   Long newMap=view.path("mapId").asLong();
-  assertThat(maps.findById(map)).isEmpty();
-  assertThat(maps.findByHouseHouseId(house).orElseThrow().getMapId()).isEqualTo(newMap);
+  assertThat(maps.findById(map)).as("never deletes the old Map").isPresent();
+  assertThat(zones.findByMapMapIdOrderByZoneId(map)).hasSize(1);assertThat(endpoints.findByMapMapIdOrderByEndpointId(map)).hasSize(1);
   assertThat(zones.findByMapMapIdOrderByZoneId(newMap)).isEmpty();assertThat(endpoints.findByMapMapIdOrderByEndpointId(newMap)).isEmpty();
-  Long assigned=new TransactionTemplate(manager).execute(tx->robots.findById(robot).orElseThrow().getCurrentMap().getMapId());
-  assertThat(assigned).isEqualTo(newMap);
+  assertThat(houses.findById(house).orElseThrow().getActiveMapId()).as("registering never activates").isEqualTo(map);
   @SuppressWarnings("unchecked") ArgumentCaptor<Map<String,byte[]>> files=ArgumentCaptor.forClass(Map.class);
   verify(storage).write(files.capture());
   assertThat(files.getValue()).containsKeys("map.pgm","map.yaml","endpoints.yaml","zones.yaml","map.png");
@@ -342,11 +341,15 @@ class MappingStudioIntegrationTest {
   assertThat(new String(files.getValue().get("map.yaml"),StandardCharsets.UTF_8)).isEqualTo(
    "image: home_20261110.pgm\nmode: trinary\nresolution: 0.05\norigin: [-10.0, -7.5, 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n");
   assertThat(new String(files.getValue().get("endpoints.yaml"),StandardCharsets.UTF_8)).isEqualTo("map_id: home_20261110\nendpoints: {}\n");
-  verify(storage,timeout(2000)).delete(anyString());
+  verify(storage,never()).delete(anyString());
+  post(owner,"/mapping/saved-maps/home_20261110/register",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_KEY_EXISTS"));
+  upload("/saved-maps/home_20261111",KEY,query(4,6,4),PGM,pgm(6,4,255)).andExpect(status().isNoContent());
+  var alias=data(post(owner,"/mapping/saved-maps/home_20261111/promote",null).andExpect(status().isOk()));
+  assertThat(maps.findByHouseHouseIdOrderByMapId(house)).extracting(RobotMap::getMapId).containsExactly(map,newMap,alias.path("mapId").asLong());
   mode(NAVIGATION);
   var status=data(as(owner,get(base()+"/mapping/status")));
-  assertThat(status.path("houseMap").path("robotMapKey").asText()).isEqualTo("home_20261110");
-  assertThat(status.path("mapMismatch").asBoolean()).as("Robot still runs the old map").isTrue();
+  assertThat(status.path("houseMap").path("robotMapKey").asText()).isEqualTo("map_apartment_20261104");
+  assertThat(status.path("mapMismatch").asBoolean()).isFalse();
  }
 
  @Test void openApiDocumentsTheMappingStudioOperations() throws Exception{
@@ -359,6 +362,8 @@ class MappingStudioIntegrationTest {
   assertThat(paths.path(b+"/mapping/preview").path("get").path("operationId").asText()).isEqualTo("getRobotMappingPreview");
   assertThat(paths.path(b+"/mapping/saved-maps").path("get").path("operationId").asText()).isEqualTo("listRobotSavedMaps");
   assertThat(paths.path(b+"/mapping/saved-maps/{name}/promote").path("post").path("operationId").asText()).isEqualTo("promoteRobotSavedMap");
+  assertThat(paths.path(b+"/mapping/saved-maps/{name}/promote").path("post").path("deprecated").asBoolean()).isTrue();
+  assertThat(paths.path(b+"/mapping/saved-maps/{name}/register").path("post").path("operationId").asText()).isEqualTo("registerRobotSavedMap");
   assertThat(paths.path(b+"/maps/apply").path("post").path("operationId").asText()).isEqualTo("applyRobotMap");
   assertThat(paths.path(b+"/maps/rollback").path("post").path("operationId").asText()).isEqualTo("rollbackRobotMap");
   var g="/api/gateway/robots/{robotId}/mapping";

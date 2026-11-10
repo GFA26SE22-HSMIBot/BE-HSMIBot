@@ -24,13 +24,44 @@ public final class MappingDtos {
    @Schema(description="Mét/pixel") BigDecimal resolution,@Schema(description="Gốc X mét") BigDecimal originX,
    @Schema(description="Gốc Y mét") BigDecimal originY,@Schema(description="Góc gốc radian") BigDecimal originYaw,
    @Schema(description="Chiều rộng pixel") Integer width,@Schema(description="Chiều cao pixel") Integer height,
-   @Schema(description="Đường dẫn API cần Bearer, không phải URL public") String imageUrl) {}
+   @Schema(description="Đường dẫn API cần Bearer, không phải URL public") String imageUrl,
+   @Schema(description="SHA-256 (hex thường) của PGM đã lưu; Robot kiểm tra khi APPLY_MAP. null khi chưa đọc được file của Map cũ",example="9f2c4e0a1b3d5f7092a4c6e8b0d2f4a6c8e0a2b4d6f8091a3c5e7f9b1d3f5a7c",nullable=true) String imageSha256) {}
+ @Schema(name="HouseMapView",description="Một Map của House kèm trạng thái đang dùng và số lượng dữ liệu cấu hình")
+ public record HouseMapView(@Schema(example="101") Long mapId,@Schema(example="10") Long houseId,
+   @Schema(example="Tầng 1") String mapName,@Schema(description="Tên map (YAML stem) trên Robot, duy nhất trong House",example="home_20261110") String robotMapKey,
+   @Schema(example="map") String frameId,@Schema(allowableValues={"READY","INACTIVE"},example="READY") String status,
+   @Schema(example="0.05") BigDecimal resolution,@Schema(example="-10.0") BigDecimal originX,@Schema(example="-10.0") BigDecimal originY,
+   @Schema(example="0") BigDecimal originYaw,@Schema(example="384") Integer width,@Schema(example="384") Integer height,
+   @Schema(example="/api/maps/101/image") String imageUrl,
+   @Schema(description="SHA-256 PGM; null khi chưa biết",nullable=true) String imageSha256,
+   @Schema(description="Là Map đang dùng (Active Map) của House",example="true") boolean active,
+   @Schema(description="Là Map trước đó (đích rollback)",example="false") boolean previousActive,
+   @Schema(example="3") long zoneCount,@Schema(example="5") long endpointCount,@Schema(example="1") long groupCount) {}
+ @Schema(name="HouseMapListResponse",description="Envelope danh sách Map của House")
+ public record HouseMapListResponse(List<HouseMapView> data) {}
+ @Schema(name="HouseMapResponse",description="Envelope một Map của House")
+ public record HouseMapResponse(HouseMapView data) {}
+ @Schema(name="MapActivationPending",description="Yêu cầu kích hoạt gần nhất (chỉ trong bộ nhớ; mất khi Backend khởi động lại)")
+ public record ActivationPending(@Schema(description="Map đích",example="102") Long mapId,
+   @Schema(description="requestId OPERATION APPLY_MAP",example="3f0c2a8e-6b1d-4c1e-9a55-0d7f1d7f6a01") String requestId,
+   @Schema(description="PENDING: chờ telemetry xác nhận; CONFIRMED: đã đổi Map đang dùng; FAILED: Robot từ chối/thất bại; EXPIRED: không xác nhận trong 180 giây",
+     allowableValues={"PENDING","CONFIRMED","FAILED","EXPIRED"},example="PENDING") String status,
+   @Schema(description="Mã từ OPERATION_ACK hoặc lastResult telemetry; null khi chưa có",example="MAP_APPLY_REQUESTED",nullable=true) String code,
+   @Schema(description="UTC") java.time.Instant sentAt) {}
+ @Schema(name="MapActivationView",description="Map đang dùng của House, yêu cầu kích hoạt gần nhất và map Robot đang báo")
+ public record ActivationView(@Schema(example="101",nullable=true) Long activeMapId,@Schema(example="100",nullable=true) Long previousActiveMapId,
+   @Schema(nullable=true) ActivationPending pending,
+   @Schema(description="mode.activeMap của telemetry còn mới; null khi không có",example="home_20261110",nullable=true) String robotActiveMap,
+   @Schema(description="mode.activeMapSha256 của telemetry còn mới; null khi không có",nullable=true) String robotActiveMapSha256,
+   @Schema(description="true khi Robot báo đúng robotMapKey (và SHA-256 nếu cả hai đều biết) của Map đang dùng; false khi khác hoặc không có telemetry mode còn mới",example="true") boolean consistent) {}
+ @Schema(name="MapActivationResponse",description="Envelope trạng thái kích hoạt Map")
+ public record ActivationResponse(ActivationView data) {}
  public enum MapLifecycleStatus { READY, INACTIVE }
  @Schema(name="MapStatusRequest",description="Chuyển Map sang trạng thái INACTIVE; không tự xóa dữ liệu lịch sử")
  public record MapStatusWrite(
    @NotNull @Schema(description="Trạng thái đích; hiện hỗ trợ INACTIVE",example="INACTIVE",allowableValues={"INACTIVE"}) MapLifecycleStatus status,
    @Schema(description="Tự động vô hiệu hóa các Zone ACTIVE cùng Map",example="true",defaultValue="true") Boolean deactivateZones,
-   @Schema(description="Bỏ gán Map khỏi Robot không có Mission hoạt động",example="false",defaultValue="false") Boolean detachInactiveRobots) {}
+   @Schema(description="Xác nhận vô hiệu hóa Map đang dùng của House có Robot (nếu không: 409 MAP_ROBOT_ASSIGNED). Map đang dùng không bị đổi; Robot không điều hướng được (ROBOT_MAP_UNAVAILABLE) tới khi kích hoạt Map khác",example="false",defaultValue="false") Boolean detachInactiveRobots) {}
  @Schema(name="MapDependencyReference")
  public record DependencyReference(@Schema(example="ROBOT") String type,@Schema(example="21") Long id,@Schema(example="Patrol-01") String name,@Schema(example="ONLINE") String status) {}
  @Schema(name="MapDependencies")
@@ -40,10 +71,11 @@ public final class MappingDtos {
    @Schema(description="Endpoint ACTIVE",example="2") long activeEndpointCount,
    @Schema(description="Tổng số Group",example="1") long groupCount,
    @Schema(description="Group ACTIVE",example="1") long activeGroupCount,
-   @Schema(description="Robot đang tham chiếu current_map_id",example="1") long robotCount,
-   @Schema(description="Mission ở trạng thái đang thực thi hoặc chưa kết thúc an toàn",example="0") long activeMissionCount,
+   @Schema(description="Robot của House khi Map là Map đang dùng; 0 với Map khác",example="1") long robotCount,
+   @Schema(description="Mission đang thực thi trên Map: Workflow gắn Map này, hoặc Robot của House khi Map đang dùng",example="0") long activeMissionCount,
    @Schema(description="MissionEvent/history còn tham chiếu gián tiếp tới Map; không được xóa vật lý",example="4") long historyReferenceCount,
-   @Schema(description="Các dependency chính để UI hiển thị; quyết định cuối cùng vẫn kiểm tra lại trong transaction") List<DependencyReference> references) {}
+   @Schema(description="Các dependency chính để UI hiển thị; quyết định cuối cùng vẫn kiểm tra lại trong transaction") List<DependencyReference> references,
+   @Schema(description="Workflow (mọi version) gắn Map này; chặn xóa Map",example="2") long workflowCount) {}
  @Schema(name="ZoneCreateRequest")
  public record ZoneCreate(@Schema(description="Bỏ qua khi tạo qua API. Server cấp ZONE_0001, ZONE_0002, … trong Map và không tái sử dụng số đã xóa. Import YAML vẫn giữ key trong file.",example="ZONE_0001") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String zoneKey,
    @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,

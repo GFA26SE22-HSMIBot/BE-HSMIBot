@@ -50,7 +50,7 @@ class ConfigurationSyncIntegrationTest {
  @BeforeEach void setup(){
   owner=account();member=account();outsider=account();var h=new House();h.setOwnerAccount(accounts.findById(owner).orElseThrow());h.setHouseName("Offline");h.setStatus("ACTIVE");house=houses.saveAndFlush(h).getHouseId();membership(owner,MemberRole.OWNER);membership(member,MemberRole.MEMBER);
   map=mapping.importMap(owner,house,"Fixture map",file("pgmFile","P2\n10 10\n255\n"+"255 ".repeat(100)),file("mapYamlFile","image: map.pgm\nresolution: 1.0\norigin: [0,0,0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n"),file("endpointsYamlFile","map_id: fixture\nendpoints: {}\n"),file("zonesYamlFile","map_id: fixture\nzones: {}\n")).mapId();
-  var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(maps.findById(map).orElseThrow());robot=robots.saveAndFlush(r).getRobotId();mqtt.setRobotDatabaseId(robot);
+  var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());houses.findById(house).ifPresent(x->{x.setActiveMapId(map);houses.saveAndFlush(x);});robot=robots.saveAndFlush(r).getRobotId();mqtt.setRobotDatabaseId(robot);
  }
  @AfterEach void disable(){mqtt.setEnabled(false);}
  long version(){return sync.status(owner,house,robot).desiredVersion();}

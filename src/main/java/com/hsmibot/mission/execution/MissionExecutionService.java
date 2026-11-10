@@ -41,6 +41,7 @@ public class MissionExecutionService {
  private final com.hsmibot.safety.service.SafetyEvaluationService safety;
  private final MissionMediaCleanupWorker cleanupWorker;
  private final com.hsmibot.robot.service.RobotModeGuard modes;
+ private final com.hsmibot.mapping.service.ActiveMaps activeMaps;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.MqttMediaCoordinator> mediaCoordinator;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
@@ -107,6 +108,8 @@ public class MissionExecutionService {
    if(!problems.isEmpty())throw error(409,"WORKFLOW_STATIC_CONFIG_INVALID","Step '"+v.name()+"': "+problems.getFirst());
    if(h instanceof RobotStepHandler)robotSteps.add(v);
   }
+  // Map identity before anything is sent: a workflow bound to another Map never runs on the Active Map.
+  activeMaps.requireMission(m,robotSteps.stream().anyMatch(v->robot(v).navigation()));
   if(!robotSteps.isEmpty()&&(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId())))
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
   if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
@@ -162,7 +165,11 @@ public class MissionExecutionService {
    if("CHECK_IF".equals(v.action()))break;
    if(!(handlers.require(v.stepType(),v.action()) instanceof RobotStepHandler r))continue;
    RobotStepHandler.Command cmd;
-   try{cmd=r.prepare(m,s,v);}
+   try{
+    // Re-checked per batch: a Mission must not continue on an Active Map that is not its workflow's Map.
+    if(first&&com.hsmibot.mapping.service.ActiveMaps.boundMapId(m)!=null)activeMaps.forMission(m);
+    cmd=r.prepare(m,s,v);
+   }
    catch(com.hsmibot.common.api.ApiException e){
     if(!first)break;
     if(!settle(m,s,"FAILED",null,e.getMessage()))finish(m,"FAILED",e.getMessage());
