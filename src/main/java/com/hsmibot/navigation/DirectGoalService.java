@@ -8,6 +8,7 @@ import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.repository.*;
 import com.hsmibot.navigation.NavigationDtos.*;
 import com.hsmibot.robot.repository.RobotRepository;
+import com.hsmibot.robot.service.RobotModeGuard;
 import com.hsmibot.robot.service.TeleopService;
 import com.hsmibot.workflow.dto.WorkflowDtos.*;
 import com.hsmibot.workflow.entity.*;
@@ -37,11 +38,11 @@ public class DirectGoalService {
  private final RobotRepository robots; private final WorkflowRepository workflows; private final WorkflowTaskRepository tasks;
  private final TaskStepRepository steps; private final MissionExecutionService execution; private final TeleopService teleop;
  private final MapGoalValidator goals; private final MqttSettings mqtt; private final JsonMapper json; private final Clock clock;
- private final TransactionTemplate reads;
+ private final TransactionTemplate reads; private final RobotModeGuard modes;
  public DirectGoalService(HouseAccess access,MissionRepository missions,MissionStepRepository missionSteps,RobotRepository robots,
    WorkflowRepository workflows,WorkflowTaskRepository tasks,TaskStepRepository steps,MissionExecutionService execution,
-   TeleopService teleop,MapGoalValidator goals,MqttSettings mqtt,JsonMapper json,Clock clock,PlatformTransactionManager tm){
-  this.access=access;this.missions=missions;this.missionSteps=missionSteps;this.robots=robots;this.workflows=workflows;this.tasks=tasks;
+   TeleopService teleop,MapGoalValidator goals,MqttSettings mqtt,JsonMapper json,Clock clock,PlatformTransactionManager tm,RobotModeGuard modes){
+  this.access=access;this.modes=modes;this.missions=missions;this.missionSteps=missionSteps;this.robots=robots;this.workflows=workflows;this.tasks=tasks;
   this.steps=steps;this.execution=execution;this.teleop=teleop;this.goals=goals;this.mqtt=mqtt;this.json=json;this.clock=clock;
   reads=new TransactionTemplate(tm);reads.setReadOnly(true);
  }
@@ -61,6 +62,7 @@ public class DirectGoalService {
   var goal=goals.validate(houseId,req.mapId(),req.x(),req.y(),req.yaw());
   if(missions.existsByRobotRobotIdAndStatusIn(robotId,BUSY))throw error(409,"ROBOT_BUSY","Robot đang có Mission chờ hoặc đang chạy.");
   if(teleop.controlActive(robotId))throw error(409,"TELEOP_ACTIVE","Robot đang được điều khiển Teleop.");
+  modes.requireNavigation(robotId);
   if(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),robotId))throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
   var workflow=systemWorkflow(member.getHouse(),member.getAccount());
   var task=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(workflow.getWorkflowId()).getFirst();

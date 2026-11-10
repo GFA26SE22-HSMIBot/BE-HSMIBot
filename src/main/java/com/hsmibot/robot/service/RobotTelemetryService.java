@@ -29,6 +29,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
 
@@ -83,7 +84,20 @@ public class RobotTelemetryService {
             @Schema(nullable=true) Navigation navigation,
             @Schema(description="Đường Nav2 đang đi; null khi robot không có đường mới (đứng yên, đã tới đích) hoặc offline.",nullable=true) Plan plan,
             @Schema(description="Môi trường mới nhất; null khi Backend chưa từng nhận trường environment cho robot này (telemetry cũ vẫn hợp lệ).",nullable=true) Environment environment,
-            @Schema(description="Localization mới nhất; null khi telemetry gần nhất không có khóa localization (Gateway cũ, không có nguồn). Chỉ để hiển thị, không cấp quyền thực thi.",nullable=true) Localization localization) {}
+            @Schema(description="Localization mới nhất; null khi telemetry gần nhất không có khóa localization (Gateway cũ, không có nguồn). Chỉ để hiển thị, không cấp quyền thực thi.",nullable=true) Localization localization,
+            @Schema(description="Chế độ Robot (Mode Manager) mới nhất; null khi telemetry gần nhất không có khóa mode (Robot cũ, coi như NAVIGATION).",nullable=true) Mode mode) {}
+    @Schema(name="RobotMode") public record Mode(
+            @Schema(description="Chế độ đang chạy; null khi Robot có Mode Manager nhưng chưa có trạng thái (mode:null).",allowableValues={"NAVIGATION","MAPPING"},example="MAPPING",nullable=true) String mode,
+            @Schema(description="SWITCHING: đang khởi động lại launch theo chế độ mới.",allowableValues={"ACTIVE","SWITCHING","FAILED"},example="ACTIVE",nullable=true) String state,
+            @Schema(description="Map đang đăng ký trên Robot.",example="map_apartment_20261104",nullable=true) String activeMap,
+            @Schema(description="Map trước lần Apply gần nhất (dùng cho rollback).",example="null",nullable=true) String previousMap,
+            @Schema(description="Danh mục map trên Robot (tối đa 32).",example="[\"map_apartment_20261104\",\"home_20261110\"]") List<String> maps,
+            @Schema(description="requestId OPERATION gần nhất Mode Manager đã xử lý.",example="3f0c2a8e-6b1d-4c1e-9a55-0d7f1d7f6a01",nullable=true) String lastRequestId,
+            @Schema(description="Kết quả cuối: MODE_ACTIVE, MAP_SAVED, MAP_APPLIED, MAP_ROLLED_BACK, START_SAVED hoặc mã lỗi.",example="MAP_SAVED",nullable=true) String lastResult,
+            @Schema(description="Tuổi status.json khi robot gửi (ms).",example="800",nullable=true) Integer ageMs,
+            @Schema(description="Còn mới: thời gian Backend giữ mẫu + ageMs không vượt cửa sổ online telemetry.",example="true") boolean live) {}
+    private record ModeSample(String mode, String state, String activeMap, String previousMap, List<String> maps,
+                              String lastRequestId, String lastResult, int ageMs) {}
     @Schema(name="RobotLocalizationCovariance") public record Covariance(
             @Schema(description="Độ lệch chuẩn x (m).",example="0.21") double x,
             @Schema(description="Độ lệch chuẩn y (m).",example="0.18") double y,
@@ -107,7 +121,8 @@ public class RobotTelemetryService {
     private record Snapshot(String bootId, long sequence, Instant sentAt, Instant receivedAt, Pose pose,
                             Integer batteryMillivolts, Navigation navigation, Plan plan,
                             boolean environmentReported, Sample environment,
-                            boolean localizationReported, LocalizationSample localization) {}
+                            boolean localizationReported, LocalizationSample localization,
+                            boolean modeReported, ModeSample mode) {}
 
     private static final Logger log = LoggerFactory.getLogger(RobotTelemetryService.class);
     private final MqttSettings settings;
@@ -173,7 +188,8 @@ public class RobotTelemetryService {
             realtime.robot(houseId, view, "robot.telemetry.updated");
             if (snapshot.pose() != null) realtime.robot(houseId, view, "robot.position.updated");
             boolean statusChanged = prior == null
-                    || navChanged(prior.navigation(), snapshot.navigation());
+                    || navChanged(prior.navigation(), snapshot.navigation())
+                    || !Objects.equals(prior.mode(), snapshot.mode());
             if (statusChanged) realtime.robot(houseId, view, "robot.status.changed");
             // Environment is a separate concern from Mission and navigation: it is judged on the
             // worker thread and never blocks or alters ACK, StepResult or command dispatch.
@@ -245,7 +261,7 @@ public class RobotTelemetryService {
         Instant seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
         // Environment is in-memory latest state only; a database view never claims a sensor reading.
         return new Status(robot.getRobotId(), false, "DATABASE", seen, null, pose, null, robot.getBatteryVoltage(),
-                robot.getBatteryLevel(), null, null, null, null);
+                robot.getBatteryLevel(), null, null, null, null, null);
     }
 
     @Scheduled(fixedDelayString="${app.robot.mqtt.telemetry-sweep-ms:1000}")
@@ -329,7 +345,27 @@ public class RobotTelemetryService {
         Integer mv = s.batteryMillivolts();
         return new Status(robotId, online, "MQTT", s.receivedAt(), s.sentAt(), s.pose(), mv,
                 mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation(), online ? s.plan() : null,
-                environment(robotId, s), localization(s));
+                environment(robotId, s), localization(s), mode(s));
+    }
+
+    /** The latest mode only while it is fresh; null for an older Robot, no sample or stale telemetry. */
+    public Mode liveMode(Long robotId) {
+        var m = latestMode(robotId);
+        return m != null && m.live() ? m : null;
+    }
+    /** The latest mode view whatever its freshness ({@code live} tells); null for an older Robot or no telemetry. */
+    public Mode latestMode(Long robotId) {
+        var s = robotId == null ? null : latest.get(robotId);
+        return s == null ? null : mode(s);
+    }
+
+    private Mode mode(Snapshot s) {
+        if (!s.modeReported()) return null;
+        var m = s.mode();
+        if (m == null) return new Mode(null, null, null, null, List.of(), null, null, null, false);
+        long held = Math.max(0, java.time.Duration.between(s.receivedAt(), Instant.now()).toMillis());
+        boolean live = held + m.ageMs() <= settings.getTelemetryOnlineSeconds() * 1000L;
+        return new Mode(m.mode(), m.state(), m.activeMap(), m.previousMap(), m.maps(), m.lastRequestId(), m.lastResult(), m.ageMs(), live);
     }
 
     /** Freshness uses the Backend receive time plus the robot-reported age, never the robot clock alone. */
@@ -376,8 +412,18 @@ public class RobotTelemetryService {
                 battery.isNull() ? null : battery.asInt(),
                 nav.isNull() ? null : new Navigation(nav.path("armed").asBoolean(), nav.path("faulted").asBoolean(), nav.path("graphReady").asBoolean()),
                 plan(n.path("plan")), n.has("environment"), sample(n.path("environment")),
-                n.has("localization"), localizationSample(n.path("localization")));
+                n.has("localization"), localizationSample(n.path("localization")),
+                n.has("mode"), modeSample(n.path("mode")));
     }
+
+    private static ModeSample modeSample(JsonNode m) {
+        if (m.isMissingNode() || m.isNull()) return null;
+        var maps = new java.util.ArrayList<String>(m.path("maps").size());
+        for (var map : m.path("maps")) maps.add(map.asText());
+        return new ModeSample(m.path("mode").asText(), m.path("state").asText(), text(m.path("activeMap")), text(m.path("previousMap")),
+                List.copyOf(maps), text(m.path("lastRequestId")), text(m.path("lastResult")), m.path("ageMs").asInt());
+    }
+    private static String text(JsonNode v) { return v.isNull() || v.isMissingNode() ? null : v.asText(); }
 
     private static LocalizationSample localizationSample(JsonNode l) {
         if (l.isMissingNode() || l.isNull()) return null;

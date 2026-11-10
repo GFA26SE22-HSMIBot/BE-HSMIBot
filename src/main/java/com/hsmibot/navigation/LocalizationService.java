@@ -7,6 +7,7 @@ import com.hsmibot.mission.repository.MissionRepository;
 import com.hsmibot.navigation.NavigationDtos.*;
 import com.hsmibot.realtime.HouseRealtimePublisher;
 import com.hsmibot.robot.repository.RobotRepository;
+import com.hsmibot.robot.service.RobotModeGuard;
 import com.hsmibot.robot.service.TeleopService;
 import com.hsmibot.workflow.mqtt.MqttContract;
 import com.hsmibot.workflow.mqtt.MqttSettings;
@@ -36,17 +37,18 @@ public class LocalizationService {
  private final HouseAccess access; private final RobotRepository robots; private final MissionRepository missions;
  private final TeleopService teleop; private final MapGoalValidator goals; private final MqttSettings mqtt; private final MqttContract contract;
  private final ObjectProvider<MqttWire> wires; private final HouseRealtimePublisher realtime; private final JsonMapper json; private final Clock clock;
+ private final RobotModeGuard modes;
  private final LinkedHashMap<String,Entry> requests=new LinkedHashMap<>(){
   @Override protected boolean removeEldestEntry(Map.Entry<String,Entry> eldest){return size()>MAX_REQUESTS;}
  };
  public LocalizationService(HouseAccess access,RobotRepository robots,MissionRepository missions,TeleopService teleop,MapGoalValidator goals,
-   MqttSettings mqtt,MqttContract contract,ObjectProvider<MqttWire> wires,HouseRealtimePublisher realtime,JsonMapper json,Clock clock){
+   MqttSettings mqtt,MqttContract contract,ObjectProvider<MqttWire> wires,HouseRealtimePublisher realtime,JsonMapper json,Clock clock,RobotModeGuard modes){
   this.access=access;this.robots=robots;this.missions=missions;this.teleop=teleop;this.goals=goals;this.mqtt=mqtt;this.contract=contract;
-  this.wires=wires;this.realtime=realtime;this.json=json;this.clock=clock;
+  this.wires=wires;this.realtime=realtime;this.json=json;this.clock=clock;this.modes=modes;
  }
 
  @Transactional(readOnly=true) public LocalizationRequestView initialPose(Long accountId,Long houseId,Long robotId,InitialPoseRequest req){
-  access.owner(accountId,houseId);robot(houseId,robotId);
+  access.owner(accountId,houseId);robot(houseId,robotId);modes.requireNavigation(robotId);
   var goal=goals.validate(houseId,req.mapId(),req.x(),req.y(),req.yaw());var map=goal.map();
   var params=json.createObjectNode();
   params.putObject("map").put("name",map.getRobotMapKey()).put("resolution",map.getResolution().doubleValue())
@@ -55,7 +57,7 @@ public class LocalizationService {
   return send(houseId,robotId,"SET_INITIAL_POSE",params);
  }
  @Transactional(readOnly=true) public LocalizationRequestView confirm(Long accountId,Long houseId,Long robotId){
-  access.owner(accountId,houseId);robot(houseId,robotId);
+  access.owner(accountId,houseId);robot(houseId,robotId);modes.requireNavigation(robotId);
   return send(houseId,robotId,"CONFIRM_LOCALIZATION",json.createObjectNode());
  }
  @Transactional(readOnly=true) public LocalizationRequestView get(Long accountId,Long houseId,Long robotId,String requestId){
@@ -84,6 +86,13 @@ public class LocalizationService {
  private LocalizationRequestView send(Long houseId,Long robotId,String operation,tools.jackson.databind.JsonNode params){
   if(missions.existsByRobotRobotIdAndStatusIn(robotId,MissionExecutionService.EXECUTING))throw error(409,"ROBOT_BUSY","Robot đang chạy Mission.");
   if(teleop.controlActive(robotId))throw error(409,"TELEOP_ACTIVE","Robot đang được điều khiển Teleop.");
+  return publish(houseId,robotId,operation,params);
+ }
+ /**
+  * Publishes one OPERATION into the shared in-memory registry, so its ACK is readable through
+  * GET .../localization/requests/{requestId}. Callers own their admission checks.
+  */
+ public LocalizationRequestView publish(Long houseId,Long robotId,String operation,tools.jackson.databind.JsonNode params){
   var wire=wires.getIfAvailable();
   if(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),robotId)||wire==null||!wire.ready())
    throw error(503,"ROBOT_OPERATION_UNAVAILABLE","Kênh MQTT tới Robot chưa sẵn sàng.");
@@ -93,7 +102,7 @@ public class LocalizationService {
   try{wire.publish(mqtt.operations(),contract.operation(id,operation,sentAt,sentAt.plusSeconds(EXPIRY_SECONDS),params),EXPIRY_SECONDS);}
   catch(RuntimeException e){
    synchronized(requests){requests.remove(id);}
-   log.warn("Localization operation publication failed");
+   log.warn("Robot operation {} publication failed",operation);
    throw error(503,"ROBOT_OPERATION_UNAVAILABLE","Không thể gửi yêu cầu tới Robot.");
   }
   return view(entry);

@@ -687,6 +687,18 @@ Hợp đồng đầy đủ (REST, MQTT `OPERATION`/`OPERATION_ACK`, telemetry `l
 - `GET /api/robots/{id}/status` có thêm `localization` (null khi telemetry không có khóa; object field null + `live=false` khi Robot gửi `localization: null`).
 - Robot (Gateway `operations`, telemetry `localization`) là PR riêng; schema `mqtt-v2.schema.json` do Robot sở hữu, sẽ đồng bộ sau.
 
+### E9. Mapping Studio — mode, SLAM preview, lưu/áp dụng map (BE IMPLEMENTED 2026-11-10, offline)
+
+Hợp đồng đầy đủ: [mapping-studio-v1.md](mapping-studio-v1.md). Không có migration; mọi trạng thái mới chỉ nằm trong bộ nhớ.
+
+- **Telemetry `mode`** (tùy chọn, `null` hợp lệ): `mode` NAVIGATION|MAPPING, `state` ACTIVE|SWITCHING|FAILED, `activeMap`/`previousMap` stem hoặc null, `maps` ≤ 32 stem không trùng, `lastRequestId` UUID chữ thường hoặc null, `lastResult` `[A-Z0-9_]{1,80}` hoặc null, `ageMs` 0..60000. Sai một field → bỏ cả mẫu. `GET /api/robots/{id}/status`, `/api/houses/{h}/robots/status` và các event `robot.*` có thêm `mode` (+ `live`); đổi `mode` phát `robot.status.changed`.
+- **Chặn theo mode:** Mission start, Direct Goal, Initial Pose và Confirm trả 409 `ROBOT_MODE_MAPPING` khi telemetry **còn mới** báo `mode = MAPPING` hoặc `state = SWITCHING`. Robot cũ (không có khóa), `mode: null` hoặc telemetry cũ → coi như NAVIGATION. Hàng đợi Mission giữ QUEUED (không bị FAILED) trong lúc Mapping.
+- **REST (OWNER cho POST, thành viên ACTIVE cho GET)** dưới `/api/houses/{h}/robots/{r}`: `mapping/start` (409 `ROBOT_BUSY` khi có Mission QUEUED/đang chạy, `TELEOP_ACTIVE`, `ROBOT_MODE_MAPPING`), `mapping/stop` (thêm 409 `ROBOT_MODE_NAVIGATION`), `mapping/save {name}` (không kiểm Teleop), `maps/apply {name}` (409 `MAP_NOT_FOUND` khi danh mục telemetry < 32 tên không chứa name), `maps/rollback` (409 `NO_PREVIOUS_MAP` khi telemetry không có previousMap). `name` = `^[a-z][a-z0-9_]{2,47}$`, sai → 400 `MAP_NAME_INVALID`. Tất cả trả 202 `LocalizationRequestView` và dùng chung registry với `GET .../localization/requests/{requestId}`; kết quả cuối báo qua telemetry `mode.lastResult`.
+- `GET mapping/status` → `{robotId, mode, preview{sequence,resolution,originX,originY,width,height,receivedAt,ageMs}|null, houseMap{mapId,robotMapKey,status}|null, mapMismatch}`; `GET mapping/preview` → PNG `no-store` (404 `MAPPING_PREVIEW_NOT_FOUND`); `GET mapping/saved-maps` → 3 bundle mới nhất `{name,width,height,resolution,originX,originY,receivedAt}`.
+- **Gateway ingest** (`X-Robot-Gateway-Key`, Robot MQTT đã cấu hình, `Content-Type: image/x-portable-graymap`, PGM P5 8-bit ≤ 4 MiB, 1..2048 px khớp query): `POST /api/gateway/robots/{r}/mapping/preview` và `/mapping/saved-maps/{name}` → 204; 400 `MAPPING_PREVIEW_INVALID`, 401, 403 `GATEWAY_ROBOT_MISMATCH`, 409 `MAPPING_PREVIEW_STALE` (sequence ≤ bản đã lưu; gửi lại đúng bundle cũ → 204).
+- **Promote** `POST mapping/saved-maps/{name}/promote` (OWNER): không có Mission QUEUED/đang chạy trong House → xóa Map cũ bằng đúng quy tắc `DELETE /api/maps/{id}` (409 `MAP_IN_USE` giữ nguyên khi còn Zone/Endpoint/Group, Robot gán `current_map_id` hoặc lịch sử) → import bundle qua importer hiện có (map YAML sinh tự động, endpoints/zones rỗng, `robotMapKey = mapName = name`) trong **một transaction**; Robot chưa có Map được gán Map mới. Thực tế: phải xóa Zone/Endpoint/Group và bỏ gán Robot (PATCH status INACTIVE + `detachInactiveRobots=true`) trước.
+- Sau Apply Map: START bị cất đi; phải promote/import để Map của House khớp (`mapMismatch=false`), rồi Initial Pose + "Save as START" → `START_SAVED` → Confirm.
+
 ---
 
 ## F. World Model của Robot

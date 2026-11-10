@@ -51,11 +51,25 @@ public class MappingService {
      "/api/maps/"+m.getMapId()+"/image");
  }
  public synchronized MapView importMap(Long id,Long hid,String name,MultipartFile pgm,MultipartFile yaml,MultipartFile ep,MultipartFile zone) {
+   precheckImport(id,hid,name);
+   return store(id,hid,name,parser.parse(pgm,yaml,ep,zone));
+ }
+ /**
+  * The same import from an in-memory bundle. It joins a caller's transaction, so Mapping Studio can
+  * delete the old Map and import the new one atomically.
+  */
+ public synchronized MapView importMap(Long id,Long hid,String name,byte[] pgm,byte[] yaml,byte[] ep,byte[] zone) {
+   precheckImport(id,hid,name);
+   return store(id,hid,name,parser.parse(pgm,yaml,ep,zone));
+ }
+ private void precheckImport(Long id,Long hid,String name){
    if(name==null||name.isBlank()||name.strip().length()>255)throw error(400,"INVALID_REQUEST","Tên Map cần 1–255 ký tự.");
    tx.executeWithoutResult(s->{access.lock(hid);access.owner(id,hid);
      if(maps.findByHouseHouseId(hid).isPresent())throw error(409,"MAP_ALREADY_EXISTS","Nhà đã có Map; không tự thay bản đồ.");
    });
-   var parsed=parser.parse(pgm,yaml,ep,zone);var key=new AtomicReference<String>();
+ }
+ private MapView store(Long id,Long hid,String name,MapImportParser.Parsed parsed){
+   var key=new AtomicReference<String>();
    try{
      return tx.execute(s->{
        var h=access.lock(hid);access.owner(id,hid);
