@@ -67,8 +67,11 @@ public class CaptureRequestService {
                 media.findByCaptureRequestIn(content).stream()
                         .filter(mr -> mr.getCaptureRequest() != null)
                         .collect(Collectors.toMap(mr -> mr.getCaptureRequest().getRequestId(), mr -> mr, (a, b) -> a));
+        long total = found.getTotalElements();
+        long fromIndex = total == 0 ? 0 : (long) page * size + 1;
+        long toIndex = total == 0 ? 0 : Math.min((long) (page + 1) * size, total);
         return new CapturePage(content.stream().map(r -> viewWithMedia(r, mediaMap.get(r.getRequestId()), false)).toList(),
-                page, size, found.getTotalElements(), found.getTotalPages());
+                page, size, total, found.getTotalPages(), fromIndex, toIndex);
     }
     public CapturePage list(Long accountId,Long houseId,Long robotId,int page,int size) {
         return list(accountId,houseId,robotId,null,null,null,null,null,page,size);
