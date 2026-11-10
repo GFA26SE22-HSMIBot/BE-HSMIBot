@@ -9,6 +9,23 @@ import java.util.*;
 public interface CaptureRequestRepository extends JpaRepository<CaptureRequest,UUID> {
     org.springframework.data.domain.Page<CaptureRequest> findByHouseHouseIdAndRobotRobotIdOrderByCreatedAtDescRequestIdDesc(
         Long house,Long robot,org.springframework.data.domain.Pageable page);
+
+    @Query("select c from CaptureRequest c where c.house.houseId = :house and c.robot.robotId = :robot "
+         + "and (:mode is null or c.mode = :mode) "
+         + "and (:status is null or c.status = :status) "
+         + "and (:from is null or c.createdAt >= :from) "
+         + "and (:to is null or c.createdAt <= :to) "
+         + "and (:search is null or lower(cast(c.requestId as string)) like lower(concat('%', :search, '%')) or lower(c.errorCode) like lower(concat('%', :search, '%'))) "
+         + "order by c.createdAt desc, c.requestId desc")
+    org.springframework.data.domain.Page<CaptureRequest> search(
+        @Param("house") Long house,
+        @Param("robot") Long robot,
+        @Param("mode") String mode,
+        @Param("status") String status,
+        @Param("from") java.time.LocalDateTime from,
+        @Param("to") java.time.LocalDateTime to,
+        @Param("search") String search,
+        org.springframework.data.domain.Pageable page);
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from CaptureRequest c where c.requestId=:id")
     Optional<CaptureRequest> lock(@Param("id") UUID id);
