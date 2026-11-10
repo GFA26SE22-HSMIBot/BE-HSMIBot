@@ -52,7 +52,7 @@ class MissionIntegrationTest {
         var robot = new Robot(); robot.setHouse(houseRepository.findById(houseId).orElseThrow());
         robot.setSerialNumber(UUID.randomUUID().toString()); robot.setRobotName("Test robot");
         robotId = robots.saveAndFlush(robot).getRobotId();
-        var w=new com.hsmibot.workflow.entity.Workflow();w.setHouse(houseRepository.findById(houseId).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Wait");w.setWorkflowType("INSPECTION");w.setStatus(com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE);w.setVariableContract(java.util.Map.of());workflowId=workflows.saveAndFlush(w).getWorkflowId();
+        var w=new com.hsmibot.workflow.entity.Workflow();w.setHouse(houseRepository.findById(houseId).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Wait");w.setWorkflowType("INSPECTION");w.setStatus(com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(java.util.Map.of());workflowId=workflows.saveAndFlush(w).getWorkflowId();
         var t=new com.hsmibot.workflow.entity.WorkflowTask();t.setWorkflow(w);t.setTaskName("Wait");t.setSequenceNo(1);t.setStatus(com.hsmibot.workflow.entity.DefinitionStatus.ENABLED);t.setRequired(true);workflowTasks.saveAndFlush(t);
         var st=new com.hsmibot.workflow.entity.TaskStep();st.setWorkflowTask(t);st.setSequenceNo(1);st.setStepName("Wait");st.setStepType("CONDITION");st.setAction("WAIT");st.setStatus(com.hsmibot.workflow.entity.DefinitionStatus.ENABLED);st.setStaticConfig(java.util.Map.of("schemaVersion",1,"duration_seconds",1));st.setInputContract(java.util.Map.of());st.setOutputMapping(java.util.Map.of());workflowSteps.saveAndFlush(st);
 

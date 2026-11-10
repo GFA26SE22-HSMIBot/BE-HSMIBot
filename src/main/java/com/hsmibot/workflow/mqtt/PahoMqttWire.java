@@ -100,7 +100,7 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
         try {
             var subscriptions=new MqttSubscription[]{new MqttSubscription(settings.commandAcks(),1),
                     new MqttSubscription(settings.results(),1),new MqttSubscription(settings.telemetry(),0),
-                    new MqttSubscription(settings.teleopAcks(),1)};
+                    new MqttSubscription(settings.teleopAcks(),1),new MqttSubscription(settings.operationAcks(),1)};
             for(var subscription:subscriptions) {subscription.setRetainAsPublished(true);subscription.setRetainHandling(2);}
             client.subscribe(subscriptions,null,new MqttActionListener() {
                 @Override public void onSuccess(IMqttToken token) {
@@ -109,14 +109,21 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
                     // deploy/verify-backend-mqtt.sh waits for this exact line after every deployment.
                     log.info("MQTT command subscriptions granted");
                     if (token.getGrantedQos()[2]>=0x80) log.warn("MQTT telemetry subscription denied; robot status unavailable");
+                    if (!operationAcksGranted(token.getGrantedQos())) log.warn("MQTT operation-acks subscription denied; localization ACKs unavailable");
                 }
                 @Override public void onFailure(IMqttToken token,Throwable error) { subscribed=false; log.error("MQTT subscription failed"); }
             },null);
         } catch (MqttException e) { subscribed=false; log.error("MQTT subscription deferred"); }
     }
-    /** Command receipts/results require QoS 1; a denied telemetry subscription only loses display state. */
+    /**
+     * Command receipts/results and teleop ACKs require QoS 1; a denied telemetry or operation-acks
+     * subscription only loses display/localization state and never blocks Mission navigation.
+     */
     public static boolean commandSubscriptionsGranted(int[] granted) {
-        return granted.length==4 && granted[0]==1 && granted[1]==1 && granted[3]==1;
+        return (granted.length==4 || granted.length==5) && granted[0]==1 && granted[1]==1 && granted[3]==1;
+    }
+    public static boolean operationAcksGranted(int[] granted) {
+        return granted.length==5 && granted[4]==1;
     }
     @Override public void messageArrived(String topic,MqttMessage message) throws Exception {
         try { inbound.accept(topic,message.getPayload(),message.isRetained(),message.getQos(),this); }
