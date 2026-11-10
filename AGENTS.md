@@ -1,3 +1,11 @@
+> Face gallery ACK (2026-11-10, source only): additive V62 records per-Robot
+> IMAGES_READY/READY/ERROR reports validated against current House/version/count.
+> FE House status expires readiness after 90 seconds and never exposes old-House
+> ACK metadata after transfer. Robot polling reports after verified SSD publish
+> and local embedding; VPS writes alone never imply Pi sync. No production deploy,
+> Pi worker activation or identity-recognition acceptance is implied. Contract:
+> docs/integration/face-gallery-sync-status-v1.txt.
+>
 > Navigation execution deadline (2026-11-10, source only): `MOVE_TO_POINT` `timeoutSeconds` is now
 > **1..600 with default 600** on the Backend, in `NavigationPayload`, in the Gateway `parameters()` validator
 > and in all three copies of `mqtt-v2.schema.json`. `timeout_seconds` is defined as the Nav2 execution

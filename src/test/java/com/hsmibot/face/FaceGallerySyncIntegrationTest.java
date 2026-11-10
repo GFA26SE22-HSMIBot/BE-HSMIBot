@@ -5,6 +5,9 @@ import com.hsmibot.account.repository.AccountRepository;
 import com.hsmibot.face.service.*;
 import com.hsmibot.face.dto.FaceDtos.StatusWrite;
 import com.hsmibot.face.repository.FaceImageRepository;
+import com.hsmibot.face.repository.FaceGallerySyncAckRepository;
+import com.hsmibot.face.dto.FaceGalleryDtos.SyncReport;
+import com.hsmibot.auth.service.JwtService;
 import com.hsmibot.house.dto.HouseDtos.*;
 import com.hsmibot.house.repository.HouseRepository;
 import com.hsmibot.house.service.HouseService;
@@ -44,6 +47,8 @@ class FaceGallerySyncIntegrationTest {
     @Autowired FaceGallerySyncService gallery;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
+    @Autowired FaceGallerySyncAckRepository acknowledgements;
+    @Autowired JwtService jwt;
     static final Path ROOT=temp();
     static Path temp(){try{return Files.createTempDirectory("face-gallery-test-").toRealPath();}catch(IOException e){throw new UncheckedIOException(e);}}
     @DynamicPropertySource static void properties(DynamicPropertyRegistry p){p.add("app.face.storage-root",()->ROOT.toString());}
@@ -66,6 +71,74 @@ class FaceGallerySyncIntegrationTest {
         Long id=faces.upload(owner,house,member,png()).imageId();faces.status(owner,house,member,new StatusWrite("ACTIVE"));return id;
     }
     String url(){return "/api/gateway/robots/"+robot+"/face-gallery";}
+    SyncReport ready(){var m=gallery.manifest(robot);return new SyncReport(house,m.version(),"READY",m.images().size(),"a".repeat(64),null);}
+    String syncState(){return gallery.status(owner,house).getFirst().state();}
+    @Test void acknowledgementIsDurableIdempotentAndSeparatesImagesFromAi() throws Exception {
+        activeImage();assertThat(syncState()).isEqualTo("PENDING");var r=ready();
+        gallery.report(robot,new SyncReport(house,r.version(),"IMAGES_READY",r.imageCount(),null,null));
+        assertThat(syncState()).isEqualTo("IMAGES_READY");
+        mvc.perform(post(url()+"/sync-status").header("X-Robot-Gateway-Key","gallery-test-key")
+            .contentType("application/json").content(json.writeValueAsString(r))).andExpect(status().isNoContent());
+        gallery.report(robot,r);assertThat(syncState()).isEqualTo("SYNCED");
+        assertThat(acknowledgements.findById(robot)).isPresent();
+        var rows=gallery.status(owner,house);assertThat(rows.getFirst().modelFingerprint()).isEqualTo("a".repeat(64));
+    }
+    @Test void addingAndDeletingImagesImmediatelyInvalidateOldAcknowledgement() throws Exception {
+        Long first=activeImage();var old=ready();gallery.report(robot,old);
+        faces.upload(owner,house,member,png());assertThat(syncState()).isEqualTo("PENDING");
+        mvc.perform(post(url()+"/sync-status").header("X-Robot-Gateway-Key","gallery-test-key")
+            .contentType("application/json").content(json.writeValueAsString(old)))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FACE_GALLERY_CHANGED"));
+        gallery.report(robot,ready());assertThat(syncState()).isEqualTo("SYNCED");
+        faces.delete(owner,house,member,first);assertThat(syncState()).isEqualTo("PENDING");
+    }
+    @Test void disablingMemberRequiresAcknowledgedEmptyGallery() throws Exception {
+        activeImage();gallery.report(robot,ready());houses.remove(owner,house,member);
+        assertThat(syncState()).isEqualTo("PENDING");gallery.report(robot,ready());
+        assertThat(syncState()).isEqualTo("SYNCED");assertThat(gallery.status(owner,house).getFirst().imageCount()).isZero();
+    }
+    @Test void houseTransferHidesOldAckAndRejectsOldHouseReport() throws Exception {
+        activeImage();var old=ready();gallery.report(robot,old);
+        Long other=houses.create(owner,new HouseWrite("Other gallery",null,null)).house().houseId();
+        var r=robots.findById(robot).orElseThrow();r.setHouse(houseRepo.findById(other).orElseThrow());robots.saveAndFlush(r);
+        assertThat(gallery.status(owner,house)).isEmpty();
+        var view=gallery.status(owner,other).getFirst();assertThat(view.state()).isEqualTo("PENDING");
+        assertThat(view.appliedVersion()).isNull();assertThat(view.modelFingerprint()).isNull();
+        mvc.perform(post(url()+"/sync-status").header("X-Robot-Gateway-Key","gallery-test-key")
+            .contentType("application/json").content(json.writeValueAsString(old))).andExpect(status().isConflict());
+        var m=gallery.manifest(robot);gallery.report(robot,new SyncReport(other,m.version(),"READY",0,"b".repeat(64),null));
+        assertThat(gallery.status(owner,other).getFirst().state()).isEqualTo("SYNCED");
+    }
+    @Test void staleAndErrorCannotAppearAsSynced() throws Exception {
+        activeImage();var r=ready();gallery.report(robot,r);
+        var ack=acknowledgements.findById(robot).orElseThrow();ack.setReportedAt(Instant.now().minusSeconds(120));acknowledgements.saveAndFlush(ack);
+        assertThat(syncState()).isEqualTo("STALE");
+        gallery.report(robot,new SyncReport(house,r.version(),"ERROR",r.imageCount(),null,"AI_PROCESSING_FAILED"));
+        assertThat(syncState()).isEqualTo("ERROR");gallery.report(robot,r);assertThat(syncState()).isEqualTo("SYNCED");
+    }
+    @Test void reportRequiresCredentialsAndValidReadyEvidence() throws Exception {
+        var r=ready();mvc.perform(post(url()+"/sync-status").contentType("application/json").content(json.writeValueAsString(r)))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(post(url()+"/sync-status").header("X-Robot-Gateway-Key","gallery-test-key").contentType("application/json")
+            .content(json.writeValueAsString(new SyncReport(house,r.version(),"READY",0,null,null))))
+            .andExpect(status().isBadRequest());
+        assertThat(syncState()).isEqualTo("PENDING");
+    }
+    @Test void frontendStatusIsHouseAuthorizedAndDocumented() throws Exception {
+        String endpoint="/api/houses/"+house+"/face-gallery/sync-status";
+        mvc.perform(get(endpoint)).andExpect(status().isUnauthorized());
+        mvc.perform(get(endpoint).header("Authorization","Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.data[0].state").value("PENDING"));
+        var outsider=new Account();outsider.setEmail(UUID.randomUUID()+"@example.com");outsider.setFullName("Other");
+        outsider.setStatus(AccountStatus.ACTIVE);outsider.setEmailVerifiedAt(Instant.now());outsider.setCreatedAt(LocalDateTime.now());outsider.setUpdatedAt(outsider.getCreatedAt());
+        Long other=accounts.saveAndFlush(outsider).getAccountId();
+        mvc.perform(get(endpoint).header("Authorization","Bearer "+jwt.issue(other))).andExpect(status().isForbidden());
+        var paths=json.readTree(mvc.perform(get("/v3/api-docs")).andReturn().getResponse().getContentAsString()).path("paths");
+        assertThat(paths.path("/api/houses/{houseId}/face-gallery/sync-status").path("get").path("operationId").asString())
+            .isEqualTo("getHouseFaceGallerySyncStatus");
+        assertThat(paths.path("/api/gateway/robots/{robotId}/face-gallery/sync-status").path("post").path("responses").has("204")).isTrue();
+    }
     @Test void normalizedNamingManifestAndAuthenticatedBytesMatch() throws Exception {
         Long id=activeImage();var m=gallery.manifest(robot);assertThat(m.images()).hasSize(1);
         var item=m.images().getFirst();String key=images.findById(id).orElseThrow().getStorageKey();
