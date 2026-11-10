@@ -14,7 +14,7 @@ class MigrationDiscoveryTest {
     static final List<String> APPLIED = Stream.concat(Stream.concat(IntStream.rangeClosed(1,17).mapToObj(String::valueOf),
             Stream.of("17.1")), IntStream.rangeClosed(18,47).mapToObj(String::valueOf)).toList();
     /** Packaged after APPLIED, additive only, and not part of the recorded Supabase history pinned here (V48 config sync … V60 independent capture). */
-    static final List<String> PENDING = List.of("48","49","50","51","52","53","54","55","56","57","58","59","60","61");
+    static final List<String> PENDING = List.of("48","49","50","51","52","53","54","55","56","57","58","59","60","61","62");
 
     @Test void packagedMigrationsHaveUniqueOrderedVersionsAndKeepAppliedAdminV34() {
         var info=Flyway.configure().dataSource("jdbc:h2:mem:migration_discovery","sa","")
