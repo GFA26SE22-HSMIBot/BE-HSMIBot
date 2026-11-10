@@ -55,7 +55,7 @@ class MissionNavigationIntegrationTest {
  @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
  @MockitoBean com.hsmibot.mapping.service.MapStorage configurationStorage;
- Long owner,house,robot,workflow,endpoint;
+ Long owner,house,robot,workflow,endpoint,stepDefinition;
  final String boot="0123456789abcdef0123456789abcdef";
 
  @BeforeEach void fixture(){
@@ -71,7 +71,7 @@ class MissionNavigationIntegrationTest {
    var w=new Workflow();w.setHouse(h);w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Go to door");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());workflow=workflows.saveAndFlush(w).getWorkflowId();
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Move");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);tasks.saveAndFlush(t);
    var s=new TaskStep();s.setWorkflowTask(t);s.setSequenceNo(1);s.setStepName("Move to door");s.setStepType("NAVIGATE");s.setAction("MOVE_TO_POINT");s.setStatus(DefinitionStatus.ENABLED);
-   s.setStaticConfig(Map.of("schemaVersion",1,"endpointKey","EP_DOOR","maxSpeed",0.5));s.setInputContract(Map.of());s.setOutputMapping(Map.of());s.setTimeoutSeconds(30);s.setRetryCount(0);definitions.saveAndFlush(s);
+   s.setStaticConfig(Map.of("schemaVersion",1,"endpointKey","EP_DOOR","maxSpeed",0.5));s.setInputContract(Map.of());s.setOutputMapping(Map.of());s.setTimeoutSeconds(30);s.setRetryCount(0);stepDefinition=definitions.saveAndFlush(s).getTaskStepId();
   });
   settings.setEnabled(true);settings.setRobotDatabaseId(robot);settings.setNavigationEnabled(true);
   settings.setTelemetryPersistSeconds(1);settings.setTelemetryHistorySeconds(10);settings.setTelemetryOnlineSeconds(5);
@@ -160,6 +160,51 @@ class MissionNavigationIntegrationTest {
   assertThat(missionStatus(id)).isEqualTo("RECONCILING");
   inbound.accept(settings.results(),result(id,c,false,"NAVIGATION_EXECUTION_TIMEOUT"),false,1,wire);
   assertThat(missionStatus(id)).isEqualTo("FAILED");
+ }
+ void stepTimeout(Integer timeoutSeconds){
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   var step=definitions.findById(stepDefinition).orElseThrow();
+   step.setTimeoutSeconds(timeoutSeconds);definitions.saveAndFlush(step);});
+ }
+ Long startedWith(Integer timeoutSeconds){stepTimeout(timeoutSeconds);return started();}
+ @Test void navigationTimeoutDefaultsToSixHundredSecondsWhenTheStepLeavesItUnset(){
+  var id=startedWith(null);
+  assertThat(json.readTree(command(id).getPayload()).path("timeout_seconds").asInt())
+   .as("MOVE_TO_POINT defaults to the 600s Nav2 execution deadline").isEqualTo(600);
+ }
+ @Test void navigationAcceptsSixHundredSecondsAndKeepsTheSixtySecondAckDeadline(){
+  var id=startedWith(600);
+  var c=command(id);
+  assertThat(json.readTree(c.getPayload()).path("timeout_seconds").asInt()).isEqualTo(600);
+  // The ACK deadline is the delivery window only and never grows with the execution deadline.
+  assertThat(c.getExpiresAt()).isEqualTo(c.getCreatedAt().plusSeconds(60));
+ }
+ @Test void navigationRejectsSixHundredAndOneSeconds(){
+  stepTimeout(601);
+  var tooLong=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
+  assertThatThrownBy(()->execution.start(owner,tooLong)).hasMessageContaining("1..600");
+  assertThat(commands.forMission(tooLong)).isEmpty();
+  assertThat(missionStatus(tooLong)).isEqualTo("QUEUED");
+ }
+ @Test void theOldOneHundredAndTwentySecondCeilingIsNoLongerABoundAndNeverEndsTheStep(){
+  var id=startedWith(300);var c=command(id);mqtt.prepare(id);
+  assertThat(json.readTree(c.getPayload()).path("timeout_seconds").asInt()).isEqualTo(300);
+  // Past the old 120s ceiling and past expiresAt the Backend still waits for the Robot's terminal result.
+  new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(c.getCommandId()).orElseThrow()
+   .setExpiresAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusSeconds(130)));
+  assertThat(mqtt.prepare(id)).as("the Backend never re-sends or cancels a navigation it already handed over").isNull();
+  assertThat(missionStatus(id)).isEqualTo("RECONCILING");
+  inbound.accept(settings.results(),result(id,c,true,null),false,1,wire);
+  assertThat(missionStatus(id)).as("a late Nav2 success still completes the Mission").isEqualTo("COMPLETED");
+ }
+ @Test void aNavigationTimeoutAndAUserCancelAreDistinctStepOutcomes(){
+  var timedOut=startedWith(600);var first=command(timedOut);mqtt.prepare(timedOut);
+  inbound.accept(settings.results(),result(timedOut,first,false,"NAVIGATION_EXECUTION_TIMEOUT"),false,1,wire);
+  assertThat(missionStatus(timedOut)).as("a Nav2 execution timeout is a failure, never a cancellation").isEqualTo("FAILED");
+  var canceled=startedWith(600);var second=command(canceled);mqtt.prepare(canceled);
+  execution.cancel(owner,canceled,"operator stop");
+  inbound.accept(settings.results(),result(canceled,second,false,MqttContract.CANCELED_BY_BACKEND),false,1,wire);
+  assertThat(missionStatus(canceled)).isEqualTo("CANCELLED");
  }
  @Test void navigationRequiresAnActiveEndpoint(){
   var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
