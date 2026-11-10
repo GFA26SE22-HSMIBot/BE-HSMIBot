@@ -771,6 +771,39 @@ class CleanupTests(unittest.TestCase):
 
 
 class ContractTests(unittest.TestCase):
+    def test_flyway_retries_connections_without_weakening_readonly_or_sql_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = deploy.Deployment({"state_dir": tmp, "db": {"url": "jdbc:postgresql://db.test:5432/postgres?sslmode=require"}}, SHA)
+            r.release, r.schema, r.expected_version = Path(tmp), "public", "61"
+            r.db_user, r.password = "fixture-user", SECRET
+            with patch.object(r, "tool", return_value="") as tool, contextlib.redirect_stdout(io.StringIO()):
+                for goal in ("info", "validate", "migrate"):
+                    r.flyway(goal)
+                    arguments, variables = tool.call_args.args[1:3]
+                    self.assertIn("-Dflyway.connectRetries=3", arguments)
+                    self.assertIn("-Dflyway.connectRetriesInterval=5", arguments)
+                    self.assertIn("-Dflyway.lockRetryCount=0", arguments)
+                    self.assertIn("-Dflyway.cleanDisabled=true", arguments)
+                    self.assertIn("-Dflyway.baselineOnMigrate=false", arguments)
+                    self.assertIn("-Dflyway.outOfOrder=false", arguments)
+                    self.assertEqual(variables["FLYWAY_PASSWORD"], SECRET)
+                    self.assertNotIn(SECRET, " ".join(arguments))
+                    if goal == "migrate":
+                        self.assertIn("-Dflyway.initSql=SET lock_timeout='5s'; SET statement_timeout='120s'", arguments)
+                    else:
+                        self.assertIn("-Dflyway.initSql=SET default_transaction_read_only=on", arguments)
+                self.assertEqual(tool.call_count, 3)
+
+    def test_flyway_failure_does_not_replay_migrate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = deploy.Deployment({"state_dir": tmp, "db": {"url": "jdbc:postgresql://db.test:5432/postgres?sslmode=require"}}, SHA)
+            r.release, r.schema, r.expected_version = Path(tmp), "public", "61"
+            r.db_user, r.password = "fixture-user", SECRET
+            with patch.object(r, "tool", side_effect=deploy.DeployError("connection unavailable")) as tool:
+                with self.assertRaises(deploy.DeployError):
+                    r.flyway("migrate")
+                tool.assert_called_once()
+
     def test_real_health_requires_http_db_boot_and_mqtt(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = deploy.Deployment({"state_dir": tmp, "http_url": "http://127.0.0.1/actuator/health/readiness",

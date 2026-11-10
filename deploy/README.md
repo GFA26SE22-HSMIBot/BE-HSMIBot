@@ -40,6 +40,14 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 - Admission: không có Mission RUNNING/PAUSED…, command chưa xong, schedule đang bật, ảnh đang chờ phân tích, config-sync chưa duyệt.
 - Migration policy.
 - `flyway info` và `validate` ở chế độ read-only.
+- Flyway được cấu hình `connectRetries=3`, `connectRetriesInterval=5`: retry mở kết nối DB khi lỗi tạm thời,
+  không chạy lại toàn bộ lệnh `migrate` từ Python. `lockRetryCount=0`, SQL timeout, checksum và history guards giữ nguyên.
+  Nếu vẫn lỗi, deployment giữ nguyên quy tắc `needs_review`; không tự reset journal hoặc tự rollback DB.
+  Tham khảo [Flyway connection retries](https://documentation.red-gate.com/flyway/reference/configuration/environments-namespace/environment-connect-retries-setting).
+- Với `08001 / Connect timed out`, kiểm tra DNS/TCP từ VPS và JVM/container dùng đúng endpoint đã cấu hình.
+  TCP đang thông không chứng minh kết nối trước đó đã thành công. Đối soát `flyway_schema_history`, chạy
+  `validate` read-only và kiểm tra Backend hiện tại trước khi người vận hành xử lý journal theo mục 3.
+  Không đổi DB URL, dùng `repair`/`baseline`, sửa migration cũ hay retry `migrate` mù để bỏ qua lỗi kết nối.
 - Chỉ skip một release đã thành công khi journal trỏ đúng container hiện tại, revision/schema labels và image ID
   đúng, đồng thời effective environment, Media bind, MQTT DNS pin và restart policy đều khớp desired state.
   Việc so sánh env diễn ra trong bộ nhớ; không ghi hoặc in giá trị hay fingerprint secret. Thiếu metadata hoặc

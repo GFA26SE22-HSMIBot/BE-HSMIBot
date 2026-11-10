@@ -356,7 +356,10 @@ COMMIT;"""
                      "-Dflyway.target=" + self.expected_version, "-Dflyway.cleanDisabled=true",
                      "-Dflyway.baselineOnMigrate=false", "-Dflyway.outOfOrder=false", "-Dflyway.group=false",
                      "-Dflyway.mixed=false", "-Dflyway.executeInTransaction=true",
-                     "-Dflyway.connectRetries=0", "-Dflyway.lockRetryCount=0"]
+                     # Retry acquiring a connection inside Flyway, never replay the migrate command.
+                     # Transient pooler/DNS/network failure must not weaken SQL or history guards.
+                     "-Dflyway.connectRetries=3", "-Dflyway.connectRetriesInterval=5",
+                     "-Dflyway.lockRetryCount=0"]
         if goal != "migrate":
             arguments += ["-Dflyway.initSql=SET default_transaction_read_only=on"]
         else:
