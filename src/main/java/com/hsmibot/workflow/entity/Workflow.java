@@ -28,6 +28,9 @@ import lombok.Setter;
 @Entity
 @Table(name = "workflow")
 public class Workflow extends AuditableEntity {
+    /** Backend-owned source of Direct Goal Missions; never listed, edited, scheduled or used for user Missions. */
+    public static final String SYSTEM_DIRECT_GOAL = "SYSTEM_DIRECT_GOAL";
+    public static boolean hidden(Workflow w) { return SYSTEM_DIRECT_GOAL.equals(w.getWorkflowType()); }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

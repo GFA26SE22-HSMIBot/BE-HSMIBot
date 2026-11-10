@@ -149,6 +149,12 @@ public class TeleopService {
         return new Dispatch(robotId);
     }
 
+    /** True while a non-stop Teleop command still holds its short control window for this Robot. */
+    public boolean controlActive(Long robotId) {
+        var control = robotId == null ? null : controls.get(robotId);
+        return control != null && control.deadline().isAfter(Instant.now());
+    }
+
     public void acceptAck(byte[] payload, boolean retained, int qos) {
         if (retained || qos != 1 || payload == null || payload.length > 4096) return;
         try {

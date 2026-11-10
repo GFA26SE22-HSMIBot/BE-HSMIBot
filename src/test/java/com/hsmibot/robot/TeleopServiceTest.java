@@ -72,6 +72,18 @@ class TeleopServiceTest {
         return payload.getValue();
     }
 
+    @Test void controlIsActiveOnlyDuringTheShortWindowOfANonStopCommand() throws Exception {
+        assertFalse(service.controlActive(ROBOT));
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-window", 1, 0.15));
+        assertTrue(service.controlActive(ROBOT));
+        service.dispatchTeleop(ACCOUNT, HOUSE, stop("web-window", 2));
+        assertFalse(service.controlActive(ROBOT), "a stop releases the window");
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-window", 3, 0.15));
+        Thread.sleep(400);
+        assertFalse(service.controlActive(ROBOT), "the 350 ms window expires on its own");
+        assertFalse(service.controlActive(null));
+    }
+
     @Test void publishesTheWireContractTheGatewaySchemaRequires() {
         assertEquals(ROBOT, service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-one", 1, 0.15)).robotId());
         var node = json.readTree(lastPayload());
