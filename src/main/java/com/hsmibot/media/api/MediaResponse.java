@@ -13,7 +13,7 @@ public record MediaResponse(
     @Schema(description="Kích thước bytes; upload mặc định tối đa 26.214.400 byte", example="48211", format="int64") Long fileSize,
     @Schema(description="SHA-256 lowercase của bytes canonical; null trước khi AVAILABLE", pattern="[0-9a-f]{64}") String sha256,
     @Schema(description="Reference tương thích; không phải filesystem path hoặc URL public", example="media/house-3/robot-2/event-11/media-7/capture.jpg") String filePath,
-    @Schema(description="Reference thumbnail nếu có; capture hiện chưa tạo thumbnail") String thumbnailPath,
+    @Schema(description="Reference thumbnail legacy nếu có; với capture ảnh, dùng GET /api/media/{id}/thumbnail (JPEG tối đa 640px, cache phía Backend)") String thumbnailPath,
     @Schema(description="Thời lượng video đã thực thi, làm tròn tới giây gần nhất; null cho ảnh", example="5") Integer duration,
     @Schema(description="ID Alert liên quan nếu có", example="4") Long alertId,
     @Schema(description="ID MissionEvent gắn với bước capture", example="11") Long missionEventId,

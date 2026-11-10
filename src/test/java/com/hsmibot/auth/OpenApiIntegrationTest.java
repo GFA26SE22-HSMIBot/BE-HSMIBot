@@ -80,6 +80,8 @@ class OpenApiIntegrationTest {
                 else if (!gatewayEndpoint) assertThat(operation.path("security").get(0).has("bearerAuth")).isTrue();
                 for (var response : operation.path("responses").properties()) {
                     if (response.getKey().equals("204") && response.getValue().path("content").isEmpty()) continue;
+                    // 304 Not Modified carries no body by definition, whatever springdoc infers.
+                    if (response.getKey().equals("304")) continue;
                     if (response.getKey().startsWith("2") && !response.getValue().path("content").has("application/json")) {
                         var content = response.getValue().path("content");
                         assertThat(content.isEmpty()).isFalse();

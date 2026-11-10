@@ -197,22 +197,25 @@ public class CaptureRequestService {
     }
     private View viewWithMedia(CaptureRequest r, Media mediaRow, boolean forGateway) {
         boolean expired = CaptureQueueExpiry.isExpired(r, now());
-        Media m = mediaRow != null ? mediaRow : row(r);
+        Media m = mediaRow != null ? mediaRow : media.findByCaptureRequestRequestId(r.getRequestId()).orElse(null);
+        MediaResponse mediaResponse = m != null ? MediaResponse.from(m) : null;
         return new View(r.getRequestId(), r.getHouse().getHouseId(), r.getRobot().getRobotId(), r.getMode(),
                 r.getDurationSeconds(), r.getOrigin(), expired ? "CANCELED" : r.getStatus(), forGateway ? r.getClaimToken() : null,
                 r.getErrorCode(), "LOCAL_READY".equals(r.getStatus()) ? new CaptureLocalManifest(
                         r.getLocalMimeType(), r.getLocalSizeBytes(), r.getLocalSha256(), r.getLocalDurationSeconds()) : null,
                 r.getCreatedAt(), expired ? r.getQueueExpiresAt() : r.getUpdatedAt(), r.getQueueExpiresAt(),
-                expired ? "QUEUE_EXPIRED" : r.getCancellationReason(), MediaResponse.from(m));
+                expired ? "QUEUE_EXPIRED" : r.getCancellationReason(), mediaResponse);
     }
     private View view(CaptureRequest r,boolean forGateway) {
         boolean expired=CaptureQueueExpiry.isExpired(r,now());
+        Media m = media.findByCaptureRequestRequestId(r.getRequestId()).orElse(null);
+        MediaResponse mediaResponse = m != null ? MediaResponse.from(m) : null;
         return new View(r.getRequestId(),r.getHouse().getHouseId(),r.getRobot().getRobotId(),r.getMode(),
                 r.getDurationSeconds(),r.getOrigin(),expired?"CANCELED":r.getStatus(),forGateway?r.getClaimToken():null,
                 r.getErrorCode(),"LOCAL_READY".equals(r.getStatus())?new CaptureLocalManifest(
                         r.getLocalMimeType(),r.getLocalSizeBytes(),r.getLocalSha256(),r.getLocalDurationSeconds()):null,
                 r.getCreatedAt(),expired?r.getQueueExpiresAt():r.getUpdatedAt(),r.getQueueExpiresAt(),
-                expired?"QUEUE_EXPIRED":r.getCancellationReason(),MediaResponse.from(row(r)));
+                expired?"QUEUE_EXPIRED":r.getCancellationReason(),mediaResponse);
     }
     /** Commit only the queued expiry, even though the HTTP claim is rejected. */
     public static final class CaptureExpiredException extends com.hsmibot.common.api.ApiException {
