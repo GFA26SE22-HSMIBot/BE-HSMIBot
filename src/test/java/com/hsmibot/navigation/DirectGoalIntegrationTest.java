@@ -73,7 +73,7 @@ class DirectGoalIntegrationTest {
    var e=new Endpoint();e.setMap(m);e.setEndpointKey("EP_DOOR");e.setEndpointName("Cửa");e.setEndpointType("WAYPOINT");e.setFrameId("map");e.setStatus("ACTIVE");
    e.setPositionX(new BigDecimal("1.4"));e.setPositionY(new BigDecimal("2.0"));e.setOrientation(new BigDecimal("0.5"));endpoints.saveAndFlush(e);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
-   var w=new Workflow();w.setHouse(h);w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Go to door");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());workflow=workflows.saveAndFlush(w).getWorkflowId();
+   var w=new Workflow();w.setHouse(h);w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Go to door");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(Map.of());workflow=workflows.saveAndFlush(w).getWorkflowId();
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Move");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);tasks.saveAndFlush(t);
    var s=new TaskStep();s.setWorkflowTask(t);s.setSequenceNo(1);s.setStepName("Move to door");s.setStepType("NAVIGATE");s.setAction("MOVE_TO_POINT");s.setStatus(DefinitionStatus.ENABLED);
    s.setStaticConfig(Map.of("schemaVersion",1,"endpointKey","EP_DOOR"));s.setInputContract(Map.of());s.setOutputMapping(Map.of());s.setTimeoutSeconds(30);s.setRetryCount(0);definitions.saveAndFlush(s);
@@ -98,6 +98,11 @@ class DirectGoalIntegrationTest {
  NavigationDtos.DirectGoalView view(Long id){return goals.get(owner,house,robot,id);}
  long missionCount(){return missionRows.count();}
  static String code(Throwable t){return ((ApiException)t).code();}
+ /** H2 queues a second Mission and refuses its start; PostgreSQL (uq_mission_active_robot) refuses it at creation. It never runs. */
+ void normalMissionCannotRun(){
+  assertThatThrownBy(()->execution.start(owner,missions.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id()))
+   .satisfies(e->assertThat(code(e)).isEqualTo("ROBOT_BUSY"));
+ }
 
  @Test void createStartsAMissionAndPublishesOneWorkflowWithOneMoveToPoint() throws Exception{
   var body=json.readTree(mvc.perform(post("/api/houses/"+house+"/robots/"+robot+"/navigation/goals").with(jwt().jwt(j->j.subject(owner.toString())))
@@ -196,8 +201,7 @@ class DirectGoalIntegrationTest {
   assertThatThrownBy(()->started(goal(1,1,0))).satisfies(e->assertThat(code(e)).isEqualTo("ROBOT_BUSY"));
   execution.cancel(owner,normal,"done");
   var goal=started(goal(1,1,0));
-  var next=missions.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
-  assertThatThrownBy(()->execution.start(owner,next)).satisfies(e->assertThat(code(e)).isEqualTo("ROBOT_BUSY"));
+  normalMissionCannotRun();
   assertThat(view(goal).goalStatus()).isEqualTo("RUNNING");
  }
  @Test void theSystemWorkflowIsReusedHiddenAndUnusableForMissions(){
@@ -233,6 +237,26 @@ class DirectGoalIntegrationTest {
   var first=goals.create(owner,house,robot,goal(1,1,0),"goal-1");
   assertThat(goals.create(owner,house,robot,goal(1,1,0),"goal-1").missionId()).isEqualTo(first.missionId());
   assertThatThrownBy(()->goals.create(owner,house,robot,goal(2,1,0),"goal-1")).satisfies(e->assertThat(code(e)).isEqualTo("MISSION_REQUEST_KEY_CONFLICT"));
+ }
+ @Test void duplicateResultIsIdempotentAndAConflictingOneIsRejected(){
+  var id=started(goal(1,1,0));var c=command(id);mqtt.prepare(id);
+  inbound.accept(settings.results(),result(id,c,true,null),false,1,wire);
+  inbound.accept(settings.results(),result(id,c,true,null),false,1,wire);
+  verify(wire,times(2)).publish(eq(settings.resultAcks()),contains("ACCEPTED"),anyLong());
+  assertThatThrownBy(()->inbound.accept(settings.results(),result(id,c,false,"NAV2_EXECUTION_FAILED"),false,1,wire))
+   .satisfies(e->assertThat(code(e)).isEqualTo("MQTT_RESULT_CONFLICT"));
+  assertThat(view(id).goalStatus()).isEqualTo("SUCCEEDED");assertThat(commands.forMission(id)).hasSize(1);
+ }
+ @Test void anUnacknowledgedSentGoalIsUnknownKeepsTheRobotAndSettlesOnlyOnRobotEvidence(){
+  var id=started(goal(1,1,0));var c=command(id);mqtt.prepare(id);
+  // The outbox's expiry decision for a goal that was sent but never acknowledged: its physical state is unknown.
+  new TransactionTemplate(manager).executeWithoutResult(tx->execution.expire(commands.findById(c.getCommandId()).orElseThrow()));
+  var unknown=view(id);assertThat(unknown.goalStatus()).isEqualTo("RECONCILING");assertThat(unknown.missionStatus()).isEqualTo("RECONCILING");
+  assertThatThrownBy(()->started(goal(2,1,0))).as("an UNKNOWN goal still owns the Robot").satisfies(e->assertThat(code(e)).isEqualTo("ROBOT_BUSY"));
+  normalMissionCannotRun();
+  verify(wire,never()).publish(eq(settings.cancels()),anyString(),anyLong());
+  inbound.accept(settings.results(),result(id,c,false,"NAV2_EXECUTION_FAILED"),false,1,wire);
+  var settled=view(id);assertThat(settled.goalStatus()).isEqualTo("FAILED");assertThat(settled.errorCode()).isEqualTo("NAV2_EXECUTION_FAILED");
  }
  @Test void outsidersAndOtherRobotsSeeNothing() throws Exception{
   var id=started(goal(1,1,0));

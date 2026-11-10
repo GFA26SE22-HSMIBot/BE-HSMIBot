@@ -44,7 +44,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** H2 + MQTT doubles: sequential multi-step Missions, backend NOTIFY/CHECK_IF handlers and deferred navigation arming. */
 @SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false","app.robot.gateway.shared-secret=capture-test-key"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
+@org.springframework.context.annotation.Import(MissionMultiStepIntegrationTest.Clocks.class)
 class MissionMultiStepIntegrationTest {
+ @org.springframework.boot.test.context.TestConfiguration static class Clocks{
+  @org.springframework.context.annotation.Bean @org.springframework.context.annotation.Primary com.hsmibot.support.OffsetClock offsetClock(){return new com.hsmibot.support.OffsetClock();}
+ }
+ @Autowired com.hsmibot.support.OffsetClock clock;
  @Autowired AccountRepository accounts; @Autowired HouseRepository houses; @Autowired HouseMemberRepository members;
  @Autowired RobotRepository robots; @Autowired MapRepository maps; @Autowired EndpointRepository endpoints;
  @Autowired WorkflowRepository workflows; @Autowired WorkflowTaskRepository tasks; @Autowired TaskStepRepository definitions;
@@ -126,11 +131,11 @@ class MissionMultiStepIntegrationTest {
   doAnswer(call->{publishedObjects.remove((String)call.getArgument(0));return null;}).when(storage).delete(anyString());
  }
  private static String hash(byte[] bytes) throws Exception {return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));}
- @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
+ @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);clock.reset();}
 
  Long workflow(Spec... specs){
   return new TransactionTemplate(manager).execute(tx->{
-   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Multi");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
+   var w=new Workflow();w.setHouse(houses.findById(house).orElseThrow());w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Multi");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(Map.of());w=workflows.saveAndFlush(w);
    var byTask=new TreeMap<Integer,List<Spec>>();for(var s:specs)byTask.computeIfAbsent(s.task(),k->new ArrayList<>()).add(s);
    for(var entry:byTask.entrySet()){
     var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(entry.getKey());t.setTaskName("Task "+entry.getKey());t.setStatus(DefinitionStatus.ENABLED);t.setRequired(entry.getValue().getFirst().required());t=tasks.saveAndFlush(t);
@@ -256,7 +261,7 @@ class MissionMultiStepIntegrationTest {
   var id=started(waitStep("Chờ"),waitStep("Chờ 2"));
   var first=sent(id).getFirst();var second=last(id);
   robotResult(id,first,false,"WAIT_FAILED");
-  new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(second.getCommandId()).orElseThrow().setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));
+  pastDeadline(second,1);
   assertThat(mqtt.prepare(id)).isNull();
   assertThat(missionStatus(id)).isEqualTo("FAILED");
   assertThat(commands.findById(second.getCommandId()).orElseThrow().getStatus()).isEqualTo("EXPIRED");
@@ -394,13 +399,17 @@ class MissionMultiStepIntegrationTest {
   assertThat(message.path("commands").get(0).path("expiresAt").asText()).isEqualTo(a.getExpiresAt().atZone(ZoneOffset.UTC).toInstant().toString());
   for(var c:batch)commandAck(id,c);
   // A long Nav2 run passes every ACK deadline: accepted moves and the steps queued behind them never expire.
-  new TransactionTemplate(manager).executeWithoutResult(tx->commands.forMission(id).forEach(c->{c.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(120));c.setDeliveredAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(5));}));
+  // Time moves on; stored deadlines are not rewritten (PostgreSQL forbids that for the test, as for any client).
+  var originalWait=w.getExpiresAt();
+  clock.advance(Duration.ofSeconds(300));
   assertThat(mqtt.prepare(id)).isNull();
   assertThat(missionStatus(id)).isEqualTo("RUNNING");assertThat(sent(id)).extracting(GatewayCommand::getStatus).containsOnly("RECEIVED");
   assertThat(stepStatus(id)).containsExactly(entry("Đi A","DISPATCHED"),entry("Chờ","DISPATCHED"),entry("Đi B","DISPATCHED"));
   report(id,a,true,null);
   assertThat(stepStatus(id)).as("step 2 is never settled before its own result").containsExactly(entry("Đi A","COMPLETED"),entry("Chờ","DISPATCHED"),entry("Đi B","DISPATCHED"));
   assertThat(mqtt.prepare(id)).as("the WAIT behind the finished move gets a fresh budget, not an expiry").isNull();
+  var extended=commands.findById(w.getCommandId()).orElseThrow().getExpiresAt();
+  assertThat(extended).as("only extended forward, from the Backend clock").isAfter(originalWait).isAfter(LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC));
   assertThat(missionStatus(id)).isEqualTo("RUNNING");
   report(id,w,true,null);
   assertThat(stepStatus(id)).containsEntry("Chờ","COMPLETED").containsEntry("Đi B","DISPATCHED");
@@ -454,7 +463,7 @@ class MissionMultiStepIntegrationTest {
  @Test void anUnsentCommandThatExpiresCancelsTheMissionThroughTheOutbox(){
   var id=started(log("Ghi"),move("Tới cửa"));
   var c=last(id);
-  new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(c.getCommandId()).orElseThrow().setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));
+  pastDeadline(c,1);
   assertThat(mqtt.prepare(id)).isNull();
   assertThat(missionStatus(id)).isEqualTo("CANCELLED");
   assertThat(commands.findById(c.getCommandId()).orElseThrow().getStatus()).isEqualTo("EXPIRED");
@@ -689,5 +698,10 @@ class MissionMultiStepIntegrationTest {
  static void await(java.util.function.BooleanSupplier condition){
   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
   while(!condition.getAsBoolean()){if(System.nanoTime()>deadline)fail("condition not reached");try{Thread.sleep(20);}catch(InterruptedException e){Thread.currentThread().interrupt();fail("interrupted");}}
+ }
+ /** Moves the Backend clock past this command's stored deadline instead of rewriting the row (PostgreSQL forbids that). */
+ void pastDeadline(GatewayCommand c,long seconds){
+  var stored=commands.findById(c.getCommandId()).orElseThrow().getExpiresAt();
+  clock.advance(java.time.Duration.between(java.time.LocalDateTime.ofInstant(clock.instant(),java.time.ZoneOffset.UTC),stored).plusSeconds(seconds));
  }
 }

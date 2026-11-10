@@ -42,7 +42,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** H2 + MockMvc + MQTT wire double: no broker socket, PostgreSQL session lock or robot process. */
 @SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false"})
 @AutoConfigureMockMvc @ActiveProfiles("test")
+@org.springframework.context.annotation.Import(MissionMultiStepIntegrationTest.Clocks.class)
 class MissionNavigationIntegrationTest {
+ @Autowired com.hsmibot.support.OffsetClock clock;
  @Autowired AccountRepository accounts; @Autowired HouseRepository houses; @Autowired HouseMemberRepository members;
  @Autowired RobotRepository robots; @Autowired MapRepository maps; @Autowired EndpointRepository endpoints;
  @Autowired WorkflowRepository workflows; @Autowired WorkflowTaskRepository tasks; @Autowired TaskStepRepository definitions;
@@ -68,7 +70,7 @@ class MissionNavigationIntegrationTest {
    var e=new Endpoint();e.setMap(m);e.setEndpointKey("EP_DOOR");e.setEndpointName("Cửa");e.setEndpointType("WAYPOINT");e.setFrameId("map");e.setStatus("ACTIVE");
    e.setPositionX(new BigDecimal("1.4"));e.setPositionY(new BigDecimal("2.0"));e.setOrientation(new BigDecimal("0.5"));endpoint=endpoints.saveAndFlush(e).getEndpointId();
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());r.setCurrentMap(m);robot=robots.saveAndFlush(r).getRobotId();
-   var w=new Workflow();w.setHouse(h);w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Go to door");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setVariableContract(Map.of());workflow=workflows.saveAndFlush(w).getWorkflowId();
+   var w=new Workflow();w.setHouse(h);w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setWorkflowName("Go to door");w.setWorkflowType("PATROL");w.setStatus(WorkflowStatus.ACTIVE);w.setTemplate(false);w.setVariableContract(Map.of());workflow=workflows.saveAndFlush(w).getWorkflowId();
    var t=new WorkflowTask();t.setWorkflow(w);t.setSequenceNo(1);t.setTaskName("Move");t.setStatus(DefinitionStatus.ENABLED);t.setRequired(true);tasks.saveAndFlush(t);
    var s=new TaskStep();s.setWorkflowTask(t);s.setSequenceNo(1);s.setStepName("Move to door");s.setStepType("NAVIGATE");s.setAction("MOVE_TO_POINT");s.setStatus(DefinitionStatus.ENABLED);
    s.setStaticConfig(Map.of("schemaVersion",1,"endpointKey","EP_DOOR","maxSpeed",0.5));s.setInputContract(Map.of());s.setOutputMapping(Map.of());s.setTimeoutSeconds(30);s.setRetryCount(0);stepDefinition=definitions.saveAndFlush(s).getTaskStepId();
@@ -78,7 +80,7 @@ class MissionNavigationIntegrationTest {
   when(wire.ready()).thenReturn(true);
   when(configurationStorage.read(anyString(),anyString())).thenReturn("offline fixture bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
  }
- @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
+ @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);clock.reset();}
 
  Long started(){
   var id=service.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();
@@ -155,7 +157,7 @@ class MissionNavigationIntegrationTest {
  }
  @Test void anExpiredSentNavigationRetainsOccupancyUntilGenuineRobotResult(){
   var id=started();var c=command(id);mqtt.prepare(id);
-  new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(c.getCommandId()).orElseThrow().setExpiresAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusSeconds(1)));
+  pastDeadline(c,1);
   assertThat(mqtt.prepare(id)).isNull();
   assertThat(missionStatus(id)).isEqualTo("RECONCILING");
   inbound.accept(settings.results(),result(id,c,false,"NAVIGATION_EXECUTION_TIMEOUT"),false,1,wire);
@@ -190,8 +192,7 @@ class MissionNavigationIntegrationTest {
   var id=startedWith(300);var c=command(id);mqtt.prepare(id);
   assertThat(json.readTree(c.getPayload()).path("timeout_seconds").asInt()).isEqualTo(300);
   // Past the old 120s ceiling and past expiresAt the Backend still waits for the Robot's terminal result.
-  new TransactionTemplate(manager).executeWithoutResult(tx->commands.findById(c.getCommandId()).orElseThrow()
-   .setExpiresAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusSeconds(130)));
+  pastDeadline(c,130);
   assertThat(mqtt.prepare(id)).as("the Backend never re-sends or cancels a navigation it already handed over").isNull();
   assertThat(missionStatus(id)).isEqualTo("RECONCILING");
   inbound.accept(settings.results(),result(id,c,true,null),false,1,wire);
@@ -304,5 +305,10 @@ class MissionNavigationIntegrationTest {
   assertThat(api.path("/api/houses/{houseId}/robots").path("get").path("operationId").asText()).isEqualTo("listHouseRobots");
   assertThat(api.path("/api/robots/{robotId}/status").path("get").path("security").toString()).contains("bearerAuth");
   assertThat(api.path("/api/houses/{houseId}/robots/status").path("get").path("operationId").asText()).isEqualTo("listHouseRobotStatus");
+ }
+ /** Moves the Backend clock past this command's stored deadline instead of rewriting the row (PostgreSQL forbids that). */
+ void pastDeadline(GatewayCommand c,long seconds){
+  var stored=commands.findById(c.getCommandId()).orElseThrow().getExpiresAt();
+  clock.advance(java.time.Duration.between(java.time.LocalDateTime.ofInstant(clock.instant(),java.time.ZoneOffset.UTC),stored).plusSeconds(seconds));
  }
 }
