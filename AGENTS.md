@@ -1,3 +1,10 @@
+> Direct Goal + Initial Pose (2026-11-10, source only, offline H2 tests): `navigation/goals` creates and starts a
+> one-step `MOVE_TO_POINT` Mission from a hidden per-House `SYSTEM_DIRECT_GOAL` Workflow (never listed, edited,
+> scheduled or usable for user Missions), so Mission exclusivity, 60 s COMMAND_ACK, 600 s Nav2 deadline and CANCEL
+> apply unchanged. OWNER `localization/initial-pose|confirm` publish MQTT `OPERATION` on `{prefix}/operations`;
+> `operation-acks` (denied grant only warns) feeds a bounded in-memory registry; TELEMETRY gains optional
+> `localization`. No migration, broker, Pi or live acceptance. See [navigation ops v1](docs/integration/navigation-ops-v1.md).
+
 > Navigation execution deadline (2026-11-10, source only): `MOVE_TO_POINT` `timeoutSeconds` is now
 > **1..600 with default 600** on the Backend, in `NavigationPayload`, in the Gateway `parameters()` validator
 > and in all three copies of `mqtt-v2.schema.json`. `timeout_seconds` is defined as the Nav2 execution
