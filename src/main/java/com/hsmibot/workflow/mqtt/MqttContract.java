@@ -18,7 +18,8 @@ public class MqttContract {
             "pose","batteryMillivolts","navigation");
     // The robot omits "plan" (never null) when Nav2 has no fresh global plan, and "environment"
     // (null when the Arduino link gave no usable sample) when it has no environment source at all.
-    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment","localization","mode");
+    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment","localization","mode","teleop");
+    private static final Set<String> TELEOP_CAPS = Set.of("maxLinearSpeed","maxAngularSpeed");
     private static final Set<String> LOCALIZATION = Set.of("status","startPose","amcl","ageMs","covariance");
     private static final Set<String> MODE = Set.of("mode","state","activeMap","previousMap","maps","lastRequestId","lastResult","ageMs");
     public static final String MAP_STEM = "[A-Za-z][A-Za-z0-9_-]{0,63}";
@@ -303,6 +304,14 @@ public class MqttContract {
                 var seen = new java.util.HashSet<String>();
                 for (var map : maps) if (!map.isTextual() || !map.asText().matches(MAP_STEM) || !seen.add(map.asText())) throw invalid();
             }
+        }
+        if (n.has("teleop")) {
+            // The ceilings the Robot's Gateway will actually admit. Display and slider bounds only: the
+            // Gateway stays the enforcer, and 0 is a Robot that refuses Teleop rather than a missing value.
+            var teleop = n.path("teleop");
+            if (!teleop.isObject() || !teleop.propertyNames().equals(TELEOP_CAPS)
+                    || !number(teleop.path("maxLinearSpeed"), 0, 0.5, false)
+                    || !number(teleop.path("maxAngularSpeed"), 0, 0.5, false)) throw invalid();
         }
         if (n.has("plan")) {
             var plan = n.path("plan"); var points = plan.path("points");

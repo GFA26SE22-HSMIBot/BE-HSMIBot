@@ -1159,10 +1159,18 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
  "pose":{"frameId":"map","x":1.70,"y":0.60,"yaw":0.0,"ageMs":120},
  "batteryMillivolts":7900,
  "navigation":{"armed":false,"faulted":false,"graphReady":true},
- "plan":{"frameId":"map","ageMs":300,"points":[[1.70,0.60],[1.72,0.66]]}}
+ "plan":{"frameId":"map","ageMs":300,"points":[[1.70,0.60],[1.72,0.66]]},
+ "teleop":{"maxLinearSpeed":0.20,"maxAngularSpeed":0.50}}
 ```
 
-`pose`, `batteryMillivolts`, `navigation` bắt buộc có key nhưng có thể `null`; `plan` và `environment` tùy chọn (`plan`: 2..32 điểm `[x,y]`). Pose lấy từ `/amcl_pose`, plan từ `/plan`.
+`pose`, `batteryMillivolts`, `navigation` bắt buộc có key nhưng có thể `null`; `plan`, `environment`,
+`localization`, `mode` và `teleop` tùy chọn (`plan`: 2..32 điểm `[x,y]`). Pose lấy từ `/amcl_pose`, plan từ `/plan`.
+
+`teleop` (IMPLEMENTED) — trần vận tốc Gateway **thực sự** chấp nhận, để FE đặt biên slider đúng thay vì đoán:
+`{"maxLinearSpeed":0.20,"maxAngularSpeed":0.50}`. Cả hai là number `0 ≤ v ≤ 0.5`, **không** nullable, và object
+phải có đúng hai key. `maxLinearSpeed = 0` = Robot từ chối Teleop (FE disable D-Pad kèm lý do). **Không có key**
+= Robot cũ; FE giữ mặc định 0,20 chứ không dùng trần cơ khí 0,50. Chỉ để hiển thị — Gateway vẫn là nơi enforce.
+Xem §I3 "Trần vận tốc báo ngược về FE".
 
 `environment` (BE validation IMPLEMENTED; Robot publisher **chưa**) — một dòng Arduino, đủ cả 5 key khi object có mặt: `{"ageMs":420,"mq2RawAdc":213,"mq135RawAdc":198,"temperatureC":27.4,"humidityPct":61.0}`. `ageMs` int 0..60000 không null; bốn sensor nullable với bound `mq2RawAdc`/`mq135RawAdc` int 0..65535 (bound của output `READ_ENVIRONMENT` v2; phần cứng Mega thực tế 10 bit 0..1023 theo `app.house.sensors.metrics.*`), `temperatureC` −50..150, `humidityPct` 0..100. **Không có key** = Robot không có nguồn môi trường; `null` = có nguồn nhưng không có mẫu dùng được; cả hai đều không làm hỏng robot status. Mọi tổ hợp có/không `plan` và `environment` đều hợp lệ. Hợp đồng đầy đủ: [environment-telemetry-v1.md](environment-telemetry-v1.md).
 
@@ -1233,17 +1241,38 @@ Giới hạn vận tốc (`linear.x`):
 
 | Lớp | Giá trị | Ghi chú |
 |---|---|---|
-| FE slider | 0,05–0,20 m/s | Trần vận hành; mặc định khởi tạo 0,15 m/s (kéo về 0,10 cho lần kiểm thử motor đầu tiên) |
+| FE slider | 0,05 m/s → trần Robot báo về | Mặc định khởi tạo 0,15 m/s. Biên trên **không hardcode**: lấy từ `RobotStatus.teleop.maxLinearSpeed`; Robot không báo → giữ 0,20 (mặc định Gateway), không bao giờ lấy 0,50 |
 | BE `TeleopRequest` + `TeleopService` | ±0,50 m/s | Trần cơ khí (hard ceiling) |
 | Gateway `validate_teleop` | ±0,50 m/s | Trần cơ khí |
-| Gateway `FullRos.teleop` | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Từ chối mẫu vượt giới hạn cấu hình |
+| Gateway `FullRos.teleop` | `full_protocol.max_linear_speed()` (`HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20) | Từ chối mẫu vượt giới hạn cấu hình |
 | `velocity_smoother` | ±0,50 m/s | Trần cơ khí, đối xứng |
 | `NavigationGate` (motor bridge) | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Clamp mọi lệnh motor, kể cả Nav2 |
-| Nav2 `FollowPath` (DWB) | 0,20 m/s | Chỉ áp cho Mission |
+| Nav2 `FollowPath` (DWB) | 0,20 m/s; profile opt-in `speed_0_30` → 0,30 | Chỉ áp cho Mission |
 
-`angular.z` giới hạn ±0,50 rad/s ở mọi lớp. Nâng trần vận hành lên 0,50 m/s **chỉ** sau khi có số đo
-motor/encoder thực tế; `HSMIBOT_MAX_LINEAR_SPEED` nhận giá trị trong `[0.05, 0.5]` và process từ chối khởi
-động nếu ngoài khoảng.
+`angular.z` giới hạn ±0,50 rad/s ở mọi lớp và **độc lập** với profile tuyến tính. `HSMIBOT_MAX_LINEAR_SPEED`
+nhận giá trị trong `[0.05, 0.5]`; motor bridge từ chối khởi động nếu ngoài khoảng, Gateway và telemetry coi
+giá trị ngoài khoảng là `0.0` (từ chối Teleop) thay vì âm thầm rơi về mặc định.
+
+#### Trần vận tốc báo ngược về FE (opt-in 0,30 m/s)
+
+Trần vận hành là **một nguồn duy nhất**: `HSMIBOT_MAX_LINEAR_SPEED` trong `/etc/hsmibot-full/bringup.env`.
+`ops/bringup/hsmibot-containers.sh` truyền biến này vào **cả** container Gateway (nơi enforce) và container
+telemetry (nơi báo cáo), nên FE không thể hiển thị mức mà Gateway sẽ từ chối.
+
+- Robot: telemetry thêm khóa **tùy chọn** `teleop: {maxLinearSpeed, maxAngularSpeed}` (đọc qua
+  `full_protocol.max_linear_speed()`, cùng hàm Gateway dùng để enforce). `maxLinearSpeed = 0` nghĩa là Robot
+  **từ chối** Teleop.
+- BE: `MqttContract.telemetry` nhận `teleop` trong `TELEMETRY_OPTIONAL` (0 ≤ cả hai trần ≤ 0,5; thiếu khóa
+  vẫn hợp lệ cho Robot cũ) và phơi ra `RobotStatus.teleop` (`RobotTeleopLimits`).
+- FE: `effectiveLinearMax()` đặt biên slider; `maxLinearSpeed = 0` disable D-Pad kèm lý do. Gateway vẫn là
+  nơi enforce — vượt trần bị **từ chối** (ACK `TELEOP_NOT_READY`), không clamp im lặng.
+
+**Thứ tự deploy**: Backend trước Robot. Backend cũ từ chối toàn bộ telemetry có khóa `teleop`
+(`additionalProperties: false` trong `mqtt-v2.schema.json`).
+
+Bật 0,30 m/s cần cả hai: `HSMIBOT_MAX_LINEAR_SPEED=0.30` **và** `HSMIBOT_SPEED_PROFILE=speed_0_30` cho Nav2.
+Chỉ đặt `HSMIBOT_MAX_LINEAR_SPEED` sẽ nâng trần Teleop/motor nhưng không đổi DWB. Nâng trần vận hành **chỉ**
+sau khi có số đo motor/encoder thực tế.
 
 ### I4. Tương thích & rủi ro
 
