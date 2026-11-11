@@ -429,4 +429,24 @@ class TeleopFastPathTest {
             assertTrue(stamped >= before && stamped <= after, "mutable=" + mutable);
         }
     }
+
+    @Test void theInterceptorKeepsTeleopMembershipAsLongAsTheAdmission() {
+        var jwt = Jwt.withTokenValue("t").header("alg", "none").subject(String.valueOf(ACCOUNT)).build();
+        var interceptor = new StompAuthChannelInterceptor(mock(JwtDecoder.class), access);
+        var attributes = new java.util.concurrent.ConcurrentHashMap<String, Object>();
+        clearInvocations(access);
+        for (int i = 0; i < 3; i++) {
+            var accessor = StompHeaderAccessor.create(StompCommand.SEND);
+            accessor.setDestination("/app/houses/" + HOUSE + "/teleop");
+            accessor.setUser(new JwtAuthenticationToken(jwt, List.of()));
+            accessor.setSessionAttributes(attributes);
+            accessor.setLeaveMutable(true);
+            interceptor.preSend(MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders()), null);
+        }
+        verify(access, times(1)).member(ACCOUNT, HOUSE);
+        var expiry = (Instant) attributes.get("teleop.member." + ACCOUNT + "." + HOUSE);
+        var admission = Duration.ofNanos(TeleopService.ADMISSION_TTL_NANOS);
+        assertTrue(expiry.isAfter(Instant.now().plus(admission).minusSeconds(5)));
+        assertEquals(admission.toSeconds(), StompAuthChannelInterceptor.AUTH_CACHE_SECONDS);
+    }
 }

@@ -45,7 +45,7 @@ public class TeleopService {
      * deactivation and Mission start invalidate them explicitly; the window only bounds changes that bypass
      * those services.
      */
-    static final long ADMISSION_TTL_NANOS = Duration.ofMinutes(10).toNanos();
+    public static final long ADMISSION_TTL_NANOS = Duration.ofMinutes(10).toNanos();
     /** Ingress-to-publish samples, reported as p50/p95 instead of one line per velocity frame. */
     private static final int LATENCY_WINDOW = 64;
     private final HouseAccess access;
