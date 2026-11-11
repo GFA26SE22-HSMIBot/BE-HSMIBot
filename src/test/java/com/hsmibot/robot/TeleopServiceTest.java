@@ -172,6 +172,35 @@ class TeleopServiceTest {
         verify(wire).publish(eq(settings.teleop()), anyString(), anyLong());
     }
 
+    @Test void aHeldKeyDoesNotQueryMissionOwnershipForEveryVelocityFrame() {
+        // 10 Hz renewal must not put a database round trip inside the operator's press-to-move latency.
+        for (long sequence = 1; sequence <= 5; sequence++) {
+            service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-hold", sequence, 0.15));
+        }
+        verify(missions, times(1)).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
+        verify(wire, times(5)).publish(eq(settings.teleop()), anyString(), anyLong());
+    }
+
+    @Test void theFirstFrameOfEveryNewPressStillChecksMissionOwnership() {
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-first", 1, 0.15));
+        service.dispatchTeleop(ACCOUNT, HOUSE, stop("web-first", 2));
+        // A stop dropped the control window, so the next press is a slow-path frame again.
+        when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
+        var error = assertThrows(ApiException.class,
+                () -> service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-first", 3, 0.15)));
+        assertEquals("ROBOT_BUSY", error.code());
+        verify(missions, times(2)).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
+    }
+
+    @Test void aFrameAfterTheControlWindowLapsesChecksMissionOwnershipAgain() throws Exception {
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-lapse", 1, 0.15));
+        Thread.sleep(400);
+        when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
+        var error = assertThrows(ApiException.class,
+                () -> service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-lapse", 2, 0.15)));
+        assertEquals("ROBOT_BUSY", error.code(), "an expired window must not keep covering a stale check");
+    }
+
     @Test void rejectsVelocityAboveTheHardCeilingAndNonFiniteValues() {
         for (var request : List.of(new TeleopRequest(0.6, 0.0, ROBOT, "web-one", 1L),
                                    new TeleopRequest(0.0, 0.9, ROBOT, "web-one", 1L),

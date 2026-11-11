@@ -85,7 +85,11 @@ public class RobotTelemetryService {
             @Schema(description="Đường Nav2 đang đi; null khi robot không có đường mới (đứng yên, đã tới đích) hoặc offline.",nullable=true) Plan plan,
             @Schema(description="Môi trường mới nhất; null khi Backend chưa từng nhận trường environment cho robot này (telemetry cũ vẫn hợp lệ).",nullable=true) Environment environment,
             @Schema(description="Localization mới nhất; null khi telemetry gần nhất không có khóa localization (Gateway cũ, không có nguồn). Chỉ để hiển thị, không cấp quyền thực thi.",nullable=true) Localization localization,
-            @Schema(description="Chế độ Robot (Mode Manager) mới nhất; null khi telemetry gần nhất không có khóa mode (Robot cũ, coi như NAVIGATION).",nullable=true) Mode mode) {}
+            @Schema(description="Chế độ Robot (Mode Manager) mới nhất; null khi telemetry gần nhất không có khóa mode (Robot cũ, coi như NAVIGATION).",nullable=true) Mode mode,
+            @Schema(description="Giới hạn vận tốc Teleop Gateway thực sự chấp nhận; null khi Robot cũ không gửi khóa teleop. Chỉ để hiển thị và đặt biên slider — Gateway vẫn là nơi enforce.",nullable=true) TeleopLimits teleop) {}
+    @Schema(name="RobotTeleopLimits") public record TeleopLimits(
+            @Schema(description="Trần vận tốc dài opt-in (HSMIBOT_MAX_LINEAR_SPEED) Gateway đang áp dụng; 0 nghĩa là Robot từ chối Teleop.",example="0.20") double maxLinearSpeed,
+            @Schema(description="Trần vận tốc góc, cố định và độc lập với profile tuyến tính.",example="0.50") double maxAngularSpeed) {}
     @Schema(name="RobotMode") public record Mode(
             @Schema(description="Chế độ đang chạy; null khi Robot có Mode Manager nhưng chưa có trạng thái (mode:null).",allowableValues={"NAVIGATION","MAPPING"},example="MAPPING",nullable=true) String mode,
             @Schema(description="SWITCHING: đang khởi động lại launch theo chế độ mới.",allowableValues={"ACTIVE","SWITCHING","FAILED"},example="ACTIVE",nullable=true) String state,
@@ -123,7 +127,7 @@ public class RobotTelemetryService {
                             Integer batteryMillivolts, Navigation navigation, Plan plan,
                             boolean environmentReported, Sample environment,
                             boolean localizationReported, LocalizationSample localization,
-                            boolean modeReported, ModeSample mode) {}
+                            boolean modeReported, ModeSample mode, TeleopLimits teleop) {}
 
     private static final Logger log = LoggerFactory.getLogger(RobotTelemetryService.class);
     private final MqttSettings settings;
@@ -276,7 +280,7 @@ public class RobotTelemetryService {
         Instant seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
         // Environment is in-memory latest state only; a database view never claims a sensor reading.
         return new Status(robot.getRobotId(), false, "DATABASE", seen, null, pose, null, robot.getBatteryVoltage(),
-                robot.getBatteryLevel(), null, null, null, null, null);
+                robot.getBatteryLevel(), null, null, null, null, null, null);
     }
 
     @Scheduled(fixedDelayString="${app.robot.mqtt.telemetry-sweep-ms:1000}")
@@ -360,7 +364,7 @@ public class RobotTelemetryService {
         Integer mv = s.batteryMillivolts();
         return new Status(robotId, online, "MQTT", s.receivedAt(), s.sentAt(), s.pose(), mv,
                 mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation(), online ? s.plan() : null,
-                environment(robotId, s), localization(s), mode(s));
+                environment(robotId, s), localization(s), mode(s), s.teleop());
     }
 
     /** The latest mode only while it is fresh; null for an older Robot, no sample or stale telemetry. */
@@ -428,7 +432,13 @@ public class RobotTelemetryService {
                 nav.isNull() ? null : new Navigation(nav.path("armed").asBoolean(), nav.path("faulted").asBoolean(), nav.path("graphReady").asBoolean()),
                 plan(n.path("plan")), n.has("environment"), sample(n.path("environment")),
                 n.has("localization"), localizationSample(n.path("localization")),
-                n.has("mode"), modeSample(n.path("mode")));
+                n.has("mode"), modeSample(n.path("mode")), teleopLimits(n.path("teleop")));
+    }
+
+    /** Absent key is an older Robot that never reported its ceilings; the Web App then keeps its own default. */
+    private static TeleopLimits teleopLimits(JsonNode t) {
+        if (t.isMissingNode() || t.isNull()) return null;
+        return new TeleopLimits(t.path("maxLinearSpeed").asDouble(), t.path("maxAngularSpeed").asDouble());
     }
 
     private static ModeSample modeSample(JsonNode m) {

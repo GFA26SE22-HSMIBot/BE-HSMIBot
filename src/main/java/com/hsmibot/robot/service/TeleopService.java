@@ -33,6 +33,15 @@ public class TeleopService {
     private static final Duration SESSION_RETENTION = Duration.ofMinutes(5);
     /** Mission states in which the Robot already holds, or may still hold, motion authority. */
     private static final List<String> MOTION_OWNED = List.of("RUNNING", "CANCEL_REQUESTED", "RECONCILING");
+    /**
+     * How long a Mission-ownership check covers the frames that follow it on the fast path. A held
+     * key renews every 100 ms, so querying the database for each frame put a round trip inside the
+     * operator's press-to-move latency. The Gateway refuses Teleop outright while a navigation owns
+     * motion (NAVIGATION_ACTIVE), so this check is defence in depth and does not need to be per frame.
+     */
+    private static final Duration MISSION_RECHECK = Duration.ofMillis(1000);
+    /** Ingress-to-publish samples, reported as p50/p95 instead of one line per velocity frame. */
+    private static final int LATENCY_WINDOW = 64;
     private final HouseAccess access;
     private final RobotRepository robots;
     private final MissionRepository missions;
@@ -44,6 +53,8 @@ public class TeleopService {
     private final ConcurrentHashMap<Long, Control> controls = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Session> sessionHouses = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, TeleopStatus> acknowledgements = new ConcurrentHashMap<>();
+    private final long[] latencyNanos = new long[LATENCY_WINDOW];
+    private int latencySamples;
 
     public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires) {
@@ -62,8 +73,13 @@ public class TeleopService {
         this.realtimePublishers = realtimePublishers;
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * Deliberately not {@code @Transactional}: a held key sends a frame every 100 ms, and the fast path
+     * must reach MQTT without opening a database transaction. {@link HouseAccess#member} and the
+     * repositories below carry their own read-only transactions for the frames that do touch the database.
+     */
     public Dispatch dispatchTeleop(Long accountId, Long houseId, TeleopRequest req) {
+        long startedNanos = System.nanoTime();
         double lx = req.linearX();
         double az = req.angularZ();
         if (!Double.isFinite(lx) || !Double.isFinite(az) || Math.abs(lx) > 0.5001 || Math.abs(az) > 0.5001) {
@@ -96,10 +112,20 @@ public class TeleopService {
         // Only an execution that already owns motion excludes Teleop. A QUEUED Mission has sent the
         // Robot nothing yet, so it never blocks manual driving; if it starts while Teleop is live the
         // Gateway defers its dispatch until the Teleop authority is released.
-        if (!stop && missions.existsByRobotRobotIdAndStatusIn(robotId, MOTION_OWNED)) {
-            throw new ApiException(HttpStatus.CONFLICT, "ROBOT_BUSY",
-                    "Robot đang chạy Mission; Teleop không được tranh quyền Navigation.");
+        // On the fast path the check is reused for MISSION_RECHECK rather than run per frame; the first
+        // frame of a press, any slow-path frame and every frame after the window always query again.
+        boolean missionChecked = false;
+        boolean covered = fastPath && activeControl.missionCheckedAt() != null
+                && activeControl.missionCheckedAt().plus(MISSION_RECHECK).isAfter(now);
+        if (!stop && !covered) {
+            if (missions.existsByRobotRobotIdAndStatusIn(robotId, MOTION_OWNED)) {
+                throw new ApiException(HttpStatus.CONFLICT, "ROBOT_BUSY",
+                        "Robot đang chạy Mission; Teleop không được tranh quyền Navigation.");
+            }
+            missionChecked = true;
         }
+        final Instant missionCheckedAt = missionChecked ? now
+                : (covered ? activeControl.missionCheckedAt() : null);
 
         controls.compute(robotId, (id, old) -> {
             if (stop) return null;
@@ -112,7 +138,8 @@ public class TeleopService {
                 throw new ApiException(HttpStatus.CONFLICT, "TELEOP_SEQUENCE_REPLAY",
                         "Lệnh Teleop cũ hoặc trùng đã bị từ chối.");
             }
-            return new Control(accountId, houseId, req.sessionId(), req.sequence(), now.plusMillis(350));
+            return new Control(accountId, houseId, req.sessionId(), req.sequence(), now.plusMillis(350),
+                    missionCheckedAt);
         });
         sessionHouses.put(req.sessionId(), new Session(houseId, now));
         retainRecentSessions(now);
@@ -146,7 +173,28 @@ public class TeleopService {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "TELEOP_UNAVAILABLE",
                     "Không thể chuyển lệnh Teleop tới Robot.");
         }
+        sampleLatency(System.nanoTime() - startedNanos, fastPath);
         return new Dispatch(robotId);
+    }
+
+    /**
+     * Backend ingress-to-MQTT-egress for one velocity frame, from a monotonic clock. Reported as
+     * p50/p95 over a window so a 10 Hz hold does not produce a log line per frame, and never with a
+     * command payload or session identity. It is one hop of the chain: it is not the press-to-motion
+     * figure, which no single clock on this host can measure.
+     */
+    private void sampleLatency(long elapsedNanos, boolean fastPath) {
+        synchronized (latencyNanos) {
+            latencyNanos[latencySamples] = elapsedNanos;
+            // Wraps instead of counting up, so a long driving session cannot overflow the index.
+            latencySamples = (latencySamples + 1) % LATENCY_WINDOW;
+            if (latencySamples != 0) return;
+            var sorted = latencyNanos.clone();
+            java.util.Arrays.sort(sorted);
+            log.info("TELEOP_DISPATCH_LATENCY samples={} p50Micros={} p95Micros={} maxMicros={} fastPath={}",
+                    LATENCY_WINDOW, sorted[LATENCY_WINDOW / 2] / 1000,
+                    sorted[(int) (LATENCY_WINDOW * 0.95)] / 1000, sorted[LATENCY_WINDOW - 1] / 1000, fastPath);
+        }
     }
 
     /** True while a non-stop Teleop command still holds its short control window for this Robot. */
@@ -215,7 +263,8 @@ public class TeleopService {
     }
 
     private record Session(Long houseId, Instant seenAt) {}
-    private record Control(Long accountId, Long houseId, String sessionId, long sequence, Instant deadline) {}
+    private record Control(Long accountId, Long houseId, String sessionId, long sequence, Instant deadline,
+                           Instant missionCheckedAt) {}
     public record Dispatch(Long robotId) {}
     public record TeleopStatus(String sessionId, long sequence, boolean accepted, String status, Instant observedAt) {}
 }
