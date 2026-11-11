@@ -89,7 +89,7 @@ public class RobotTelemetryService {
             @Schema(description="Giới hạn vận tốc Teleop Gateway thực sự chấp nhận; null khi Robot cũ không gửi khóa teleop. Chỉ để hiển thị và đặt biên slider — Gateway vẫn là nơi enforce.",nullable=true) TeleopLimits teleop) {}
     @Schema(name="RobotTeleopLimits") public record TeleopLimits(
             @Schema(description="Trần vận tốc dài opt-in (HSMIBOT_MAX_LINEAR_SPEED) Gateway đang áp dụng; 0 nghĩa là Robot từ chối Teleop.",example="0.20") double maxLinearSpeed,
-            @Schema(description="Trần vận tốc góc, cố định và độc lập với profile tuyến tính.",example="0.50") double maxAngularSpeed) {}
+            @Schema(description="Trần vận tốc góc, cố định và độc lập với profile tuyến tính.",example="0.80") double maxAngularSpeed) {}
     @Schema(name="RobotMode") public record Mode(
             @Schema(description="Chế độ đang chạy; null khi Robot có Mode Manager nhưng chưa có trạng thái (mode:null).",allowableValues={"NAVIGATION","MAPPING"},example="MAPPING",nullable=true) String mode,
             @Schema(description="SWITCHING: đang khởi động lại launch theo chế độ mới.",allowableValues={"ACTIVE","SWITCHING","FAILED"},example="ACTIVE",nullable=true) String state,

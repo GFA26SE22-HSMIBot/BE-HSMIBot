@@ -112,9 +112,9 @@ public class TeleopService {
     public Dispatch dispatchTeleop(Long accountId, Long houseId, TeleopRequest req, long ingressNanos) {
         double lx = req.linearX();
         double az = req.angularZ();
-        if (!Double.isFinite(lx) || !Double.isFinite(az) || Math.abs(lx) > 0.5001 || Math.abs(az) > 0.5001) {
+        if (!Double.isFinite(lx) || !Double.isFinite(az) || Math.abs(lx) > 0.5001 || Math.abs(az) > 0.8001) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VELOCITY_LIMIT_EXCEEDED",
-                    "Vận tốc vượt quá hard ceiling (|linear.x| <= 0.50 m/s, |angular.z| <= 0.50 rad/s).");
+                    "Vận tốc vượt quá hard ceiling (|linear.x| <= 0.50 m/s, |angular.z| <= 0.80 rad/s).");
         }
         boolean stop = lx == 0.0 && az == 0.0;
         // A queued backlog is discarded here, before it can cost a database round trip.
