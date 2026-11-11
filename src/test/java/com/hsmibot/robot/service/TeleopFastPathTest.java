@@ -21,6 +21,8 @@ import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
@@ -227,18 +229,145 @@ class TeleopFastPathTest {
         assertFalse(published.isEmpty());
     }
 
-    @Test void aStartingMissionFencesTeleopEvenWithAWarmCache() {
+    /** Runs {@code body} inside simulated transaction synchronization and returns its callbacks. */
+    private static List<TransactionSynchronization> inTransaction(Runnable body) {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            body.run();
+            return List.copyOf(TransactionSynchronizationManager.getSynchronizations());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test void aStartingMissionFencesTeleopUntilItsTransactionCompletesHoweverLongItTakes() {
         send(drive(1));
-        service.missionStarting(ROBOT);
+        var callbacks = inTransaction(() -> service.missionStarting(ROBOT));
         assertFalse(service.controlActive(ROBOT));
-        // The database still shows no motion-owning Mission: the start may not have committed yet.
+        // Not committed yet: the database still shows no Mission, and no amount of time lifts the fence.
         assertEquals("ROBOT_BUSY", code(() -> send(drive(2))));
-        advance(2100);
-        when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
+        advance(Duration.ofMinutes(5).toMillis());
         assertEquals("ROBOT_BUSY", code(() -> send(drive(3))));
+        // Committed: the Mission now owns motion.
+        when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
+        callbacks.forEach(c -> c.afterCompletion(TransactionSynchronization.STATUS_COMMITTED));
+        assertEquals("ROBOT_BUSY", code(() -> send(drive(4))));
+        // The Mission ended.
         when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(false);
-        send(drive(4));                                           // the Mission is gone and committed
-        assertEquals(List.of(1L, 4L), publishedSequences());
+        send(drive(5));
+        assertEquals(List.of(1L, 5L), publishedSequences());
+    }
+
+    @Test void aRolledBackMissionStartLiftsTheFence() {
+        send(drive(1));
+        var callbacks = inTransaction(() -> service.missionStarting(ROBOT));
+        callbacks.forEach(c -> c.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        send(drive(2));
+        assertEquals(List.of(1L, 2L), publishedSequences());
+    }
+
+    @Test void leavingOrBeingRemovedRevokesAtOnceNotAfterTheCacheWindow() {
+        send(drive(1));
+        doThrow(new ApiException(HttpStatus.FORBIDDEN, "HOUSE_ACCESS_DENIED", "denied"))
+                .when(access).member(ACCOUNT, HOUSE);
+        var callbacks = inTransaction(() -> service.accessRevoked(ACCOUNT, HOUSE));
+        assertFalse(service.controlActive(ROBOT));
+        assertEquals("HOUSE_ACCESS_DENIED", code(() -> send(drive(2))));
+        callbacks.forEach(c -> c.afterCompletion(TransactionSynchronization.STATUS_COMMITTED));
+        assertEquals("HOUSE_ACCESS_DENIED", code(() -> send(drive(3))));
+        assertEquals(List.of(1L), publishedSequences());
+    }
+
+    @Test void aDeactivatedAccountLosesEveryHouseAtOnce() {
+        send(drive(1));
+        doThrow(new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_INACTIVE", "inactive")).when(access).member(ACCOUNT, HOUSE);
+        service.accessRevoked(ACCOUNT, null);
+        assertEquals("ACCOUNT_INACTIVE", code(() -> send(drive(2))));
+        assertEquals(List.of(1L), publishedSequences());
+    }
+
+    @Test void aRevocationDuringAnAdmissionReadIsNotCachedAsAccess() throws Exception {
+        advance(1);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicLong();
+        doAnswer(call -> {
+            if (calls.incrementAndGet() == 1) { entered.countDown(); release.await(5, TimeUnit.SECONDS); return null; }
+            throw new ApiException(HttpStatus.FORBIDDEN, "HOUSE_ACCESS_DENIED", "denied");
+        }).when(access).member(ACCOUNT, HOUSE);
+        var outcome = new AtomicReference<String>("PUBLISHED");
+        var mover = new Thread(() -> {
+            try { send(drive(1)); } catch (ApiException error) { outcome.set(error.code()); }
+        });
+        mover.start();
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        service.accessRevoked(ACCOUNT, HOUSE);                    // committed while the read was in flight
+        release.countDown();
+        mover.join(5000);
+        assertEquals("HOUSE_ACCESS_DENIED", outcome.get(), "the in-flight answer predates the revocation");
+        assertTrue(published.isEmpty());
+    }
+
+    @Test void aStopFromAnotherSessionDropsAMovementFrameReceivedBeforeIt() throws Exception {
+        send(drive(1));
+        advance(Duration.ofSeconds(31).toMillis());
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(call -> { entered.countDown(); release.await(5, TimeUnit.SECONDS); return null; })
+                .when(access).member(ACCOUNT, HOUSE);
+        var outcome = new AtomicReference<String>("PUBLISHED");
+        long movementIngress = clock.get();
+        var mover = new Thread(() -> {
+            try { service.dispatchTeleop(ACCOUNT, HOUSE, drive(2), movementIngress); }
+            catch (ApiException error) { outcome.set(error.code()); }
+        });
+        mover.start();
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        advance(10);
+        // Another operator presses STOP: its own sequence says nothing about web-hold.
+        doReturn(null).when(access).member(ACCOUNT, HOUSE);
+        service.dispatchTeleop(2L, HOUSE, new TeleopRequest(0.0, 0.0, ROBOT, "web-other", 0L), clock.get());
+        release.countDown();
+        mover.join(5000);
+        assertEquals("TELEOP_STOPPED", outcome.get());
+        assertEquals(List.of(1L, 0L), publishedSequences());
+        send(drive(3));                                           // a press after the STOP drives again
+        assertEquals(3L, publishedSequences().getLast());
+    }
+
+    @Test void aMovementFrameWaitingForTheRobotLockNeverFollowsTheStopHoldingIt() throws Exception {
+        send(drive(1));
+        long movementIngress = clock.get();
+        advance(10);
+        var stopPublishing = new CountDownLatch(1);
+        var releaseStop = new CountDownLatch(1);
+        doAnswer(call -> {
+            String payload = call.getArgument(1);
+            if (json.readTree(payload).path("linear").path("x").asDouble() == 0.0) {
+                stopPublishing.countDown();
+                releaseStop.await(5, TimeUnit.SECONDS);
+            }
+            published.add(payload);
+            return null;
+        }).when(wire).publish(any(), any(), anyLong());
+        var stopper = new Thread(() -> service.dispatchTeleop(2L, HOUSE,
+                new TeleopRequest(0.0, 0.0, ROBOT, "web-other", 0L), clock.get()));
+        stopper.start();
+        assertTrue(stopPublishing.await(5, TimeUnit.SECONDS));    // the STOP holds the Robot lock
+        var outcome = new AtomicReference<String>("PUBLISHED");
+        var mover = new Thread(() -> {
+            try { service.dispatchTeleop(ACCOUNT, HOUSE, new TeleopRequest(0.15, 0.0, ROBOT, "web-late", 1L), movementIngress); }
+            catch (ApiException error) { outcome.set(error.code()); }
+        });
+        mover.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (mover.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.sleep(5);
+        assertEquals(Thread.State.BLOCKED, mover.getState(), "the movement frame waits on the Robot lock");
+        releaseStop.countDown();
+        stopper.join(5000);
+        mover.join(5000);
+        assertEquals("TELEOP_STOPPED", outcome.get());
+        assertEquals(List.of(1L, 0L), publishedSequences());
     }
 
     @Test void aStopIsStillPublishedWhileAMissionIsStarting() {

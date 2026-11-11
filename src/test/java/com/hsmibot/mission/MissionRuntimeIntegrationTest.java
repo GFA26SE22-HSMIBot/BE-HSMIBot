@@ -68,6 +68,18 @@ class MissionRuntimeIntegrationTest {
   execution.start(owner,id);
   assertThat(service.get(owner,id).status()).isEqualTo("RUNNING");
  }
+ @Autowired com.hsmibot.robot.service.TeleopService teleop;
+ @Test void startingAMissionFencesATeleopAdmissionCachedWhileItWasQueued(){
+  Long id=create();
+  // Admitted and cached (QUEUED owns no motion); refused only because this test has no MQTT wire.
+  var queued=Assertions.assertThrows(com.hsmibot.common.api.ApiException.class,()->teleop.dispatchTeleop(owner,house,
+    new com.hsmibot.robot.api.TeleopRequest(0.15,0.0,robot,"web-runtime",1L)));
+  assertThat(queued.code()).isEqualTo("TELEOP_UNAVAILABLE");
+  execution.start(owner,id);
+  var running=Assertions.assertThrows(com.hsmibot.common.api.ApiException.class,()->teleop.dispatchTeleop(owner,house,
+    new com.hsmibot.robot.api.TeleopRequest(0.15,0.0,robot,"web-runtime",2L)));
+  assertThat(running.code()).isEqualTo("ROBOT_BUSY");
+ }
  @Test void aFinishedMissionStartsTheOldestQueuedOne(){
   Long first=create();Long second=create();
   execution.start(owner,first);var c=command(first);mqtt.prepare(first);

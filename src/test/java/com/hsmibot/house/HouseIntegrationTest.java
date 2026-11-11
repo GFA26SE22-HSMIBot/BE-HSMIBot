@@ -45,6 +45,7 @@ class HouseIntegrationTest {
  @Autowired AccountRepository accounts; @Autowired HouseRepository houseRepo; @MockitoSpyBean HouseMemberRepository members;
  @Autowired HouseInvitationRepository inviteRepo; @Autowired FaceProfileRepository profiles; @MockitoSpyBean FaceImageRepository images;
  @MockitoSpyBean PrivateFaceStorage storage; @Autowired SensorCatalog catalog;
+ @MockitoSpyBean com.hsmibot.robot.service.TeleopService teleop;
  @Autowired MockMvc mvc; @Autowired JwtService jwt; @Autowired JsonMapper json;
  @Autowired PlatformTransactionManager manager;
  @MockitoBean EmailService mail;
@@ -134,6 +135,7 @@ class HouseIntegrationTest {
  @Test void leaveAndRejoinReuseMembershipButOnlyOwnerCanReactivateFace() throws Exception {
    join();faces.create(member,hid,mid);faces.upload(member,hid,mid,png());
    faces.status(member,hid,mid,new StatusWrite("ACTIVE"));houses.leave(member,hid);
+   verify(teleop).accessRevoked(member,hid);
    assertThat(faces.get(owner,hid,mid).status()).isEqualTo(FaceStatus.INACTIVE);
    forbidden(()->houses.get(member,hid),"HOUSE_ACCESS_DENIED");
    var accepted=invitations.accept(member,invitations.create(owner,hid,inviteBody(null)).invitationId());

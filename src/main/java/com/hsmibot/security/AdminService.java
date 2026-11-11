@@ -27,8 +27,9 @@ public class AdminService {
         @Min(0) @Schema(description="Revision hiện tại, 0 khi chưa có",example="0") long revision) {}
     private final SystemAccess access;private final AccountRepository accounts;private final RefreshTokenRepository tokens;
     private final SecurityAudit audit;private final SecurityAuditRepository events;private final ReauthenticationService reauth;private final SystemSettingRepository settings;private final Clock clock;
-    public AdminService(SystemAccess access,AccountRepository accounts,RefreshTokenRepository tokens,SecurityAudit audit,SecurityAuditRepository events,ReauthenticationService reauth,SystemSettingRepository settings,Clock clock){
-        this.access=access;this.accounts=accounts;this.tokens=tokens;this.audit=audit;this.events=events;this.reauth=reauth;this.settings=settings;this.clock=clock;}
+    private final com.hsmibot.robot.service.TeleopService teleop;
+    public AdminService(SystemAccess access,AccountRepository accounts,RefreshTokenRepository tokens,SecurityAudit audit,SecurityAuditRepository events,ReauthenticationService reauth,SystemSettingRepository settings,Clock clock,com.hsmibot.robot.service.TeleopService teleop){
+        this.access=access;this.accounts=accounts;this.tokens=tokens;this.audit=audit;this.events=events;this.reauth=reauth;this.settings=settings;this.clock=clock;this.teleop=teleop;}
     public Page<AccountView> list(Long id,int page,int size){access.admin(id);return accounts.findAll(com.hsmibot.house.service.HouseAccess.page(page,size)).map(this::view);}
     public AccountView get(Long id,Long target){access.admin(id);return view(accounts.findById(target).orElseThrow(()->error(404,"ACCOUNT_NOT_FOUND","Không tìm thấy tài khoản.")));}
     public AccountView status(Long id,Long target,Change b,boolean active){
@@ -38,7 +39,7 @@ public class AdminService {
         if(!active && a.getSystemRole()==SystemRole.ADMIN && a.getStatus()==AccountStatus.ACTIVE && accounts.countBySystemRoleAndStatus(SystemRole.ADMIN,AccountStatus.ACTIVE)<=1)
             throw error(409,"LAST_ACTIVE_ADMIN","Không được vô hiệu hóa ADMIN hoạt động cuối cùng.");
         reauth.consume(id,b.proof());
-        if(active){if(a.getStatus()!=AccountStatus.INACTIVE)throw error(409,"ACCOUNT_STATE_CONFLICT","Tài khoản chưa bị vô hiệu hóa.");a.reactivate();}else a.deactivate();
+        if(active){if(a.getStatus()!=AccountStatus.INACTIVE)throw error(409,"ACCOUNT_STATE_CONFLICT","Tài khoản chưa bị vô hiệu hóa.");a.reactivate();}else{a.deactivate();teleop.accessRevoked(target,null);}
         a.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC));accounts.save(a);tokens.revokeAccount(target,clock.instant());
         audit.record(id,active?"ACCOUNT_REACTIVATED":"ACCOUNT_DEACTIVATED","ACCOUNT",target,b.reason());return view(a);
     }

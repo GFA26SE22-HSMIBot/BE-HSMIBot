@@ -15,6 +15,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
@@ -38,13 +40,12 @@ public class TeleopService {
     private static final List<String> MOTION_OWNED = List.of("RUNNING", "CANCEL_REQUESTED", "RECONCILING");
     /** Same validity the wire carries (expiresAt - sentAt), counted from Backend ingress. */
     static final long FRAME_TTL_NANOS = Duration.ofMillis(350).toNanos();
-    /** Membership, Robot and Mission-ownership answers are reused at most this long. */
-    static final long ADMISSION_TTL_NANOS = Duration.ofSeconds(30).toNanos();
     /**
-     * After a Mission start the fence holds at least this long even when the database still shows no
-     * motion-owning Mission, because the starting transaction may not have committed yet.
+     * Membership, Robot and Mission-ownership answers are reused at most this long. Leave/remove, Account
+     * deactivation and Mission start invalidate them explicitly; the window only bounds changes that bypass
+     * those services.
      */
-    static final long MISSION_FENCE_SETTLE_NANOS = Duration.ofSeconds(2).toNanos();
+    static final long ADMISSION_TTL_NANOS = Duration.ofSeconds(30).toNanos();
     /** Ingress-to-publish samples, reported as p50/p95 instead of one line per velocity frame. */
     private static final int LATENCY_WINDOW = 64;
     private final HouseAccess access;
@@ -62,9 +63,14 @@ public class TeleopService {
     /** Highest sequence seen per session, kept across STOP so a late movement frame can never follow it. */
     private final ConcurrentHashMap<String, Long> highWater = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Admission> admissions = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Long> missionFences = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Fence> missionFences = new ConcurrentHashMap<>();
+    /** Latest STOP ingress per Robot: any movement frame received before it is never published. */
+    private final ConcurrentHashMap<Long, Long> stopFences = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Object> robotLocks = new ConcurrentHashMap<>();
-    private final Object admissionRefresh = new Object();
+    /** Single-flight per admission key, so one slow read never delays another Account's or Robot's STOP. */
+    private final ConcurrentHashMap<String, Object> admissionRefresh = new ConcurrentHashMap<>();
+    /** Bumped by every invalidation, so a refresh that read the database before it is not cached. */
+    private final AtomicLong admissionEpoch = new AtomicLong();
     private final AtomicLong staleDrops = new AtomicLong();
     private final long[] latencyNanos = new long[LATENCY_WINDOW];
     private int latencySamples;
@@ -134,6 +140,11 @@ public class TeleopService {
                             "Lệnh Teleop cũ hoặc trùng đã bị từ chối.");
                 }
                 if (missionFences.containsKey(robotId)) throw robotBusy();
+                Long stoppedAt = stopFences.get(robotId);
+                if (stoppedAt != null && ingressNanos < stoppedAt) {
+                    throw new ApiException(HttpStatus.CONFLICT, "TELEOP_STOPPED",
+                            "Lệnh Teleop được nhận trước một lệnh STOP nên đã bị bỏ.");
+                }
                 var old = controls.get(robotId);
                 if (old != null && old.deadline().isAfter(Instant.now()) &&
                         (!old.accountId().equals(accountId) || !old.sessionId().equals(req.sessionId()))) {
@@ -143,6 +154,7 @@ public class TeleopService {
                 if (stale(ingressNanos)) throw staleFrame();
             }
             highWater.merge(req.sessionId(), req.sequence(), Math::max);
+            if (stop) stopFences.merge(robotId, ingressNanos, Math::max);
             if (stop) controls.remove(robotId);
             else controls.put(robotId, new Control(accountId, houseId, req.sessionId(), req.sequence(),
                     Instant.now().plusMillis(350)));
@@ -167,12 +179,47 @@ public class TeleopService {
         return new Dispatch(robotId);
     }
 
-    /** A Mission is about to own motion on this Robot: refuse Teleop until the database shows it gone. */
+    /**
+     * A Mission is about to own motion on this Robot. Movement is refused at once; the fence lifts only after
+     * the starting transaction has completed and the database then shows no motion-owning Mission.
+     */
     public void missionStarting(Long robotId) {
         if (robotId == null) return;
-        missionFences.put(robotId, nanos.getAsLong());
+        var fence = new Fence(new java.util.concurrent.atomic.AtomicBoolean(false));
+        admissionEpoch.incrementAndGet();
+        missionFences.put(robotId, fence);
         controls.remove(robotId);
         admissions.values().removeIf(admission -> robotId.equals(admission.robotId()));
+        afterCompletion(() -> fence.settled().set(true));
+    }
+
+    /**
+     * House access of this Account ended (leave/remove), or the Account itself was deactivated
+     * ({@code houseId == null}). Cached admissions and the control window go now and again after commit.
+     */
+    public void accessRevoked(Long accountId, Long houseId) {
+        if (accountId == null) return;
+        Runnable revoke = () -> {
+            admissionEpoch.incrementAndGet();
+            String prefix = accountId + ":" + (houseId == null ? "" : houseId + ":");
+            admissions.keySet().removeIf(key -> key.startsWith(prefix));
+            controls.values().removeIf(control -> control.accountId().equals(accountId) &&
+                    (houseId == null || control.houseId().equals(houseId)));
+        };
+        revoke.run();
+        afterCompletion(revoke);
+    }
+
+    private static void afterCompletion(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCompletion(int status) {
+                action.run();
+            }
+        });
     }
 
     /** True while a non-stop Teleop command still holds its short control window for this Robot. */
@@ -212,11 +259,11 @@ public class TeleopService {
 
     private Long admitMovement(Long accountId, Long houseId, TeleopRequest req) {
         Long robotId = admit(accountId, houseId, req, true);
-        Long fencedAt = missionFences.get(robotId);
-        if (fencedAt == null) return robotId;
+        var fence = missionFences.get(robotId);
+        if (fence == null) return robotId;
         // While fenced every frame asks the database; nothing is cached until the fence lifts.
-        if (motionOwned(robotId) || nanos.getAsLong() - fencedAt < MISSION_FENCE_SETTLE_NANOS) throw robotBusy();
-        missionFences.remove(robotId, fencedAt);
+        if (!fence.settled().get() || motionOwned(robotId)) throw robotBusy();
+        missionFences.remove(robotId, fence);
         return robotId;
     }
 
@@ -225,38 +272,50 @@ public class TeleopService {
         String key = accountId + ":" + houseId + ":" + req.robotId();
         var cached = fresh(admissions.get(key), movement);
         if (cached != null) return cached.robotId();
-        synchronized (admissionRefresh) {
+        if (admissionRefresh.size() > MAX_SESSIONS) admissionRefresh.clear();
+        synchronized (admissionRefresh.computeIfAbsent(key, ignored -> new Object())) {
             cached = fresh(admissions.get(key), movement);
             if (cached != null) return cached.robotId();
-            Long robotId;
-            boolean missionChecked = false;
-            try {
-                access.member(accountId, houseId);
-                var robot = req.robotId() == null
-                        ? robots.findByHouseHouseIdOrderByRobotId(houseId).stream().findFirst().orElseThrow(() ->
-                            new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "House chưa có Robot."))
-                        : robots.findByRobotIdAndHouseHouseId(req.robotId(), houseId).orElseThrow(() ->
-                            new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "Robot không thuộc House."));
-                robotId = robot.getRobotId();
-                if (movement) {
-                    if (motionOwned(robotId)) throw robotBusy();
-                    missionChecked = true;
+            // A revocation or Mission start during the read means the answer may predate it: read again once.
+            for (int attempt = 0; attempt < 2; attempt++) {
+                long epoch = admissionEpoch.get();
+                var admission = readAdmission(key, accountId, houseId, req, movement);
+                if (admissionEpoch.get() == epoch) {
+                    admissions.put(key, admission);
+                    if (admissions.size() > MAX_SESSIONS) admissions.clear();
+                    return admission.robotId();
                 }
-            } catch (ApiException error) {
-                admissions.remove(key);
-                throw error;
-            } catch (RuntimeException error) {
-                admissions.remove(key);
-                log.warn("Teleop admission check failed: {}", error.getClass().getSimpleName());
-                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "TELEOP_UNAVAILABLE",
-                        "Không kiểm tra được quyền điều khiển Robot; Teleop bị từ chối.");
             }
-            // A Mission fence raised during this check invalidates its Mission answer.
-            if (missionChecked && missionFences.containsKey(robotId)) missionChecked = false;
-            admissions.put(key, new Admission(robotId, nanos.getAsLong(), missionChecked));
-            if (admissions.size() > MAX_SESSIONS) admissions.clear();
-            return robotId;
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "TELEOP_UNAVAILABLE",
+                    "Quyền điều khiển Robot đang thay đổi; Teleop bị từ chối.");
         }
+    }
+
+    private Admission readAdmission(String key, Long accountId, Long houseId, TeleopRequest req, boolean movement) {
+        Long robotId;
+        boolean missionChecked = false;
+        try {
+            access.member(accountId, houseId);
+            var robot = req.robotId() == null
+                    ? robots.findByHouseHouseIdOrderByRobotId(houseId).stream().findFirst().orElseThrow(() ->
+                        new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "House chưa có Robot."))
+                    : robots.findByRobotIdAndHouseHouseId(req.robotId(), houseId).orElseThrow(() ->
+                        new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "Robot không thuộc House."));
+            robotId = robot.getRobotId();
+            if (movement) {
+                if (motionOwned(robotId)) throw robotBusy();
+                missionChecked = true;
+            }
+        } catch (ApiException error) {
+            admissions.remove(key);
+            throw error;
+        } catch (RuntimeException error) {
+            admissions.remove(key);
+            log.warn("Teleop admission check failed: {}", error.getClass().getSimpleName());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "TELEOP_UNAVAILABLE",
+                    "Không kiểm tra được quyền điều khiển Robot; Teleop bị từ chối.");
+        }
+        return new Admission(robotId, nanos.getAsLong(), missionChecked);
     }
 
     private Admission fresh(Admission admission, boolean movement) {
@@ -379,6 +438,7 @@ public class TeleopService {
     private record Session(Long houseId, Instant seenAt) {}
     private record Control(Long accountId, Long houseId, String sessionId, long sequence, Instant deadline) {}
     private record Admission(Long robotId, long checkedAt, boolean missionChecked) {}
+    private record Fence(java.util.concurrent.atomic.AtomicBoolean settled) {}
     public record Dispatch(Long robotId) {}
     public record TeleopStatus(String sessionId, long sequence, boolean accepted, String status, Instant observedAt) {}
 }
