@@ -172,20 +172,21 @@ class TeleopServiceTest {
         verify(wire).publish(eq(settings.teleop()), anyString(), anyLong());
     }
 
-    @Test void everyVelocityFrameRechecksMissionOwnership() {
-        // Deliberately not cached across frames: a Mission that takes motion ownership mid-press must
-        // be seen by the very next frame, not up to a cache window later.
+    @Test void aHeldKeyAsksTheDatabaseOnceNotOnEveryFrame() {
+        // A remote database cannot answer within one 100 ms frame; Mission start fences instead.
         for (long sequence = 1; sequence <= 5; sequence++) {
             service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-hold", sequence, 0.15));
         }
-        verify(missions, times(5)).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
+        verify(missions, times(1)).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
         verify(wire, times(5)).publish(eq(settings.teleop()), anyString(), anyLong());
     }
 
     @Test void aMissionStartingMidPressBlocksTheNextFrameOnTheFastPath() {
         service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-mid", 1, 0.15));
         assertTrue(service.controlActive(ROBOT), "the session holds the fast-path control window");
-        // The Mission starts without the operator releasing the key; the window must not shield it.
+        // The Mission starts without the operator releasing the key; the cached admission must not shield it.
+        service.missionStarting(ROBOT);
+        assertFalse(service.controlActive(ROBOT), "a starting Mission takes the control window away");
         when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
         var error = assertThrows(ApiException.class,
                 () -> service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-mid", 2, 0.15)));
