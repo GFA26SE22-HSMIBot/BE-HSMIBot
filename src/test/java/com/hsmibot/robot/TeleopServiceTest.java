@@ -215,6 +215,11 @@ class TeleopServiceTest {
         verify(wire, never()).publish(anyString(), anyString(), anyLong());
     }
 
+    @Test void acceptsTheAngularCeilingOfPointEightRadPerSecond() {
+        service.dispatchTeleop(ACCOUNT, HOUSE, new TeleopRequest(0.0, -0.8, ROBOT, "web-turn", 1L));
+        assertEquals(-0.8, json.readTree(lastPayload()).path("angular").path("z").asDouble());
+    }
+
     @Test void refusesARobotThatDoesNotBelongToTheHouse() {
         when(robots.findByRobotIdAndHouseHouseId(99L, HOUSE)).thenReturn(Optional.empty());
         var error = assertThrows(ApiException.class, () -> service.dispatchTeleop(

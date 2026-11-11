@@ -15,10 +15,10 @@ public record TeleopRequest(
     @DecimalMax(value = "0.50", message = "linearX tối đa là 0.50 m/s")
     Double linearX,
 
-    @Schema(description = "Vận tốc góc xoay trái/phải (rad/s). Giới hạn [-0.50, 0.50]", example = "0.35")
+    @Schema(description = "Vận tốc góc xoay trái/phải (rad/s). Giới hạn [-0.80, 0.80]; Robot có thể báo trần thấp hơn.", example = "0.35")
     @NotNull(message = "angularZ không được null")
-    @DecimalMin(value = "-0.50", message = "angularZ tối thiểu là -0.50 rad/s")
-    @DecimalMax(value = "0.50", message = "angularZ tối đa là 0.50 rad/s")
+    @DecimalMin(value = "-0.80", message = "angularZ tối thiểu là -0.80 rad/s")
+    @DecimalMax(value = "0.80", message = "angularZ tối đa là 0.80 rad/s")
     Double angularZ,
 
     @Schema(description = "Mã robot mục tiêu (bắt buộc khi House có nhiều Robot)", example = "1")

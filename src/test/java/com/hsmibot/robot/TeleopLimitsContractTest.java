@@ -31,6 +31,7 @@ class TeleopLimitsContractTest {
     @Test void theOptInProfileAndTheRefusalValueAreBothCarried() {
         assertThat(accepted("{\"maxLinearSpeed\":0.20,\"maxAngularSpeed\":0.50}")).isTrue();
         assertThat(accepted("{\"maxLinearSpeed\":0.30,\"maxAngularSpeed\":0.50}")).isTrue();
+        assertThat(accepted("{\"maxLinearSpeed\":0.30,\"maxAngularSpeed\":0.80}")).isTrue();
         // 0 is the Robot reporting that it refuses Teleop, which must reach the Web App, not be dropped.
         assertThat(accepted("{\"maxLinearSpeed\":0,\"maxAngularSpeed\":0.50}")).isTrue();
         var node = contract.telemetry(telemetry("{\"maxLinearSpeed\":0.30,\"maxAngularSpeed\":0.50}").getBytes());
@@ -41,7 +42,7 @@ class TeleopLimitsContractTest {
     @Test void theMechanicalCeilingBoundsTheReportedOneAndTheShapeIsExact() {
         assertThat(accepted("{\"maxLinearSpeed\":0.51,\"maxAngularSpeed\":0.50}")).isFalse();
         assertThat(accepted("{\"maxLinearSpeed\":-0.10,\"maxAngularSpeed\":0.50}")).isFalse();
-        assertThat(accepted("{\"maxLinearSpeed\":0.20,\"maxAngularSpeed\":0.60}")).isFalse();
+        assertThat(accepted("{\"maxLinearSpeed\":0.20,\"maxAngularSpeed\":0.81}")).isFalse();
         assertThat(accepted("{\"maxLinearSpeed\":0.20}")).as("both ceilings or none").isFalse();
         assertThat(accepted("{\"maxLinearSpeed\":0.20,\"maxAngularSpeed\":0.50,\"extra\":1}")).isFalse();
         assertThat(accepted("{\"maxLinearSpeed\":\"0.20\",\"maxAngularSpeed\":0.50}")).isFalse();

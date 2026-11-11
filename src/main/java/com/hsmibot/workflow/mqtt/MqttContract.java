@@ -311,7 +311,7 @@ public class MqttContract {
             var teleop = n.path("teleop");
             if (!teleop.isObject() || !teleop.propertyNames().equals(TELEOP_CAPS)
                     || !number(teleop.path("maxLinearSpeed"), 0, 0.5, false)
-                    || !number(teleop.path("maxAngularSpeed"), 0, 0.5, false)) throw invalid();
+                    || !number(teleop.path("maxAngularSpeed"), 0, 0.8, false)) throw invalid();
         }
         if (n.has("plan")) {
             var plan = n.path("plan"); var points = plan.path("points");
