@@ -180,7 +180,7 @@ class TeleopFastPathTest {
 
     @Test void aStopOvertakesAMovementFrameStuckInAdmission() throws Exception {
         send(drive(1));
-        advance(Duration.ofSeconds(31).toMillis());              // cached admission expired
+        advance(TeleopService.ADMISSION_TTL_NANOS / MS + 1000);              // cached admission expired
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         doAnswer(call -> { entered.countDown(); release.await(5, TimeUnit.SECONDS); return null; })
@@ -310,7 +310,7 @@ class TeleopFastPathTest {
 
     @Test void aStopFromAnotherSessionDropsAMovementFrameReceivedBeforeIt() throws Exception {
         send(drive(1));
-        advance(Duration.ofSeconds(31).toMillis());
+        advance(TeleopService.ADMISSION_TTL_NANOS / MS + 1000);
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         doAnswer(call -> { entered.countDown(); release.await(5, TimeUnit.SECONDS); return null; })
@@ -382,8 +382,8 @@ class TeleopFastPathTest {
         send(drive(1));
         doThrow(new ApiException(HttpStatus.FORBIDDEN, "HOUSE_ACCESS_DENIED", "denied"))
                 .when(access).member(ACCOUNT, HOUSE);
-        send(drive(2));                                           // still within the 30 s admission
-        advance(Duration.ofSeconds(31).toMillis());
+        send(drive(2));                                           // still within the admission window
+        advance(TeleopService.ADMISSION_TTL_NANOS / MS + 1000);
         assertEquals("HOUSE_ACCESS_DENIED", code(() -> send(drive(3))));
         assertEquals(List.of(1L, 2L), publishedSequences());
     }
