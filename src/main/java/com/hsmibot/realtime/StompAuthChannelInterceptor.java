@@ -14,13 +14,16 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import java.security.Principal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
 @Component
 public class StompAuthChannelInterceptor implements ChannelInterceptor {
-    private static final long AUTH_CACHE_SECONDS = 5L;
+    // Not the authority: TeleopService re-checks membership through its admission, which revocation clears.
+    // A shorter window puts a database round trip on the receiving thread, ahead of a 350 ms Teleop frame.
+    public static final long AUTH_CACHE_SECONDS = Duration.ofNanos(TeleopService.ADMISSION_TTL_NANOS).toSeconds();
     private final JwtDecoder jwtDecoder;
     private final HouseAccess access;
 
