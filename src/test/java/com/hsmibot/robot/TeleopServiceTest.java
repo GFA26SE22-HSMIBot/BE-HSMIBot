@@ -172,33 +172,34 @@ class TeleopServiceTest {
         verify(wire).publish(eq(settings.teleop()), anyString(), anyLong());
     }
 
-    @Test void aHeldKeyDoesNotQueryMissionOwnershipForEveryVelocityFrame() {
-        // 10 Hz renewal must not put a database round trip inside the operator's press-to-move latency.
+    @Test void everyVelocityFrameRechecksMissionOwnership() {
+        // Deliberately not cached across frames: a Mission that takes motion ownership mid-press must
+        // be seen by the very next frame, not up to a cache window later.
         for (long sequence = 1; sequence <= 5; sequence++) {
             service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-hold", sequence, 0.15));
         }
-        verify(missions, times(1)).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
+        verify(missions, times(5)).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
         verify(wire, times(5)).publish(eq(settings.teleop()), anyString(), anyLong());
     }
 
-    @Test void theFirstFrameOfEveryNewPressStillChecksMissionOwnership() {
-        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-first", 1, 0.15));
-        service.dispatchTeleop(ACCOUNT, HOUSE, stop("web-first", 2));
-        // A stop dropped the control window, so the next press is a slow-path frame again.
+    @Test void aMissionStartingMidPressBlocksTheNextFrameOnTheFastPath() {
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-mid", 1, 0.15));
+        assertTrue(service.controlActive(ROBOT), "the session holds the fast-path control window");
+        // The Mission starts without the operator releasing the key; the window must not shield it.
         when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
         var error = assertThrows(ApiException.class,
-                () -> service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-first", 3, 0.15)));
+                () -> service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-mid", 2, 0.15)));
+        assertEquals(HttpStatus.CONFLICT, error.status());
         assertEquals("ROBOT_BUSY", error.code());
-        verify(missions, times(2)).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
+        verify(wire, times(1)).publish(eq(settings.teleop()), anyString(), anyLong());
     }
 
-    @Test void aFrameAfterTheControlWindowLapsesChecksMissionOwnershipAgain() throws Exception {
-        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-lapse", 1, 0.15));
-        Thread.sleep(400);
+    @Test void aStopFrameIsStillAcceptedWhileAMissionOwnsMotion() {
+        // The recheck must never block the one command that gives motion authority back.
         when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
-        var error = assertThrows(ApiException.class,
-                () -> service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-lapse", 2, 0.15)));
-        assertEquals("ROBOT_BUSY", error.code(), "an expired window must not keep covering a stale check");
+        service.dispatchTeleop(ACCOUNT, HOUSE, stop("web-stop", 1));
+        verify(wire).publish(eq(settings.teleop()), anyString(), anyLong());
+        assertFalse(service.controlActive(ROBOT));
     }
 
     @Test void rejectsVelocityAboveTheHardCeilingAndNonFiniteValues() {

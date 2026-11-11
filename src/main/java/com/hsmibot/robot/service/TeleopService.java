@@ -33,13 +33,6 @@ public class TeleopService {
     private static final Duration SESSION_RETENTION = Duration.ofMinutes(5);
     /** Mission states in which the Robot already holds, or may still hold, motion authority. */
     private static final List<String> MOTION_OWNED = List.of("RUNNING", "CANCEL_REQUESTED", "RECONCILING");
-    /**
-     * How long a Mission-ownership check covers the frames that follow it on the fast path. A held
-     * key renews every 100 ms, so querying the database for each frame put a round trip inside the
-     * operator's press-to-move latency. The Gateway refuses Teleop outright while a navigation owns
-     * motion (NAVIGATION_ACTIVE), so this check is defence in depth and does not need to be per frame.
-     */
-    private static final Duration MISSION_RECHECK = Duration.ofMillis(1000);
     /** Ingress-to-publish samples, reported as p50/p95 instead of one line per velocity frame. */
     private static final int LATENCY_WINDOW = 64;
     private final HouseAccess access;
@@ -112,20 +105,13 @@ public class TeleopService {
         // Only an execution that already owns motion excludes Teleop. A QUEUED Mission has sent the
         // Robot nothing yet, so it never blocks manual driving; if it starts while Teleop is live the
         // Gateway defers its dispatch until the Teleop authority is released.
-        // On the fast path the check is reused for MISSION_RECHECK rather than run per frame; the first
-        // frame of a press, any slow-path frame and every frame after the window always query again.
-        boolean missionChecked = false;
-        boolean covered = fastPath && activeControl.missionCheckedAt() != null
-                && activeControl.missionCheckedAt().plus(MISSION_RECHECK).isAfter(now);
-        if (!stop && !covered) {
-            if (missions.existsByRobotRobotIdAndStatusIn(robotId, MOTION_OWNED)) {
-                throw new ApiException(HttpStatus.CONFLICT, "ROBOT_BUSY",
-                        "Robot đang chạy Mission; Teleop không được tranh quyền Navigation.");
-            }
-            missionChecked = true;
+        // Checked on every non-stop frame, including the fast path. Caching it across frames was
+        // rejected: a window in which a Mission has taken motion ownership but Teleop is still
+        // admitted here cannot be traded for latency that has not been measured on real hardware.
+        if (!stop && missions.existsByRobotRobotIdAndStatusIn(robotId, MOTION_OWNED)) {
+            throw new ApiException(HttpStatus.CONFLICT, "ROBOT_BUSY",
+                    "Robot đang chạy Mission; Teleop không được tranh quyền Navigation.");
         }
-        final Instant missionCheckedAt = missionChecked ? now
-                : (covered ? activeControl.missionCheckedAt() : null);
 
         controls.compute(robotId, (id, old) -> {
             if (stop) return null;
@@ -138,8 +124,7 @@ public class TeleopService {
                 throw new ApiException(HttpStatus.CONFLICT, "TELEOP_SEQUENCE_REPLAY",
                         "Lệnh Teleop cũ hoặc trùng đã bị từ chối.");
             }
-            return new Control(accountId, houseId, req.sessionId(), req.sequence(), now.plusMillis(350),
-                    missionCheckedAt);
+            return new Control(accountId, houseId, req.sessionId(), req.sequence(), now.plusMillis(350));
         });
         sessionHouses.put(req.sessionId(), new Session(houseId, now));
         retainRecentSessions(now);
@@ -263,8 +248,7 @@ public class TeleopService {
     }
 
     private record Session(Long houseId, Instant seenAt) {}
-    private record Control(Long accountId, Long houseId, String sessionId, long sequence, Instant deadline,
-                           Instant missionCheckedAt) {}
+    private record Control(Long accountId, Long houseId, String sessionId, long sequence, Instant deadline) {}
     public record Dispatch(Long robotId) {}
     public record TeleopStatus(String sessionId, long sequence, boolean accepted, String status, Instant observedAt) {}
 }
