@@ -7,7 +7,9 @@ import org.springframework.messaging.MessageDeliveryException;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.messaging.support.MessageHeaderAccessor;
+import com.hsmibot.robot.service.TeleopService;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
@@ -37,6 +39,16 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
             return message;
         }
         if (command == StompCommand.SEND) {
+            // Runs on the receiving thread, before the inbound executor queue and the membership check,
+            // so Teleop ages a frame from its real arrival. Always overwritten: a client cannot supply it.
+            long ingressNanos = System.nanoTime();
+            if (accessor.isMutable()) {
+                accessor.setHeader(TeleopService.INGRESS_HEADER, ingressNanos);
+            } else {
+                accessor = StompHeaderAccessor.wrap(message);
+                accessor.setHeader(TeleopService.INGRESS_HEADER, ingressNanos);
+                message = MessageBuilder.createMessage(message.getPayload(), accessor.getMessageHeaders());
+            }
             authorizeSend(accessor);
             return message;
         }

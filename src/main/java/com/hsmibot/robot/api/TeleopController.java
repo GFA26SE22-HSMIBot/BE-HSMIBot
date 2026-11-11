@@ -13,6 +13,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
+import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -30,6 +31,7 @@ public class TeleopController {
     private static final String BAD_REQUEST = "{\"code\":\"VELOCITY_LIMIT_EXCEEDED\",\"message\":\"Vận tốc vượt quá giới hạn an toàn.\",\"fieldErrors\":{}}";
     private static final String UNAUTHORIZED = "{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}";
     private static final String FORBIDDEN = "{\"code\":\"HOUSE_ACCESS_DENIED\",\"message\":\"Bạn không có quyền truy cập nhà này.\",\"fieldErrors\":{}}";
+    private static final String STALE = "{\"code\":\"TELEOP_FRAME_STALE\",\"message\":\"Lệnh Teleop tới Backend quá 350 ms nên đã bị bỏ; hãy nhấn lại.\",\"fieldErrors\":{}}";
     private static final String SESSION_NOT_FOUND = "{\"code\":\"TELEOP_SESSION_NOT_FOUND\",\"message\":\"Không tìm thấy phiên Teleop.\",\"fieldErrors\":{}}";
     private static final String STATUS_OK = "{\"data\":{\"sessionId\":\"web-7a8f9c20\",\"sequence\":12,\"accepted\":true,\"status\":\"ACTIVE\",\"observedAt\":\"2026-11-06T04:21:07.482Z\"}}";
 
@@ -44,15 +46,17 @@ public class TeleopController {
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Lệnh vận tốc đã được tiếp nhận và phát qua MQTT", content = @Content(schema = @Schema(implementation = ApiResponse.class), examples = @ExampleObject(value = "{\"data\":{\"queued\":true,\"robotId\":1,\"sessionId\":\"web-7a8f9c20\",\"sequence\":12,\"linearX\":0.15,\"angularZ\":0.0}}"))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Vận tốc vượt quá giới hạn an toàn", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = BAD_REQUEST))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Chưa đăng nhập", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = UNAUTHORIZED))),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Không có quyền truy cập nhà", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = FORBIDDEN)))
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Không có quyền truy cập nhà", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = FORBIDDEN))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "503", description = "TELEOP_FRAME_STALE: lệnh đã quá 350 ms kể từ khi Backend nhận nên không được phát; TELEOP_UNAVAILABLE: kênh MQTT hoặc kiểm tra quyền không khả dụng", content = @Content(schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = STALE)))
     })
     @PostMapping(value = "/api/houses/{houseId}/teleop", produces = "application/json")
     public ApiResponse<Map<String, Object>> postTeleop(
             @Parameter(description = "ID House", required = true, example = "1") @PathVariable Long houseId,
             @Valid @RequestBody TeleopRequest request,
             @Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt) {
+        long ingressNanos = System.nanoTime();
         long accountId = Long.parseLong(jwt.getSubject());
-        var result = teleopService.dispatchTeleop(accountId, houseId, request);
+        var result = teleopService.dispatchTeleop(accountId, houseId, request, ingressNanos);
         return ApiResponse.of(Map.of("queued", true, "robotId", result.robotId(), "sessionId", request.sessionId(),
                 "sequence", request.sequence(), "linearX", request.linearX(), "angularZ", request.angularZ()));
     }
@@ -60,12 +64,16 @@ public class TeleopController {
     @MessageMapping("/houses/{houseId}/teleop")
     public void websocketTeleop(@DestinationVariable Long houseId,
                                 @Valid @Payload TeleopRequest request,
+                                @Header(name = TeleopService.INGRESS_HEADER, required = false) Long ingressNanos,
                                 Principal principal) {
         if (principal instanceof JwtAuthenticationToken jwt) {
             long accountId = Long.parseLong(jwt.getToken().getSubject());
             try {
-                teleopService.dispatchTeleop(accountId, houseId, request);
+                teleopService.dispatchTeleop(accountId, houseId, request,
+                        ingressNanos == null ? System.nanoTime() : ingressNanos);
             } catch (ApiException ex) {
+                // A late frame of a held key is superseded by the next one; reporting it would end the hold.
+                if ("TELEOP_FRAME_STALE".equals(ex.code())) return;
                 teleopService.publishError(houseId, request.sessionId(), request.sequence(), ex.code(), ex.getMessage());
             }
         }

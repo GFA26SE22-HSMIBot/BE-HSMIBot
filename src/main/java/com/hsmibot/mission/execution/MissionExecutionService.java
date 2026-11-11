@@ -42,6 +42,7 @@ public class MissionExecutionService {
  private final MissionMediaCleanupWorker cleanupWorker;
  private final com.hsmibot.robot.service.RobotModeGuard modes;
  private final com.hsmibot.mapping.service.ActiveMaps activeMaps;
+ private final com.hsmibot.robot.service.TeleopService teleop;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.MqttMediaCoordinator> mediaCoordinator;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
@@ -115,6 +116,7 @@ public class MissionExecutionService {
   if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
+  teleop.missionStarting(m.getRobot().getRobotId());
   m.setStatus("RUNNING");m.setStartedAt(now());
   realtime.missionStatus(m);
   advance(m);
