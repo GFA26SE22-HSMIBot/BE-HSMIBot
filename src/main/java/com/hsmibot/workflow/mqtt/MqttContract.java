@@ -18,7 +18,18 @@ public class MqttContract {
             "pose","batteryMillivolts","navigation");
     // The robot omits "plan" (never null) when Nav2 has no fresh global plan, and "environment"
     // (null when the Arduino link gave no usable sample) when it has no environment source at all.
-    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment");
+    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment","localization","mode","teleop");
+    private static final Set<String> TELEOP_CAPS = Set.of("maxLinearSpeed","maxAngularSpeed");
+    private static final Set<String> LOCALIZATION = Set.of("status","startPose","amcl","ageMs","covariance");
+    private static final Set<String> MODE = Set.of("mode","state","activeMap","previousMap","maps","lastRequestId","lastResult","ageMs");
+    public static final String MAP_STEM = "[A-Za-z][A-Za-z0-9_-]{0,63}";
+    public static final String SHA256 = "[0-9a-f]{64}";
+    public static final int MODE_MAPS_MAX = 32;
+    public static final double COVARIANCE_MAX = 100;
+    public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION",
+            "START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP");
+    private static final Set<String> OPERATION_ACK = Set.of("schemaVersion","type","robotId","requestId","operation","accepted","status","observedAt");
+    public static final String REQUEST_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     public static final int PLAN_MAX_POINTS = 32;
     /** Same bound as the READ_ENVIRONMENT output: the wire carries the raw ADC count unscaled. */
     public static final int ENVIRONMENT_RAW_MAX = 65535;
@@ -154,6 +165,9 @@ public class MqttContract {
         if (v.isNull()) return nullable;
         return v.isIntegralNumber() && v.canConvertToLong() && v.asLong() >= min && v.asLong() <= max;
     }
+    private static boolean nullableMatch(JsonNode v, String pattern) {
+        return v.isNull() || v.isTextual() && v.asText().matches(pattern);
+    }
     private static boolean number(JsonNode v, double min, double max, boolean nullable) {
         if (v.isNull()) return nullable;
         return v.isNumber() && Double.isFinite(v.asDouble()) && v.asDouble() >= min && v.asDouble() <= max;
@@ -262,6 +276,43 @@ public class MqttContract {
                     || !number(env.path("temperatureC"), -50, 150, true)
                     || !number(env.path("humidityPct"), 0, 100, true))) throw invalid();
         }
+        if (n.has("localization")) {
+            var loc = n.path("localization"); var cov = loc.path("covariance");
+            // Display only: null is a configured source with no fresh status; it never grants execution authority.
+            if (!loc.isNull() && (!loc.isObject() || !loc.propertyNames().equals(LOCALIZATION)
+                    || !text(loc.path("status"), Set.of("READY","UNVERIFIED"))
+                    || !text(loc.path("startPose"), Set.of("CONFIGURED","UNCONFIGURED","INVALID"))
+                    || !text(loc.path("amcl"), Set.of("ACTIVE","INACTIVE"))
+                    || !integer(loc.path("ageMs"), 0, 60000, false)
+                    || !cov.isNull() && (!cov.isObject() || !cov.propertyNames().equals(Set.of("x","y","yaw"))
+                        || !number(cov.path("x"), 0, COVARIANCE_MAX, false) || !number(cov.path("y"), 0, COVARIANCE_MAX, false)
+                        || !number(cov.path("yaw"), 0, COVARIANCE_MAX, false)))) throw invalid();
+        }
+        if (n.has("mode")) {
+            var mode = n.path("mode"); var maps = mode.path("maps");
+            // Display and admission hint only: the Robot Mode Manager stays the authority for its mode.
+            if (!mode.isNull() && (!mode.isObject() || !modeFields(mode.propertyNames())
+                    || mode.has("activeMapSha256") && !nullableMatch(mode.path("activeMapSha256"), SHA256)
+                    || !text(mode.path("mode"), Set.of("NAVIGATION","MAPPING"))
+                    || !text(mode.path("state"), Set.of("ACTIVE","SWITCHING","FAILED"))
+                    || !nullableMatch(mode.path("activeMap"), MAP_STEM) || !nullableMatch(mode.path("previousMap"), MAP_STEM)
+                    || !maps.isArray() || maps.size() > MODE_MAPS_MAX
+                    || !nullableMatch(mode.path("lastRequestId"), REQUEST_ID)
+                    || !nullableMatch(mode.path("lastResult"), "[A-Z0-9_]{1,80}")
+                    || !integer(mode.path("ageMs"), 0, 60000, false))) throw invalid();
+            if (!mode.isNull()) {
+                var seen = new java.util.HashSet<String>();
+                for (var map : maps) if (!map.isTextual() || !map.asText().matches(MAP_STEM) || !seen.add(map.asText())) throw invalid();
+            }
+        }
+        if (n.has("teleop")) {
+            // The ceilings the Robot's Gateway will actually admit. Display and slider bounds only: the
+            // Gateway stays the enforcer, and 0 is a Robot that refuses Teleop rather than a missing value.
+            var teleop = n.path("teleop");
+            if (!teleop.isObject() || !teleop.propertyNames().equals(TELEOP_CAPS)
+                    || !number(teleop.path("maxLinearSpeed"), 0, 0.5, false)
+                    || !number(teleop.path("maxAngularSpeed"), 0, 0.8, false)) throw invalid();
+        }
         if (n.has("plan")) {
             var plan = n.path("plan"); var points = plan.path("points");
             if (!plan.isObject() || !plan.propertyNames().equals(Set.of("frameId","ageMs","points"))
@@ -272,6 +323,37 @@ public class MqttContract {
                 if (!point.isArray() || point.size() != 2 || !bounded(point.path(0), 1000) || !bounded(point.path(1), 1000)) throw invalid();
         }
         return n;
+    }
+    /** OPERATION on {prefix}/operations: QoS 1, not retained, the Robot never executes it after expiresAt. */
+    public String operation(String requestId, String operation, java.time.Instant sentAt, java.time.Instant expiresAt, JsonNode params) {
+        var n = json.createObjectNode().put("schemaVersion", 2).put("type", "OPERATION").put("robotId", ROBOT)
+                .put("requestId", requestId).put("operation", operation)
+                .put("sentAt", sentAt.toString()).put("expiresAt", expiresAt.toString());
+        n.set("params", params);
+        return n.toString();
+    }
+    /** OPERATION_ACK from {prefix}/operation-acks; the caller matches requestId and operation to its own request. */
+    public JsonNode operationAck(byte[] payload) {
+        var n = strict(payload);
+        if (!n.isObject() || !n.propertyNames().equals(OPERATION_ACK)
+                || !n.path("schemaVersion").isIntegralNumber() || !n.path("schemaVersion").canConvertToInt() || n.path("schemaVersion").asInt() != 2
+                || !"OPERATION_ACK".equals(n.path("type").asText()) || !n.path("type").isTextual()
+                || !ROBOT.equals(n.path("robotId").asText()) || !n.path("robotId").isTextual()
+                || !n.path("requestId").isTextual() || !n.path("requestId").asText().matches(REQUEST_ID)
+                || !text(n.path("operation"), OPERATIONS) || !n.path("accepted").isBoolean()
+                || !n.path("status").isTextual() || !n.path("status").asText().matches("[A-Z0-9_]{1,80}")
+                || !n.path("observedAt").isTextual()) throw invalid();
+        try { java.time.Instant.parse(n.path("observedAt").asText()); } catch (Exception e) { throw invalid(); }
+        return n;
+    }
+    private static boolean text(JsonNode v, Set<String> allowed) {
+        return v.isTextual() && allowed.contains(v.asText());
+    }
+    /** activeMapSha256 is optional so an older Robot's mode stays valid. */
+    private static boolean modeFields(java.util.Collection<String> names) {
+        var rest = new java.util.HashSet<>(names);
+        rest.remove("activeMapSha256");
+        return rest.equals(MODE);
     }
     /** Exactly the required envelope, plus any subset of the optional keys a newer Robot may add. */
     private static boolean telemetryFields(java.util.Collection<String> names) {

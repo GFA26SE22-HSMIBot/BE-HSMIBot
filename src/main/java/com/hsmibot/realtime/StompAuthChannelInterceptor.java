@@ -7,18 +7,23 @@ import org.springframework.messaging.MessageDeliveryException;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.messaging.support.MessageHeaderAccessor;
+import com.hsmibot.robot.service.TeleopService;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import java.security.Principal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
 @Component
 public class StompAuthChannelInterceptor implements ChannelInterceptor {
-    private static final long AUTH_CACHE_SECONDS = 5L;
+    // Not the authority: TeleopService re-checks membership through its admission, which revocation clears.
+    // A shorter window puts a database round trip on the receiving thread, ahead of a 350 ms Teleop frame.
+    public static final long AUTH_CACHE_SECONDS = Duration.ofNanos(TeleopService.ADMISSION_TTL_NANOS).toSeconds();
     private final JwtDecoder jwtDecoder;
     private final HouseAccess access;
 
@@ -37,6 +42,16 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
             return message;
         }
         if (command == StompCommand.SEND) {
+            // Runs on the receiving thread, before the inbound executor queue and the membership check,
+            // so Teleop ages a frame from its real arrival. Always overwritten: a client cannot supply it.
+            long ingressNanos = System.nanoTime();
+            if (accessor.isMutable()) {
+                accessor.setHeader(TeleopService.INGRESS_HEADER, ingressNanos);
+            } else {
+                accessor = StompHeaderAccessor.wrap(message);
+                accessor.setHeader(TeleopService.INGRESS_HEADER, ingressNanos);
+                message = MessageBuilder.createMessage(message.getPayload(), accessor.getMessageHeaders());
+            }
             authorizeSend(accessor);
             return message;
         }

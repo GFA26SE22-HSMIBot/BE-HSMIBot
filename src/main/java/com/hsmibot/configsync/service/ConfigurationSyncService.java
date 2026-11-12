@@ -31,6 +31,7 @@ public class ConfigurationSyncService {
     private final RobotTelemetryService telemetry;
     private final MqttSettings mqtt;
     private final Clock clock;
+    private final com.hsmibot.mapping.service.ActiveMaps activeMaps;
 
     private Robot lock(Long robotId) {
         var row=robots.findById(robotId).orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Không tìm thấy Robot."));
@@ -47,10 +48,11 @@ public class ConfigurationSyncService {
         if(!Objects.equals(id,mqtt.getRobotDatabaseId()))throw error(403,"GATEWAY_ROBOT_MISMATCH","Robot không thuộc Gateway đã cấu hình.");
         return lock(id);
     }
+    /** The House Active Map; a Robot has no Map of its own. */
     private RobotMap map(Robot robot) {
-        var map=robot.getCurrentMap();
-        if(map==null||!"READY".equals(map.getStatus())||!Objects.equals(map.getHouse().getHouseId(),robot.getHouse().getHouseId()))
-            throw error(409,"ROBOT_MAP_UNAVAILABLE","Robot cần Map READY thuộc đúng House.");
+        var map=activeMaps.find(robot.getHouse().getHouseId()).orElse(null);
+        if(map==null||!"READY".equals(map.getStatus()))
+            throw error(409,"ROBOT_MAP_UNAVAILABLE","House cần Map đang dùng ở trạng thái READY.");
         return map;
     }
     private Optional<ConfigurationSyncRequest> pending(Long id) {

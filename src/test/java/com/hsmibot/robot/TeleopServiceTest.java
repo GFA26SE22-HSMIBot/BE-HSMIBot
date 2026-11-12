@@ -72,6 +72,18 @@ class TeleopServiceTest {
         return payload.getValue();
     }
 
+    @Test void controlIsActiveOnlyDuringTheShortWindowOfANonStopCommand() throws Exception {
+        assertFalse(service.controlActive(ROBOT));
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-window", 1, 0.15));
+        assertTrue(service.controlActive(ROBOT));
+        service.dispatchTeleop(ACCOUNT, HOUSE, stop("web-window", 2));
+        assertFalse(service.controlActive(ROBOT), "a stop releases the window");
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-window", 3, 0.15));
+        Thread.sleep(400);
+        assertFalse(service.controlActive(ROBOT), "the 350 ms window expires on its own");
+        assertFalse(service.controlActive(null));
+    }
+
     @Test void publishesTheWireContractTheGatewaySchemaRequires() {
         assertEquals(ROBOT, service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-one", 1, 0.15)).robotId());
         var node = json.readTree(lastPayload());
@@ -160,6 +172,37 @@ class TeleopServiceTest {
         verify(wire).publish(eq(settings.teleop()), anyString(), anyLong());
     }
 
+    @Test void aHeldKeyAsksTheDatabaseOnceNotOnEveryFrame() {
+        // A remote database cannot answer within one 100 ms frame; Mission start fences instead.
+        for (long sequence = 1; sequence <= 5; sequence++) {
+            service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-hold", sequence, 0.15));
+        }
+        verify(missions, times(1)).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
+        verify(wire, times(5)).publish(eq(settings.teleop()), anyString(), anyLong());
+    }
+
+    @Test void aMissionStartingMidPressBlocksTheNextFrameOnTheFastPath() {
+        service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-mid", 1, 0.15));
+        assertTrue(service.controlActive(ROBOT), "the session holds the fast-path control window");
+        // The Mission starts without the operator releasing the key; the cached admission must not shield it.
+        service.missionStarting(ROBOT);
+        assertFalse(service.controlActive(ROBOT), "a starting Mission takes the control window away");
+        when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
+        var error = assertThrows(ApiException.class,
+                () -> service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-mid", 2, 0.15)));
+        assertEquals(HttpStatus.CONFLICT, error.status());
+        assertEquals("ROBOT_BUSY", error.code());
+        verify(wire, times(1)).publish(eq(settings.teleop()), anyString(), anyLong());
+    }
+
+    @Test void aStopFrameIsStillAcceptedWhileAMissionOwnsMotion() {
+        // The recheck must never block the one command that gives motion authority back.
+        when(missions.existsByRobotRobotIdAndStatusIn(ROBOT, BUSY)).thenReturn(true);
+        service.dispatchTeleop(ACCOUNT, HOUSE, stop("web-stop", 1));
+        verify(wire).publish(eq(settings.teleop()), anyString(), anyLong());
+        assertFalse(service.controlActive(ROBOT));
+    }
+
     @Test void rejectsVelocityAboveTheHardCeilingAndNonFiniteValues() {
         for (var request : List.of(new TeleopRequest(0.6, 0.0, ROBOT, "web-one", 1L),
                                    new TeleopRequest(0.0, 0.9, ROBOT, "web-one", 1L),
@@ -170,6 +213,11 @@ class TeleopServiceTest {
             assertEquals("VELOCITY_LIMIT_EXCEEDED", error.code());
         }
         verify(wire, never()).publish(anyString(), anyString(), anyLong());
+    }
+
+    @Test void acceptsTheAngularCeilingOfPointEightRadPerSecond() {
+        service.dispatchTeleop(ACCOUNT, HOUSE, new TeleopRequest(0.0, -0.8, ROBOT, "web-turn", 1L));
+        assertEquals(-0.8, json.readTree(lastPayload()).path("angular").path("z").asDouble());
     }
 
     @Test void refusesARobotThatDoesNotBelongToTheHouse() {

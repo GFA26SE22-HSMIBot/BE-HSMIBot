@@ -1,4 +1,4 @@
-> Face gallery ACK (2026-11-10, source only): additive V62 records per-Robot
+> Face gallery ACK (2026-11-10, source only): additive V64 records per-Robot
 > IMAGES_READY/READY/ERROR reports validated against current House/version/count.
 > FE House status expires readiness after 90 seconds and never exposes old-House
 > ACK metadata after transfer. Robot polling reports after verified SSD publish
@@ -6,6 +6,30 @@
 > Pi worker activation or identity-recognition acceptance is implied. Contract:
 > docs/integration/face-gallery-sync-status-v1.txt.
 >
+> Multi-Map per House (2026-11-10, source only, offline H2 + opt-in disposable PostgreSQL): additive V63 replaces
+> `uq_map_house` with `UNIQUE(house_id, robot_map_key)`/`(house_id, map_id)`, adds `house.active_map_id`/
+> `previous_active_map_id` (composite FKs), `map.image_sha256` and `workflow.map_id`; a verified
+> `robot.current_map_id` moves into the House, ambiguous data stays null; no row deleted; policy
+> `backward_compatible: false`. `Robot.currentMap/currentZone` are unmapped. Import adds Maps (409 `MAP_KEY_EXISTS`);
+> OWNER activates/rolls back through `APPLY_MAP {name, imageSha256}` and the Active Map changes only on confirming
+> telemetry `mode` (`activeMapSha256`). Mission start / Direct Goal / Initial Pose enforce `ACTIVE_MAP_NOT_SET`,
+> `WORKFLOW_MAP_NOT_ACTIVE`, `ROBOT_MAP_MISMATCH`. T06 promote is now register (never deletes). V63 not applied to
+> any shared DB; no broker/Pi/hardware acceptance implied. See [multi-map v1](docs/integration/multi-map-v1.md) §5.
+
+> Mapping Studio T06 (2026-11-10, source only, offline H2 + opt-in PostgreSQL): optional telemetry `mode` (strict,
+> null allowed) is exposed on robot status/realtime; live MAPPING/SWITCHING blocks Mission start, Direct Goal and
+> Initial Pose/Confirm with 409 `ROBOT_MODE_MAPPING`. START/STOP_MAPPING, SAVE/APPLY/ROLLBACK_MAP reuse the OPERATION
+> request registry; Gateway preview/saved-map PGM ingest and the 3 saved bundles live in memory only; promote deletes
+> the House Map with the existing MAP_IN_USE rules and imports the bundle in one transaction. No migration, broker,
+> Robot or live acceptance implied. See [mapping-studio-v1](docs/integration/mapping-studio-v1.md) and contract E9.
+
+> Direct Goal + Initial Pose (2026-11-10, source only, offline H2 tests): `navigation/goals` creates and starts a
+> one-step `MOVE_TO_POINT` Mission from a hidden per-House `SYSTEM_DIRECT_GOAL` Workflow (never listed, edited,
+> scheduled or usable for user Missions), so Mission exclusivity, 60 s COMMAND_ACK, 600 s Nav2 deadline and CANCEL
+> apply unchanged. OWNER `localization/initial-pose|confirm` publish MQTT `OPERATION` on `{prefix}/operations`;
+> `operation-acks` (denied grant only warns) feeds a bounded in-memory registry; TELEMETRY gains optional
+> `localization`. No migration, broker, Pi or live acceptance. See [navigation ops v1](docs/integration/navigation-ops-v1.md).
+
 > Navigation execution deadline (2026-11-10, source only): `MOVE_TO_POINT` `timeoutSeconds` is now
 > **1..600 with default 600** on the Backend, in `NavigationPayload`, in the Gateway `parameters()` validator
 > and in all three copies of `mqtt-v2.schema.json`. `timeout_seconds` is defined as the Nav2 execution

@@ -30,10 +30,12 @@ public class MappingService {
  private final MapImportParser parser;private final MapGeometry geometry;private final MapStorage storage;
  private final JsonMapper json;private final Clock clock;private final TransactionTemplate tx;private final JdbcTemplate jdbc;
  private final com.hsmibot.configsync.service.ConfigurationDocuments configurations;
+ private final ActiveMaps activeMaps;
  public MappingService(HouseAccess access,MapRepository maps,ZoneRepository zones,EndpointRepository endpoints,
    GroupRepository groups,GroupMemberRepository members,MapImportParser parser,MapGeometry geometry,MapStorage storage,
-   JsonMapper json,Clock clock,PlatformTransactionManager manager,JdbcTemplate jdbc,com.hsmibot.configsync.service.ConfigurationDocuments configurations) {
-   this.access=access;this.maps=maps;this.zones=zones;this.endpoints=endpoints;this.groups=groups;this.members=members;
+   JsonMapper json,Clock clock,PlatformTransactionManager manager,JdbcTemplate jdbc,com.hsmibot.configsync.service.ConfigurationDocuments configurations,
+   ActiveMaps activeMaps) {
+   this.access=access;this.activeMaps=activeMaps;this.maps=maps;this.zones=zones;this.endpoints=endpoints;this.groups=groups;this.members=members;
    this.parser=parser;this.geometry=geometry;this.storage=storage;this.json=json;this.clock=clock;this.jdbc=jdbc;this.configurations=configurations;
    tx=new TransactionTemplate(manager);tx.setTimeout(60);
  }
@@ -48,19 +50,51 @@ public class MappingService {
  private MapView view(RobotMap m) {
    return new MapView(m.getMapId(),m.getHouse().getHouseId(),m.getMapName(),m.getRobotMapKey(),m.getFrameId(),
      m.getStatus(),m.getResolution(),m.getOriginX(),m.getOriginY(),m.getOriginYaw(),m.getWidth(),m.getHeight(),
-     "/api/maps/"+m.getMapId()+"/image");
+     "/api/maps/"+m.getMapId()+"/image",activeMaps.imageSha256(m));
+ }
+ private HouseMapView view(RobotMap m,com.hsmibot.house.entity.House h){
+   var v=view(m);long id=m.getMapId();
+   return new HouseMapView(v.mapId(),v.houseId(),v.mapName(),v.robotMapKey(),v.frameId(),v.status(),v.resolution(),v.originX(),v.originY(),
+     v.originYaw(),v.width(),v.height(),v.imageUrl(),v.imageSha256(),Objects.equals(h.getActiveMapId(),id),Objects.equals(h.getPreviousActiveMapId(),id),
+     scalar("select count(*) from zone where map_id=?",id),scalar("select count(*) from endpoint where map_id=?",id),
+     scalar("select count(*) from endpoint_group where map_id=?",id));
+ }
+ /** Every Map of the House, oldest first; selecting one for viewing never changes the Active Map. */
+ @Transactional public List<HouseMapView> list(Long id,Long hid){
+   var h=access.lock(hid);access.member(id,hid);
+   return maps.findByHouseHouseIdOrderByMapId(hid).stream().map(m->view(m,h)).toList();
+ }
+ @Transactional public HouseMapView active(Long id,Long hid){
+   var h=access.lock(hid);access.member(id,hid);
+   var m=h.getActiveMapId()==null?null:maps.findByMapIdAndHouseHouseId(h.getActiveMapId(),hid).orElse(null);
+   if(m==null)throw error(404,"ACTIVE_MAP_NOT_SET","House chưa có Map đang dùng.");
+   return view(m,h);
  }
  public synchronized MapView importMap(Long id,Long hid,String name,MultipartFile pgm,MultipartFile yaml,MultipartFile ep,MultipartFile zone) {
+   precheckImport(id,hid,name);
+   return store(id,hid,name,parser.parse(pgm,yaml,ep,zone));
+ }
+ /**
+  * The same import from an in-memory bundle (Mapping Studio register). It joins a caller's transaction.
+  */
+ public synchronized MapView importMap(Long id,Long hid,String name,byte[] pgm,byte[] yaml,byte[] ep,byte[] zone) {
+   precheckImport(id,hid,name);
+   return store(id,hid,name,parser.parse(pgm,yaml,ep,zone));
+ }
+ private void precheckImport(Long id,Long hid,String name){
    if(name==null||name.isBlank()||name.strip().length()>255)throw error(400,"INVALID_REQUEST","Tên Map cần 1–255 ký tự.");
-   tx.executeWithoutResult(s->{access.lock(hid);access.owner(id,hid);
-     if(maps.findByHouseHouseId(hid).isPresent())throw error(409,"MAP_ALREADY_EXISTS","Nhà đã có Map; không tự thay bản đồ.");
-   });
-   var parsed=parser.parse(pgm,yaml,ep,zone);var key=new AtomicReference<String>();
+   tx.executeWithoutResult(s->{access.lock(hid);access.owner(id,hid);});
+ }
+ /** Import adds a Map to the House (never replaces one) and never changes the Active Map. */
+ private MapView store(Long id,Long hid,String name,MapImportParser.Parsed parsed){
+   var key=new AtomicReference<String>();
    try{
      return tx.execute(s->{
-       var h=access.lock(hid);access.owner(id,hid);
-       if(maps.findByHouseHouseId(hid).isPresent())throw error(409,"MAP_ALREADY_EXISTS","Nhà đã có Map; không tự thay bản đồ.");
-       key.set(storage.write(parsed.files()));var m=parsed.metadata();m.setHouse(h);m.setMapName(name.strip());
+       var h=access.lock(hid);access.owner(id,hid);var m=parsed.metadata();
+       if(maps.existsByHouseHouseIdAndRobotMapKey(hid,m.getRobotMapKey()))
+         throw error(409,"MAP_KEY_EXISTS","House đã có Map với robotMapKey '"+m.getRobotMapKey()+"'.");
+       key.set(storage.write(parsed.files()));m.setHouse(h);m.setMapName(name.strip());
+       m.setImageSha256(ActiveMaps.sha256(parsed.files().get("map.pgm")));
        m.setBundleKey(key.get());m.setStatus("READY");m.setCreatedAt(now());m.setUpdatedAt(now());maps.saveAndFlush(m);
        for(var e:parsed.endpoints())insertEndpoint(m,e);
        for(var z:parsed.zones())insertZone(m,z);
@@ -71,11 +105,17 @@ public class MappingService {
      throw failed;
    }
  }
+ /** Legacy single-Map discovery: the Active Map, else the only Map; 404 MAP_NOT_FOUND or ACTIVE_MAP_NOT_SET. */
  @Transactional public MapView getByHouse(Long id,Long hid){
-   access.lock(hid);access.member(id,hid);
-   return view(maps.findByHouseHouseId(hid).orElseThrow(()->error(404,"MAP_NOT_FOUND","Nhà chưa có Map.")));
+   var h=access.lock(hid);access.member(id,hid);
+   if(h.getActiveMapId()!=null){var active=maps.findByMapIdAndHouseHouseId(h.getActiveMapId(),hid);if(active.isPresent())return view(active.get());}
+   var all=maps.findByHouseHouseIdOrderByMapId(hid);
+   if(all.isEmpty())throw error(404,"MAP_NOT_FOUND","Nhà chưa có Map.");
+   if(all.size()>1)throw error(404,"ACTIVE_MAP_NOT_SET","House có nhiều Map nhưng chưa có Map đang dùng.");
+   return view(all.getFirst());
  }
- @Transactional(readOnly=true) public MapDependencies dependencies(Long id,Long mapId){
+ /** Not read-only: map() takes the House row lock, which PostgreSQL refuses in a read-only transaction. */
+ @Transactional public MapDependencies dependencies(Long id,Long mapId){
    return dependencySnapshot(map(id,mapId,false));
  }
  @Transactional public MapView deactivate(Long id,Long mapId,MapStatusWrite body){
@@ -84,29 +124,34 @@ public class MappingService {
    if(body==null||body.status()!=MapLifecycleStatus.INACTIVE)throw error(400,"INVALID_MAP_STATUS","Map chỉ hỗ trợ chuyển sang INACTIVE bằng thao tác này.");
    var d=dependencySnapshot(m);
    if(d.activeMissionCount()>0||scalar("select count(*) from robot_configuration_sync where map_id=? and status='SYNCING'",mapId)>0)throw mapInUse("MAP_ACTIVE_USAGE","Map đang được Mission hoặc phiên áp dụng cấu hình sử dụng.",d);
-   boolean detach=Boolean.TRUE.equals(body.detachInactiveRobots());
-   if(d.robotCount()>0&&!detach)throw mapInUse("MAP_ROBOT_ASSIGNED","Robot vẫn đang được gán vào Map; hãy chuyển Map hoặc xác nhận bỏ gán.",d);
+   // The Active Map stays set (never changed without the Robot): navigation then fails closed with ROBOT_MAP_UNAVAILABLE.
+   if(d.robotCount()>0&&!Boolean.TRUE.equals(body.detachInactiveRobots()))
+     throw mapInUse("MAP_ROBOT_ASSIGNED","Map đang dùng cho Robot của House; hãy kích hoạt Map khác hoặc xác nhận detachInactiveRobots.",d);
    boolean deactivateZones=body.deactivateZones()==null||body.deactivateZones();
    if(d.activeZoneCount()>0&&!deactivateZones)throw mapInUse("MAP_ACTIVE_ZONES","Map còn Zone ACTIVE; hãy xác nhận vô hiệu hóa các Zone.",d);
    lockMapReferences(m.getMapId());
    var locked=dependencySnapshot(m);
    if(locked.activeMissionCount()>0)throw mapInUse("MAP_ACTIVE_USAGE","Mission đang sử dụng Map; hãy dừng hoặc hoàn tất trước.",locked);
    if(locked.activeZoneCount()>0&&!deactivateZones)throw mapInUse("MAP_ACTIVE_ZONES","Map còn Zone ACTIVE; hãy xác nhận vô hiệu hóa các Zone.",locked);
-   if(detach)jdbc.update("update robot set current_map_id=null,current_zone_id=null where current_map_id=? and not exists (select 1 from mission mi where mi.robot_id=robot.robot_id and mi.status in ('QUEUED','RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING'))",m.getMapId());
    if(deactivateZones)jdbc.update("update zone set status='INACTIVE',updated_at=? where map_id=? and status='ACTIVE'",now(),m.getMapId());
-   if(scalar("select count(*) from robot where current_map_id=?",m.getMapId())>0)throw mapInUse("MAP_ROBOT_ASSIGNED","Robot vẫn đang được gán vào Map; không thể vô hiệu hóa nhất quán.",dependencySnapshot(m));
    m.setStatus("INACTIVE");m.setUpdatedAt(now());configurations.changed(m,before);return view(maps.saveAndFlush(m));
  }
+ /** The Active Map stays until another Map is activated; the House lock is held by map(). */
+ private void refuseActive(RobotMap m){
+   var h=access.lock(m.getHouse().getHouseId());
+   if(Objects.equals(h.getActiveMapId(),m.getMapId()))throw error(409,"MAP_ACTIVE","Map đang dùng của House; hãy kích hoạt Map khác trước.");
+ }
+ /** Never cascades. Deleting the rollback target only clears previous_active_map_id. */
  @Transactional public Deleted deleteMap(Long id,Long mapId){
-   var m=map(id,mapId,true);var d=dependencySnapshot(m);
-   if(d.zoneCount()>0||d.endpointCount()>0||d.groupCount()>0||d.robotCount()>0||d.activeMissionCount()>0||d.historyReferenceCount()>0)
-     throw mapInUse("MAP_IN_USE","Map không thể xóa vì vẫn còn dữ liệu hoặc lịch sử tham chiếu.",d);
+   var m=map(id,mapId,true);refuseActive(m);var d=dependencySnapshot(m);
+   if(blocksDelete(d))throw mapInUse("MAP_IN_USE","Map không thể xóa vì vẫn còn dữ liệu hoặc lịch sử tham chiếu.",d);
    lockMapReferences(m.getMapId());
    var finalCheck=dependencySnapshot(m);
-   if(finalCheck.zoneCount()>0||finalCheck.endpointCount()>0||finalCheck.groupCount()>0||finalCheck.robotCount()>0||finalCheck.activeMissionCount()>0||finalCheck.historyReferenceCount()>0)
-     throw mapInUse("MAP_IN_USE","Map vừa phát sinh hoặc còn dữ liệu tham chiếu; không thể xóa.",finalCheck);
+   if(blocksDelete(finalCheck))throw mapInUse("MAP_IN_USE","Map vừa phát sinh hoặc còn dữ liệu tham chiếu; không thể xóa.",finalCheck);
+   var h=access.lock(m.getHouse().getHouseId());
+   if(Objects.equals(h.getPreviousActiveMapId(),m.getMapId()))h.setPreviousActiveMapId(null);
    String bundle=m.getBundleKey();
-   try{maps.delete(m);maps.flush();}
+   try{maps.flush();maps.delete(m);maps.flush();}
    catch(DataIntegrityViolationException conflict){throw mapInUse("MAP_IN_USE","Database còn foreign key hoặc tham chiếu nghiệp vụ tới Map.",finalCheck);}
    org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization(){
      @Override public void afterCommit(){try{storage.delete(bundle);}catch(java.io.IOException e){org.slf4j.LoggerFactory.getLogger(MappingService.class).warn("Map {} removed; bundle {} requires manual storage cleanup",mapId,bundle);}}
@@ -126,6 +171,11 @@ public class MappingService {
    positive(gid);return groups.findByMapMapIdAndEndpointGroupId(m.getMapId(),gid).orElseThrow(()->error(404,"GROUP_NOT_FOUND","Group không thuộc Map."));
  }
  private void positive(Long n){if(n==null||n<=0)throw error(400,"INVALID_REQUEST","ID phải là số dương.");}
+ private static boolean blocksDelete(MapDependencies d){
+   return d.zoneCount()>0||d.endpointCount()>0||d.groupCount()>0||d.robotCount()>0||d.activeMissionCount()>0||d.historyReferenceCount()>0||d.workflowCount()>0;
+ }
+ private static final String EXECUTING="('RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING')";
+ /** Robots use a Map only as their House's Active Map; Missions use it through their workflow's Map or the Active Map. */
  private MapDependencies dependencySnapshot(RobotMap m){
    long mapId=m.getMapId();
    long zone=scalar("select count(*) from zone where map_id=?",mapId);
@@ -134,22 +184,25 @@ public class MappingService {
    long activeEndpoint=scalar("select count(*) from endpoint where map_id=? and status='ACTIVE'",mapId);
    long group=scalar("select count(*) from endpoint_group where map_id=?",mapId);
    long activeGroup=scalar("select count(*) from endpoint_group where map_id=? and status='ACTIVE'",mapId);
-   long robot=scalar("select count(*) from robot where current_map_id=?",mapId);
-   long activeMission=scalar("select count(*) from mission mi join robot r on r.robot_id=mi.robot_id where r.current_map_id=? and mi.status in ('RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING')",mapId);
+   String robots="from robot r join house h on h.house_id=r.house_id where h.active_map_id=?";
+   String missions="from mission mi join robot r on r.robot_id=mi.robot_id join house h on h.house_id=r.house_id left join workflow w on w.workflow_id=mi.workflow_id where mi.status in "+EXECUTING+" and (w.map_id=? or h.active_map_id=?)";
+   long robot=scalar("select count(*) "+robots,mapId);
+   long activeMission=scalar("select count(*) "+missions,mapId,mapId);
    long history=scalar("select count(*) from mission_event e join zone z on z.zone_id=e.detected_zone_id where z.map_id=?",mapId);
+   long workflow=scalar("select count(*) from workflow where map_id=?",mapId);
    var refs=new ArrayList<DependencyReference>();
-   refs.addAll(jdbc.query("select robot_id,robot_name,status from robot where current_map_id=? order by robot_id",(rs,n)->new DependencyReference("ROBOT",rs.getLong(1),rs.getString(2),rs.getString(3)),mapId));
-   refs.addAll(jdbc.query("select mi.mission_id,mi.mission_name,mi.status from mission mi join robot r on r.robot_id=mi.robot_id where r.current_map_id=? and mi.status in ('RUNNING','PAUSED','CANCEL_REQUESTED','RECONCILING') order by mi.mission_id",(rs,n)->new DependencyReference("MISSION",rs.getLong(1),rs.getString(2),rs.getString(3)),mapId));
-   return new MapDependencies(mapId,zone,activeZone,endpoint,activeEndpoint,group,activeGroup,robot,activeMission,history,List.copyOf(refs));
+   refs.addAll(jdbc.query("select r.robot_id,r.robot_name,r.status "+robots+" order by r.robot_id",(rs,n)->new DependencyReference("ROBOT",rs.getLong(1),rs.getString(2),rs.getString(3)),mapId));
+   refs.addAll(jdbc.query("select mi.mission_id,mi.mission_name,mi.status "+missions+" order by mi.mission_id",(rs,n)->new DependencyReference("MISSION",rs.getLong(1),rs.getString(2),rs.getString(3)),mapId,mapId));
+   return new MapDependencies(mapId,zone,activeZone,endpoint,activeEndpoint,group,activeGroup,robot,activeMission,history,List.copyOf(refs),workflow);
  }
  private void lockMapReferences(Long mapId){
    jdbc.query("select map_id from map where map_id=? for update",rs->{while(rs.next()){}},mapId);
-   jdbc.query("select robot_id from robot where current_map_id=? for update",rs->{while(rs.next()){}},mapId);
-   jdbc.query("select mi.mission_id from mission mi join robot r on r.robot_id=mi.robot_id where r.current_map_id=? for update of mi",rs->{while(rs.next()){}},mapId);
+   jdbc.query("select r.robot_id from robot r join house h on h.house_id=r.house_id where h.active_map_id=? for update of r",rs->{while(rs.next()){}},mapId);
+   jdbc.query("select mi.mission_id from mission mi join robot r on r.robot_id=mi.robot_id join house h on h.house_id=r.house_id left join workflow w on w.workflow_id=mi.workflow_id where (w.map_id=? or h.active_map_id=?) for update of mi",rs->{while(rs.next()){}},mapId,mapId);
  }
- private long scalar(String sql,Long value){Long n=jdbc.queryForObject(sql,Long.class,value);return n==null?0:n;}
+ private long scalar(String sql,Object... values){Long n=jdbc.queryForObject(sql,Long.class,values);return n==null?0:n;}
  private com.hsmibot.common.api.ApiException mapInUse(String code,String message,MapDependencies d){
-   return error(409,code,message+" Dependencies: zones="+d.zoneCount()+", endpoints="+d.endpointCount()+", groups="+d.groupCount()+", robots="+d.robotCount()+", activeMissions="+d.activeMissionCount()+", history="+d.historyReferenceCount()+".");
+   return error(409,code,message+" Dependencies: zones="+d.zoneCount()+", endpoints="+d.endpointCount()+", groups="+d.groupCount()+", robots="+d.robotCount()+", activeMissions="+d.activeMissionCount()+", history="+d.historyReferenceCount()+", workflows="+d.workflowCount()+".");
  }
  private List<Point> points(Zone z){
    try{return Arrays.asList(json.readValue(z.getBoundaryData(),Point[].class));}
@@ -219,11 +272,13 @@ public class MappingService {
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);zones.saveAndFlush(z);configurations.changed(m,before);return view(z);}
  @Transactional public Deleted deleteZone(Long id,Long mapId,Long zid){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);
-   if(jdbc.queryForObject("select count(*) from robot where current_zone_id=?",Long.class,zid)>0||
-     jdbc.queryForObject("select count(*) from mission_event where detected_zone_id=?",Long.class,zid)>0)
+   if(jdbc.queryForObject("select count(*) from mission_event where detected_zone_id=?",Long.class,zid)>0)
      throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");
    unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zid)); // its Endpoints stay on the Map, outside every Zone
-   zones.delete(z);zones.flush();configurations.changed(m,before);return new Deleted(zid);
+   // A legacy robot.current_zone_id (unmapped) still holds a foreign key in PostgreSQL.
+   try{zones.delete(z);zones.flush();}
+   catch(DataIntegrityViolationException legacy){throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");}
+   configurations.changed(m,before);return new Deleted(zid);
  }
  @Transactional public List<EndpointView> zoneEndpoints(Long id,Long mapId,Long zid){
    var m=map(id,mapId,false);return endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zone(m,zid).getZoneId()).stream().map(this::view).toList();

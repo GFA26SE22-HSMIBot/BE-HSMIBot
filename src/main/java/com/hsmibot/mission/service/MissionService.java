@@ -45,7 +45,7 @@ public class MissionService {
       if(requestKey!=null&&!requestKey.matches("[A-Za-z0-9_.:-]{1,128}"))throw error(400,"INVALID_REQUEST","Idempotency-Key không hợp lệ.");
       var fingerprint=fingerprint(req);
       if(requestKey!=null){var old=missions.findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(req.robotId(),accountId,requestKey);if(old.isPresent()){if(!fingerprint.equals(old.get().getRequestFingerprint()))throw error(409,"MISSION_REQUEST_KEY_CONFLICT","Khóa đã dùng với nội dung khác.");return view(old.get());}}
-      var definition=definitions.findByHouseHouseIdAndWorkflowId(houseId,req.workflowId()).orElseThrow(()->error(404,"WORKFLOW_NOT_FOUND","Workflow không thuộc House."));
+      var definition=definitions.findByHouseHouseIdAndWorkflowId(houseId,req.workflowId()).filter(w->!com.hsmibot.workflow.entity.Workflow.hidden(w)).orElseThrow(()->error(404,"WORKFLOW_NOT_FOUND","Workflow không thuộc House."));
       if(definition.getStatus()!=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_NOT_ACTIVE","Workflow phải ACTIVE.");
       var snapshot=workflows.get(accountId,houseId,req.workflowId());
       if(snapshot.tasks().stream().flatMap(t->t.steps().stream()).anyMatch(s->"CAPTURE_MEDIA".equals(s.action())))
@@ -54,7 +54,14 @@ public class MissionService {
       m.setMissionName(req.name());
       m.setTriggerType(req.triggerType()==null?"MANUAL":req.triggerType());m.setStatus("QUEUED");m.setCreatedAt(now());
       m.setExecutionSnapshot(java.util.Map.of("workflow",snapshot));m.setRequestKey(requestKey);m.setRequestFingerprint(fingerprint);
-      missions.saveAndFlush(m);execution.initialize(m,snapshot);return view(m);
+      try{missions.saveAndFlush(m);}
+      catch(org.springframework.dao.DataIntegrityViolationException e){
+          // PostgreSQL admits one unfinished Mission per Robot (uq_mission_active_robot).
+          if(String.valueOf(e.getMostSpecificCause().getMessage()).contains("uq_mission_active_robot"))
+              throw error(409,"ROBOT_BUSY","Robot đã có Mission chưa kết thúc.");
+          throw e;
+      }
+      execution.initialize(m,snapshot);return view(m);
     }
     @Transactional(readOnly=true)
     public Page<MissionDtos.View> list(Long accountId, Long houseId, String status, Long robotId, LocalDateTime from, LocalDateTime to, Pageable page) {

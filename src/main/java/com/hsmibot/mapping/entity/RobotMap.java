@@ -21,7 +21,7 @@ import java.math.BigDecimal;
 @Setter
 @NoArgsConstructor
 @Entity
-@Table(name = "map")
+@Table(name = "map", uniqueConstraints = @jakarta.persistence.UniqueConstraint(name = "uq_map_house_key", columnNames = {"house_id", "robot_map_key"}))
 public class RobotMap extends AuditableEntity {
 
     @Id
@@ -91,4 +91,8 @@ public class RobotMap extends AuditableEntity {
     /** Next number for a server-issued {@code EP_0001} key. Never decreases. */
     @Column(name="next_endpoint_key_no", nullable=false)
     private long nextEndpointKeyNo = 1;
+
+    /** SHA-256 (lowercase hex) of the stored PGM; the identity the Robot verifies on APPLY_MAP. Null until known. */
+    @Column(name="image_sha256", length=64)
+    private String imageSha256;
 }

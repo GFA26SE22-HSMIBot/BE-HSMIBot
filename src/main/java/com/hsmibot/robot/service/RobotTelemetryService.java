@@ -29,6 +29,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
 
@@ -82,7 +83,38 @@ public class RobotTelemetryService {
             @Schema(description="Phần trăm ước lượng; null nếu chưa cấu hình dải mV.",example="72.50",nullable=true) BigDecimal batteryLevel,
             @Schema(nullable=true) Navigation navigation,
             @Schema(description="Đường Nav2 đang đi; null khi robot không có đường mới (đứng yên, đã tới đích) hoặc offline.",nullable=true) Plan plan,
-            @Schema(description="Môi trường mới nhất; null khi Backend chưa từng nhận trường environment cho robot này (telemetry cũ vẫn hợp lệ).",nullable=true) Environment environment) {}
+            @Schema(description="Môi trường mới nhất; null khi Backend chưa từng nhận trường environment cho robot này (telemetry cũ vẫn hợp lệ).",nullable=true) Environment environment,
+            @Schema(description="Localization mới nhất; null khi telemetry gần nhất không có khóa localization (Gateway cũ, không có nguồn). Chỉ để hiển thị, không cấp quyền thực thi.",nullable=true) Localization localization,
+            @Schema(description="Chế độ Robot (Mode Manager) mới nhất; null khi telemetry gần nhất không có khóa mode (Robot cũ, coi như NAVIGATION).",nullable=true) Mode mode,
+            @Schema(description="Giới hạn vận tốc Teleop Gateway thực sự chấp nhận; null khi Robot cũ không gửi khóa teleop. Chỉ để hiển thị và đặt biên slider — Gateway vẫn là nơi enforce.",nullable=true) TeleopLimits teleop) {}
+    @Schema(name="RobotTeleopLimits") public record TeleopLimits(
+            @Schema(description="Trần vận tốc dài opt-in (HSMIBOT_MAX_LINEAR_SPEED) Gateway đang áp dụng; 0 nghĩa là Robot từ chối Teleop.",example="0.20") double maxLinearSpeed,
+            @Schema(description="Trần vận tốc góc, cố định và độc lập với profile tuyến tính.",example="0.80") double maxAngularSpeed) {}
+    @Schema(name="RobotMode") public record Mode(
+            @Schema(description="Chế độ đang chạy; null khi Robot có Mode Manager nhưng chưa có trạng thái (mode:null).",allowableValues={"NAVIGATION","MAPPING"},example="MAPPING",nullable=true) String mode,
+            @Schema(description="SWITCHING: đang khởi động lại launch theo chế độ mới.",allowableValues={"ACTIVE","SWITCHING","FAILED"},example="ACTIVE",nullable=true) String state,
+            @Schema(description="Map đang đăng ký trên Robot.",example="map_apartment_20261104",nullable=true) String activeMap,
+            @Schema(description="SHA-256 (hex thường) PGM của activeMap theo registry Robot; null khi Robot cũ không gửi hoặc chưa có.",example="9f2c4e0a1b3d5f7092a4c6e8b0d2f4a6c8e0a2b4d6f8091a3c5e7f9b1d3f5a7c",nullable=true) String activeMapSha256,
+            @Schema(description="Map trước lần Apply gần nhất (dùng cho rollback).",example="null",nullable=true) String previousMap,
+            @Schema(description="Danh mục map trên Robot (tối đa 32).",example="[\"map_apartment_20261104\",\"home_20261110\"]") List<String> maps,
+            @Schema(description="requestId OPERATION gần nhất Mode Manager đã xử lý.",example="3f0c2a8e-6b1d-4c1e-9a55-0d7f1d7f6a01",nullable=true) String lastRequestId,
+            @Schema(description="Kết quả cuối: MODE_ACTIVE, MAP_SAVED, MAP_APPLIED, MAP_ROLLED_BACK, START_SAVED hoặc mã lỗi.",example="MAP_SAVED",nullable=true) String lastResult,
+            @Schema(description="Tuổi status.json khi robot gửi (ms).",example="800",nullable=true) Integer ageMs,
+            @Schema(description="Còn mới: thời gian Backend giữ mẫu + ageMs không vượt cửa sổ online telemetry.",example="true") boolean live) {}
+    private record ModeSample(String mode, String state, String activeMap, String activeMapSha256, String previousMap, List<String> maps,
+                              String lastRequestId, String lastResult, int ageMs) {}
+    @Schema(name="RobotLocalizationCovariance") public record Covariance(
+            @Schema(description="Độ lệch chuẩn x (m).",example="0.21") double x,
+            @Schema(description="Độ lệch chuẩn y (m).",example="0.18") double y,
+            @Schema(description="Độ lệch chuẩn yaw (rad).",example="0.12") double yaw) {}
+    @Schema(name="RobotLocalization") public record Localization(
+            @Schema(description="READY chỉ khi LocalizationGuard xác nhận; null khi Robot có nguồn nhưng chưa có trạng thái mới (localization:null).",allowableValues={"READY","UNVERIFIED"},example="UNVERIFIED",nullable=true) String status,
+            @Schema(description="START của map đang dùng.",allowableValues={"CONFIGURED","UNCONFIGURED","INVALID"},example="CONFIGURED",nullable=true) String startPose,
+            @Schema(allowableValues={"ACTIVE","INACTIVE"},example="ACTIVE",nullable=true) String amcl,
+            @Schema(description="Tuổi trạng thái khi robot gửi (ms).",example="400",nullable=true) Integer ageMs,
+            @Schema(description="Độ lệch chuẩn từ /amcl_pose gần nhất; null nếu chưa có.",nullable=true) Covariance covariance,
+            @Schema(description="Còn mới: thời gian Backend giữ mẫu + ageMs không vượt cửa sổ online telemetry.",example="true") boolean live) {}
+    private record LocalizationSample(String status, String startPose, String amcl, int ageMs, Covariance covariance) {}
     /** One Arduino line as it arrived on the wire: every sensor shares ageMs, a null value is that sensor reporting nothing. */
     private record Sample(int ageMs, Integer mq2RawAdc, Integer mq135RawAdc, BigDecimal temperatureC, BigDecimal humidityPct) {}
     /**
@@ -93,7 +125,9 @@ public class RobotTelemetryService {
      */
     private record Snapshot(String bootId, long sequence, Instant sentAt, Instant receivedAt, Pose pose,
                             Integer batteryMillivolts, Navigation navigation, Plan plan,
-                            boolean environmentReported, Sample environment) {}
+                            boolean environmentReported, Sample environment,
+                            boolean localizationReported, LocalizationSample localization,
+                            boolean modeReported, ModeSample mode, TeleopLimits teleop) {}
 
     private static final Logger log = LoggerFactory.getLogger(RobotTelemetryService.class);
     private final MqttSettings settings;
@@ -110,6 +144,9 @@ public class RobotTelemetryService {
     private final Set<Long> offline = ConcurrentHashMap.newKeySet();
     private final com.hsmibot.environment.EnvironmentSettings environment;
     private final com.hsmibot.environment.service.EnvironmentMonitoringService monitoring;
+    private final org.springframework.context.ApplicationEventPublisher events;
+    /** Published from the telemetry worker (never the MQTT callback thread) for every accepted sample with a non-null mode. */
+    public record ModeObserved(Long robotId, Mode mode) {}
     /** Robots whose telemetry has carried the optional environment field at least once. */
     private final Set<Long> environmentSeen = ConcurrentHashMap.newKeySet();
     /** The per-sensor LIVE/STALE/UNAVAILABLE tuple last pushed, so a sweep only pushes real transitions. */
@@ -125,9 +162,10 @@ public class RobotTelemetryService {
             TelemetryRepository history, HouseAccess access, PlatformTransactionManager tm,
             com.hsmibot.realtime.HouseRealtimePublisher realtime,
             com.hsmibot.environment.EnvironmentSettings environment,
-            com.hsmibot.environment.service.EnvironmentMonitoringService monitoring) {
+            com.hsmibot.environment.service.EnvironmentMonitoringService monitoring,
+            org.springframework.context.ApplicationEventPublisher events) {
         this.settings=settings; this.contract=contract; this.robots=robots; this.history=history; this.access=access; this.tx=new TransactionTemplate(tm);
-        this.realtime=realtime; this.environment=environment; this.monitoring=monitoring;
+        this.realtime=realtime; this.environment=environment; this.monitoring=monitoring; this.events=events;
         environment.validate();
     }
 
@@ -153,13 +191,15 @@ public class RobotTelemetryService {
         latest.put(robotId, snapshot);
         worker.execute(() -> {
             record(robotId, snapshot);
+            if (snapshot.mode() != null) observed(robotId, snapshot);
             Long houseId = houses.get(robotId);
             if (houseId == null) return;
             Status view = view(robotId, snapshot, true);
             realtime.robot(houseId, view, "robot.telemetry.updated");
             if (snapshot.pose() != null) realtime.robot(houseId, view, "robot.position.updated");
             boolean statusChanged = prior == null
-                    || navChanged(prior.navigation(), snapshot.navigation());
+                    || navChanged(prior.navigation(), snapshot.navigation())
+                    || !Objects.equals(prior.mode(), snapshot.mode());
             if (statusChanged) realtime.robot(houseId, view, "robot.status.changed");
             // Environment is a separate concern from Mission and navigation: it is judged on the
             // worker thread and never blocks or alters ACK, StepResult or command dispatch.
@@ -169,6 +209,15 @@ public class RobotTelemetryService {
                 monitor(robotId, view.environment());
             }
         });
+    }
+
+    /** A dropped event is harmless: the Robot repeats the same mode every sample and listeners are idempotent. */
+    private void observed(Long robotId, Snapshot snapshot) {
+        try {
+            events.publishEvent(new ModeObserved(robotId, mode(snapshot)));
+        } catch (RuntimeException e) {
+            log.warn("Robot mode observation deferred ({})", e.getClass().getSimpleName());
+        }
     }
 
     /**
@@ -231,7 +280,7 @@ public class RobotTelemetryService {
         Instant seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
         // Environment is in-memory latest state only; a database view never claims a sensor reading.
         return new Status(robot.getRobotId(), false, "DATABASE", seen, null, pose, null, robot.getBatteryVoltage(),
-                robot.getBatteryLevel(), null, null, null);
+                robot.getBatteryLevel(), null, null, null, null, null, null);
     }
 
     @Scheduled(fixedDelayString="${app.robot.mqtt.telemetry-sweep-ms:1000}")
@@ -315,7 +364,37 @@ public class RobotTelemetryService {
         Integer mv = s.batteryMillivolts();
         return new Status(robotId, online, "MQTT", s.receivedAt(), s.sentAt(), s.pose(), mv,
                 mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation(), online ? s.plan() : null,
-                environment(robotId, s));
+                environment(robotId, s), localization(s), mode(s), s.teleop());
+    }
+
+    /** The latest mode only while it is fresh; null for an older Robot, no sample or stale telemetry. */
+    public Mode liveMode(Long robotId) {
+        var m = latestMode(robotId);
+        return m != null && m.live() ? m : null;
+    }
+    /** The latest mode view whatever its freshness ({@code live} tells); null for an older Robot or no telemetry. */
+    public Mode latestMode(Long robotId) {
+        var s = robotId == null ? null : latest.get(robotId);
+        return s == null ? null : mode(s);
+    }
+
+    private Mode mode(Snapshot s) {
+        if (!s.modeReported()) return null;
+        var m = s.mode();
+        if (m == null) return new Mode(null, null, null, null, null, List.of(), null, null, null, false);
+        long held = Math.max(0, java.time.Duration.between(s.receivedAt(), Instant.now()).toMillis());
+        boolean live = held + m.ageMs() <= settings.getTelemetryOnlineSeconds() * 1000L;
+        return new Mode(m.mode(), m.state(), m.activeMap(), m.activeMapSha256(), m.previousMap(), m.maps(), m.lastRequestId(), m.lastResult(), m.ageMs(), live);
+    }
+
+    /** Freshness uses the Backend receive time plus the robot-reported age, never the robot clock alone. */
+    private Localization localization(Snapshot s) {
+        if (!s.localizationReported()) return null;
+        var l = s.localization();
+        if (l == null) return new Localization(null, null, null, null, null, false);
+        long held = Math.max(0, java.time.Duration.between(s.receivedAt(), Instant.now()).toMillis());
+        boolean live = held + l.ageMs() <= settings.getTelemetryOnlineSeconds() * 1000L;
+        return new Localization(l.status(), l.startPose(), l.amcl(), l.ageMs(), l.covariance(), live);
     }
 
     /**
@@ -351,7 +430,31 @@ public class RobotTelemetryService {
                 p.isNull() ? null : new Pose("map", p.path("x").asDouble(), p.path("y").asDouble(), p.path("yaw").asDouble(), p.path("ageMs").asInt()),
                 battery.isNull() ? null : battery.asInt(),
                 nav.isNull() ? null : new Navigation(nav.path("armed").asBoolean(), nav.path("faulted").asBoolean(), nav.path("graphReady").asBoolean()),
-                plan(n.path("plan")), n.has("environment"), sample(n.path("environment")));
+                plan(n.path("plan")), n.has("environment"), sample(n.path("environment")),
+                n.has("localization"), localizationSample(n.path("localization")),
+                n.has("mode"), modeSample(n.path("mode")), teleopLimits(n.path("teleop")));
+    }
+
+    /** Absent key is an older Robot that never reported its ceilings; the Web App then keeps its own default. */
+    private static TeleopLimits teleopLimits(JsonNode t) {
+        if (t.isMissingNode() || t.isNull()) return null;
+        return new TeleopLimits(t.path("maxLinearSpeed").asDouble(), t.path("maxAngularSpeed").asDouble());
+    }
+
+    private static ModeSample modeSample(JsonNode m) {
+        if (m.isMissingNode() || m.isNull()) return null;
+        var maps = new java.util.ArrayList<String>(m.path("maps").size());
+        for (var map : m.path("maps")) maps.add(map.asText());
+        return new ModeSample(m.path("mode").asText(), m.path("state").asText(), text(m.path("activeMap")), text(m.path("activeMapSha256")), text(m.path("previousMap")),
+                List.copyOf(maps), text(m.path("lastRequestId")), text(m.path("lastResult")), m.path("ageMs").asInt());
+    }
+    private static String text(JsonNode v) { return v.isNull() || v.isMissingNode() ? null : v.asText(); }
+
+    private static LocalizationSample localizationSample(JsonNode l) {
+        if (l.isMissingNode() || l.isNull()) return null;
+        var c = l.path("covariance");
+        return new LocalizationSample(l.path("status").asText(), l.path("startPose").asText(), l.path("amcl").asText(), l.path("ageMs").asInt(),
+                c.isNull() ? null : new Covariance(c.path("x").asDouble(), c.path("y").asDouble(), c.path("yaw").asDouble()));
     }
 
     private static Sample sample(JsonNode e) {

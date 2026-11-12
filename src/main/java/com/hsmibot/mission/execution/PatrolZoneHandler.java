@@ -1,8 +1,8 @@
 package com.hsmibot.mission.execution;
 
 import com.hsmibot.mapping.entity.Endpoint;
-import com.hsmibot.mapping.repository.MapRepository;
 import com.hsmibot.mapping.repository.ZoneRepository;
+import com.hsmibot.mapping.service.ActiveMaps;
 import com.hsmibot.mapping.service.ZoneEndpointResolver;
 import com.hsmibot.media.entity.Media;
 import com.hsmibot.media.repository.MediaRepository;
@@ -37,7 +37,7 @@ public class PatrolZoneHandler implements RobotStepHandler {
     /** One stop on the Robot: one environment sample (5 s), the person watch (+2 s), the capture and its bounded upload. */
     static final int STOP_SECONDS=5+PERSON_TIMEOUT_SECONDS+2+CAPTURE_SECONDS+AnalyzeVisionHandler.EVIDENCE_UPLOAD_SECONDS;
     private final JsonMapper json;
-    private final MapRepository maps;
+    private final ActiveMaps activeMaps;
     private final ZoneRepository zones;
     private final ZoneEndpointResolver route;
     private final MissionEventRepository events;
@@ -76,10 +76,9 @@ public class PatrolZoneHandler implements RobotStepHandler {
     }
     private List<Endpoint> route(Mission m,StepView step){
         if(!(StepChecks.config(step).get("zoneKey") instanceof String key)||key.isBlank())throw error(409,"WORKFLOW_ZONE_NOT_FOUND","zoneKey là bắt buộc.");
-        var map=maps.findByHouseHouseId(m.getRobot().getHouse().getHouseId()).filter(x->"READY".equals(x.getStatus()))
-            .orElseThrow(()->error(409,"ROBOT_MAP_UNAVAILABLE","Nhà cần Map READY."));
+        var map=activeMaps.forMission(m);
         var zone=zones.findByMapMapIdAndZoneKey(map.getMapId(),key).filter(z->"ACTIVE".equals(z.getStatus()))
-            .orElseThrow(()->error(409,"WORKFLOW_ZONE_NOT_FOUND","Zone không ACTIVE trên Map của House."));
+            .orElseThrow(()->error(409,"WORKFLOW_ZONE_NOT_FOUND","Zone không ACTIVE trên Map đang dùng của House."));
         var stops=route.endpoints(zone);
         if(stops.isEmpty())throw error(409,"PATROL_ZONE_NO_ENDPOINTS","Zone '"+key+"' chưa được gán Endpoint ACTIVE nào.");
         if(stops.size()>MAX_ENDPOINTS)throw error(409,"PATROL_ZONE_TOO_MANY_ENDPOINTS","Zone '"+key+"' có hơn "+MAX_ENDPOINTS+" Endpoint.");

@@ -1,4 +1,4 @@
-FACE GALLERY CHANGE SYNC / FRONTEND STATUS — V62 (source only, 2026-11-10)
+FACE GALLERY CHANGE SYNC / FRONTEND STATUS — V64 (source only, 2026-11-10)
 
 Existing manifest/content routes, filenames and content hashes are unchanged.
 Desired versions reflect ACTIVE House/member/profile + AVAILABLE images. Adding
@@ -44,7 +44,7 @@ After House transfer, old House no longer lists this Robot; new House never sees
 old House's ACK version, fingerprint, error or timestamp.
 
 PI RUNNER
-Run face_gallery_node with --embeddings --poll-seconds 30 after deploying V62.
+Run face_gallery_node with --embeddings --poll-seconds 30 after deploying V64.
 Each cycle publishes/checks the SSD snapshot, reports IMAGES_READY, creates/reuses
 embeddings keyed by gallery version + model fingerprint, then reports READY.
 On embedding failure it reports AI_PROCESSING_FAILED. On transfer failure before
@@ -64,7 +64,7 @@ Status describes the active enrollment gallery, not pending activation photos
 or recognition quality. Saving on VPS alone never confirms Pi application.
 
 ROLLOUT / LIMITS
-V62 adds only face_gallery_sync_ack, keyed by Robot. No old migration changed.
+V64 adds only face_gallery_sync_ack, keyed by Robot. No old migration changed.
 Deploy Backend/schema before updating the polling runner. An old runner without
 ACK support remains PENDING/STALE, never SYNCED. Worker activation is explicit;
 this source change does not deploy production or enable polling/capture on Pi.
@@ -72,10 +72,26 @@ this source change does not deploy production or enable polling/capture on Pi.
 EVIDENCE
 Backend/H2: 44 executed, 0 failures/errors/skips (15 gallery, 19 House, 10 recognizer).
 PostgreSQL 18.1 disposable: 2 executed, 0 failures/errors/skips; real migration
-chain with existing V18 compatibility preparation, V61 -> V62 validation,
+chain with existing V18 compatibility preparation, V61 -> V62 validation (historical pre-merge run),
 constraints and two-connection commit/rollback visibility. No production DB used.
 Robot Linux/WSL: 292 tests + 121 subtests passed, including ACK lost-response,
 scope/version-change boundaries and transfer during ACK followed by a new-House
 empty gallery. FE: 146 tests passed, 0 failures/skips; TypeScript and production
 build passed. Deployment/policy regression: 115 tests + 65 subtests passed.
 Pi hardware/production rollout remains unverified; no production migration ran.
+
+Merge note (2026-11-12): gallery ACK was originally numbered V62 while source-only.
+Main uses V62 for command deadlines and V63 for multi-map; ACK is now V64 with
+identical SQL bytes. Existing main migrations are unchanged. If any private DB
+already applied the old source-only V62 ACK, stop for explicit history review;
+never repair, renumber applied history or run V64 blindly on that database.
+
+Merge verification (2026-11-12): origin/main 10dfbe1 merged into update-storage.
+Main V62/V63 SQL and ACK SQL bytes preserved; ACK is V64. OpenAPI error responses
+now include typed application/json examples without changing runtime behavior.
+mvn clean verify: 604 executed PASS, 451 opt-in tests skipped, 0 failures/errors.
+Disposable PostgreSQL 18.1: 2 ACK + 1 multi-map migration tests PASS; migration
+discovery 3 PASS. Deployment regression: 115 tests + 65 subtests PASS.
+Legacy ISOLATED_SCHEMA_TEST_* pointed at a stopped local DB; disabled only in the
+final default-test process. PostgreSQL migration checks used a new disposable DB.
+No push, shared DB migration, Backend deploy or Pi changes were performed.

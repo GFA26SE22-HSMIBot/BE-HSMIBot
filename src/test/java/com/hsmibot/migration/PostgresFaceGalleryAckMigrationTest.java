@@ -23,14 +23,14 @@ class PostgresFaceGalleryAckMigrationTest {
         }
         String schema="gallery_"+UUID.randomUUID().toString().replace("-","");
         try(var c=connect();var s=c.createStatement()){s.execute("create schema "+schema);}
-        PostgresMigrationCompatibility.prepare(url(),user(),"",schema);flyway(schema,"61").migrate();return schema;
+        PostgresMigrationCompatibility.prepare(url(),user(),"",schema);flyway(schema,"63").migrate();return schema;
     }
     static long number(Statement s,String sql)throws SQLException {try(var r=s.executeQuery(sql)){r.next();return r.getLong(1);}}
     static String state(Connection c,String schema)throws SQLException {try(var s=c.createStatement();var r=s.executeQuery("select state from "+schema+".face_gallery_sync_ack")){r.next();return r.getString(1);}}
-    @Test void v62IsAdditiveAndAcknowledgementIsCommittedOnceAcrossConnections() throws Exception {
+    @Test void v64IsAdditiveAndAcknowledgementIsCommittedOnceAcrossConnections() throws Exception {
         String schema=schema();long robots;
         try(var c=connect();var s=c.createStatement()){robots=number(s,"select count(*) from "+schema+".robot");}
-        var f=flyway(schema,"62");f.migrate();assertThat(f.validateWithResult().validationSuccessful).isTrue();
+        var f=flyway(schema,"64");f.migrate();assertThat(f.validateWithResult().validationSuccessful).isTrue();
         try(var a=connect();var b=connect();var s=a.createStatement()) {
             assertThat(number(s,"select count(*) from "+schema+".robot")).isEqualTo(robots);
             long robot=number(s,"select robot_id from "+schema+".robot order by robot_id limit 1");
@@ -45,7 +45,7 @@ class PostgresFaceGalleryAckMigrationTest {
         }
     }
     @Test void invalidReadyAndImageCountsAreRejectedByRealSchema() throws Exception {
-        String schema=schema();flyway(schema,"62").migrate();
+        String schema=schema();flyway(schema,"64").migrate();
         try(var c=connect();var s=c.createStatement()) {
             long robot=number(s,"select robot_id from "+schema+".robot order by robot_id limit 1");
             long house=number(s,"select house_id from "+schema+".house order by house_id limit 1");

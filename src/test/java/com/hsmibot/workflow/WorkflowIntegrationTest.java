@@ -146,7 +146,7 @@ class WorkflowIntegrationTest {
     @Test
     void patrolZoneNeedsEndpointsInsideTheZoneAndNoLongerTakesAPathPattern() {
         var empty = new Zone();
-        empty.setMap(maps.findByHouseHouseId(houseId).orElseThrow());
+        empty.setMap(maps.findByHouseHouseIdOrderByMapId(houseId).getFirst());
         empty.setZoneKey("ZONE_EMPTY");
         empty.setZoneName("Zone trống");
         empty.setFrameId("map");
@@ -159,7 +159,7 @@ class WorkflowIntegrationTest {
         var unassignedTask = service.addTask(ownerId, houseId, unassigned.workflowId(), task("Zone A"));
         service.addStep(ownerId, houseId, unassigned.workflowId(), unassignedTask.taskId(), step("PATROL_ZONE", Map.of("schemaVersion", 1, "zoneKey", "ZONE_A")));
         assertThat(service.validate(ownerId, houseId, unassigned.workflowId()).issues()).extracting(i -> i.code()).containsExactly("PATROL_ZONE_NO_ENDPOINTS");
-        var mapId = maps.findByHouseHouseId(houseId).orElseThrow().getMapId();
+        var mapId = maps.findByHouseHouseIdOrderByMapId(houseId).getFirst().getMapId();
         var start = endpoints.findByMapMapIdAndEndpointKey(mapId, "EP_START").orElseThrow();
         start.setZoneId(zones.findByMapMapIdAndZoneKey(mapId, "ZONE_A").orElseThrow().getZoneId());
         start.setZoneSequenceNo(1);
@@ -297,6 +297,9 @@ class WorkflowIntegrationTest {
         map.setHeight(10);
         map.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
         map = maps.saveAndFlush(map);
+        var house = houseRepository.findById(houseId).orElseThrow();
+        house.setActiveMapId(map.getMapId());
+        houseRepository.saveAndFlush(house);
 
         var endpoint = new Endpoint();
         endpoint.setMap(map);

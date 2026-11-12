@@ -40,6 +40,9 @@ public class MissionExecutionService {
  private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
  private final com.hsmibot.safety.service.SafetyEvaluationService safety;
  private final MissionMediaCleanupWorker cleanupWorker;
+ private final com.hsmibot.robot.service.RobotModeGuard modes;
+ private final com.hsmibot.mapping.service.ActiveMaps activeMaps;
+ private final com.hsmibot.robot.service.TeleopService teleop;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.MqttMediaCoordinator> mediaCoordinator;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
@@ -75,19 +78,24 @@ public class MissionExecutionService {
   var m=lock(id);control(accountId,m);
   if(!"QUEUED".equals(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Chỉ bắt đầu Mission QUEUED.");
   if(executing(m.getRobot().getRobotId()))throw error(409,"ROBOT_BUSY","Robot đang chạy Mission khác.");
+  modes.requireNavigation(m.getRobot().getRobotId());
   var head=missions.findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(m.getRobot().getRobotId(),"QUEUED");
   if(head.isEmpty()||!id.equals(head.get().getMissionId()))throw error(409,"MISSION_QUEUE_BLOCKED","Mission này chưa tới lượt.");
   run(m);
  }
  /** Starts the oldest QUEUED Mission once the Robot is idle. A Mission that cannot start is failed and the next one is tried. */
  public void releaseQueue(Long robotId){
-  if(executing(robotId))return;
+  // Mapping mode leaves the queue QUEUED instead of failing it; an explicit start is refused meanwhile.
+  if(executing(robotId)||blockedByMode(robotId))return;
   var head=missions.findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(robotId,"QUEUED");
   if(head.isEmpty())return;
   var m=lock(head.get().getMissionId());
   if(!"QUEUED".equals(m.getStatus())||executing(robotId))return;
   try{run(m);}
   catch(com.hsmibot.common.api.ApiException e){if("QUEUED".equals(m.getStatus()))finish(m,"FAILED",e.getMessage());}
+ }
+ private boolean blockedByMode(Long robotId){
+  try{modes.requireNavigation(robotId);return false;}catch(com.hsmibot.common.api.ApiException e){return true;}
  }
  private void run(Mission m){
   Long id=m.getMissionId();
@@ -101,11 +109,14 @@ public class MissionExecutionService {
    if(!problems.isEmpty())throw error(409,"WORKFLOW_STATIC_CONFIG_INVALID","Step '"+v.name()+"': "+problems.getFirst());
    if(h instanceof RobotStepHandler)robotSteps.add(v);
   }
+  // Map identity before anything is sent: a workflow bound to another Map never runs on the Active Map.
+  activeMaps.requireMission(m,robotSteps.stream().anyMatch(v->robot(v).navigation()));
   if(!robotSteps.isEmpty()&&(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId())))
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
   if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
+  teleop.missionStarting(m.getRobot().getRobotId());
   m.setStatus("RUNNING");m.setStartedAt(now());
   realtime.missionStatus(m);
   advance(m);
@@ -156,7 +167,11 @@ public class MissionExecutionService {
    if("CHECK_IF".equals(v.action()))break;
    if(!(handlers.require(v.stepType(),v.action()) instanceof RobotStepHandler r))continue;
    RobotStepHandler.Command cmd;
-   try{cmd=r.prepare(m,s,v);}
+   try{
+    // Re-checked per batch: a Mission must not continue on an Active Map that is not its workflow's Map.
+    if(first&&com.hsmibot.mapping.service.ActiveMaps.boundMapId(m)!=null)activeMaps.forMission(m);
+    cmd=r.prepare(m,s,v);
+   }
    catch(com.hsmibot.common.api.ApiException e){
     if(!first)break;
     if(!settle(m,s,"FAILED",null,e.getMessage()))finish(m,"FAILED",e.getMessage());

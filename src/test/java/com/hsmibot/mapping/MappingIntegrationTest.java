@@ -60,7 +60,7 @@ class MappingIntegrationTest {
  static MockMultipartFile yaml(){return file("mapYamlFile","image: map.pgm\nresolution: 1.0\norigin: [-5.0, -5.0, 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n");}
  static MockMultipartFile eps(){return file("endpointsYamlFile","map_id: map_test\nendpoints:\n  EP_START: {x: -2.056, y: -1.79, yaw: 2.757, frame_id: map, endpoint_type: WAYPOINT}\n");}
  static MockMultipartFile zs(){return file("zonesYamlFile","map_id: map_test\nzones: {}\n");}
- Long mapId(Long houseId){return maps.findByHouseHouseId(houseId).orElseThrow().getMapId();}
+ Long mapId(Long houseId){return maps.findByHouseHouseIdOrderByMapId(houseId).getFirst().getMapId();}
  MapView imported(){return service.importMap(owner,hid,"Map test",pgm(),yaml(),eps(),zs());}
  List<Point> rectangle(double x,double y,double w,double h){return List.of(point(x,y),point(x+w,y),point(x+w,y+h),point(x,y+h));}
  static Point point(double x,double y){return new Point(BigDecimal.valueOf(x),BigDecimal.valueOf(y));}
@@ -71,7 +71,7 @@ class MappingIntegrationTest {
    var map=imported();assertThat(map.status()).isEqualTo("READY");
    var endpoint=service.endpoints(owner,mapId(hid)).getFirst();assertThat(endpoint.x()).isEqualByComparingTo("-2.056");
    assertThat(endpoint.yaw()).isEqualByComparingTo("2.757");
-   var row=maps.findByHouseHouseId(hid).orElseThrow();
+   var row=maps.findByHouseHouseIdOrderByMapId(hid).getFirst();
    assertThat(storage.read(row.getBundleKey(),"endpoints.yaml")).isEqualTo(eps().getBytes());
    mvc.perform(get("/api/maps/"+mapId(hid)+"/image").header("Authorization","Bearer "+jwt.issue(member)))
      .andExpect(status().isOk()).andExpect(content().contentType("image/png")).andExpect(header().string("Cache-Control","no-store"));
@@ -79,7 +79,7 @@ class MappingIntegrationTest {
      .andExpect(jsonPath("$.data.bundleKey").doesNotExist()).andExpect(jsonPath("$.data.robotMapKey").value("map_test"));
  }
  @Test void existingMapCannotBeReplacedAndOnlyNameCanChange() {
-   var a=imported();fails(this::imported,"MAP_ALREADY_EXISTS");
+   var a=imported();fails(this::imported,"MAP_KEY_EXISTS");
    var b=service.rename(owner,mapId(hid),new MapWrite("Tên mới"));
    assertThat(b.mapId()).isEqualTo(a.mapId());assertThat(b.resolution()).isEqualByComparingTo(a.resolution());
  }
@@ -214,19 +214,19 @@ class MappingIntegrationTest {
    try(var zip=new ZipInputStream(new ByteArrayInputStream(archive))){for(var entry=zip.getNextEntry();entry!=null;entry=zip.getNextEntry())contents.put(entry.getName(),zip.readAllBytes());}
    assertThat(contents.keySet()).containsExactlyInAnyOrder("endpoints.yaml","zones.yaml");
    var exported=parser.yaml(contents.get("endpoints.yaml"));assertThat(exported.get("map_id")).isEqualTo("map_test");
-   var row=maps.findByHouseHouseId(hid).orElseThrow();assertThat(storage.read(row.getBundleKey(),"endpoints.yaml")).isEqualTo(eps().getBytes());
+   var row=maps.findByHouseHouseIdOrderByMapId(hid).getFirst();assertThat(storage.read(row.getBundleKey(),"endpoints.yaml")).isEqualTo(eps().getBytes());
  }
  @Test void importRejectsInvalidBundleAndDoesNotPersistPartialData(){
    var overlap=file("zonesYamlFile","map_id: map_test\nzones:\n  A: {zone_type: KEEP_OUT, polygon: [{x: 0,y: 0},{x: 3,y: 0},{x: 3,y: 3},{x: 0,y: 3}]}\n  B: {zone_type: KEEP_OUT, polygon: [{x: 1,y: 1},{x: 2,y: 1},{x: 2,y: 2},{x: 1,y: 2}]}\n");
    fails(()->service.importMap(owner,hid,"Bad",pgm(),yaml(),eps(),overlap),"ZONE_OVERLAP");
-   assertThat(maps.findByHouseHouseId(hid)).isEmpty();
+   assertThat(maps.findByHouseHouseIdOrderByMapId(hid)).isEmpty();
    fails(()->service.importMap(owner,hid,"Bad",pgm(),yaml(),eps(),file("zonesYamlFile","map_id: other\nzones: {}")),"INVALID_MAP_METADATA");
  }
  @Test void metadataFailureRollsBackFileBundle() throws Exception {
    long count;try(var entries=Files.list(STORAGE)){count=entries.count();}
    doThrow(new org.springframework.dao.DataIntegrityViolationException("fixture failure")).when(maps).saveAndFlush(any(RobotMap.class));
    assertThatThrownBy(this::imported).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
-   assertThat(maps.findByHouseHouseId(hid)).isEmpty();
+   assertThat(maps.findByHouseHouseIdOrderByMapId(hid)).isEmpty();
    try(var entries=Files.list(STORAGE)){assertThat(entries.count()).isEqualTo(count);}
  }
  @Test void concurrentImportsCreateOnlyOneMap() throws Exception {
@@ -239,7 +239,9 @@ class MappingIntegrationTest {
  }
  @Test void zoneReferencesAreProtected() {
    var m=imported();var z=service.addZone(owner,mapId(hid),zone("Z",rectangle(0,0,1,1),false));
-   jdbc.update("insert into robot(house_id,robot_name,current_map_id,current_zone_id) values (?,?,?,?)",hid,"Fixture",m.mapId(),z.zoneId());
+   // Legacy robot.current_zone_id is unmapped but keeps its PostgreSQL foreign key; mirror it here.
+   jdbc.execute("alter table robot add column if not exists current_zone_id bigint references zone(zone_id)");
+   jdbc.update("insert into robot(house_id,robot_name,current_zone_id) values (?,?,?)",hid,"Fixture",z.zoneId());
    fails(()->service.deleteZone(owner,mapId(hid),z.zoneId()),"RESOURCE_IN_USE");
  }
  @Test void httpMultipartValidationAndBinaryContract() throws Exception {
@@ -252,7 +254,7 @@ class MappingIntegrationTest {
      .contentType("application/json").content("{}")).andExpect(status().isBadRequest());
  }
  @Test void bundleRemainsUntilExplicitDeletion() throws Exception {
-   imported();var row=maps.findByHouseHouseId(hid).orElseThrow();
+   imported();var row=maps.findByHouseHouseIdOrderByMapId(hid).getFirst();
    assertThat(STORAGE.resolve(row.getBundleKey())).exists();
  }
  @Test void oversizedAndTraversalMetadataFilesAreRejectedBeforePersistence() throws Exception {
@@ -260,7 +262,7 @@ class MappingIntegrationTest {
    fails(()->service.importMap(owner,hid,"Bad",huge,yaml(),eps(),zs()),"FILE_TOO_LARGE");
    var unsafe=file("mapYamlFile",new String(yaml().getBytes(),StandardCharsets.UTF_8).replace("map.pgm","../../secret.pgm"));
    fails(()->service.importMap(owner,hid,"Bad",pgm(),unsafe,eps(),zs()),"INVALID_MAP_METADATA");
-   assertThat(maps.findByHouseHouseId(hid)).isEmpty();
+   assertThat(maps.findByHouseHouseIdOrderByMapId(hid)).isEmpty();
  }
  @Test void mapRoutesUseMapIdentityAndAuthorizeThroughItsHouse() throws Exception {
    var m=imported();var base="/api/maps/"+m.mapId();

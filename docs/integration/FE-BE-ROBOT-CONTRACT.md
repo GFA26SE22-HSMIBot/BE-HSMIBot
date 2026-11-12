@@ -677,6 +677,39 @@ Trạng thái không xác định luôn **fail-closed**: Gateway restart khi cò
 
 Endpoint thứ ba ở ví dụ: cả hai lần đọc lỗi nên toàn `null`. Sau `PATROL_ZONE` có thể đặt `CHECK_IF` `person_detected EQ true` → `PUSH_ALERT` (kiểm chứng offline: `MissionPatrolZoneIntegrationTest`).
 
+### E8. Direct Goal, Initial Pose và trạng thái localization (BE IMPLEMENTED 2026-11-10, offline)
+
+Hợp đồng đầy đủ (REST, MQTT `OPERATION`/`OPERATION_ACK`, telemetry `localization`): [navigation-ops-v1.md](navigation-ops-v1.md).
+
+- **Direct Goal** (`/api/houses/{houseId}/robots/{robotId}/navigation/goals`): Mission một bước `NAVIGATE/MOVE_TO_POINT` do BE tạo và start trong cùng transaction, nguồn là Workflow hệ thống ẩn `SYSTEM_DIRECT_GOAL` (một/House, `triggerType = DIRECT_GOAL`). Mọi quy tắc E6.1–E6.3 giữ nguyên: một `WORKFLOW`, `COMMAND_ACK` 60 s, `timeout_seconds` 1..600 (mặc định 600), CANCEL, `NAVIGATION_EXECUTION_TIMEOUT` ≠ `CANCELED_BY_BACKEND`. Không đổi MQTT hay Robot.
+- Kiểm tra BE trước khi tạo: Map READY đúng `mapId`, `originYaw = 0`, `x`,`y` trong raster (B3), ngoài Zone `KEEP_OUT` ACTIVE (biên tính là bên trong), không có Mission QUEUED/đang chạy, không có Teleop window. Robot vẫn kiểm tra ô FREE.
+- **Initial Pose / Confirm** (`/localization/initial-pose`, `/localization/confirm`, OWNER): topic mới `{prefix}/operations` (QoS 1, expiry 10 s) và `{prefix}/operation-acks`. Subscription `operation-acks` bị từ chối chỉ log cảnh báo, không chặn navigation. Publish `/initialpose` không làm localization READY.
+- `GET /api/robots/{id}/status` có thêm `localization` (null khi telemetry không có khóa; object field null + `live=false` khi Robot gửi `localization: null`).
+- Robot (Gateway `operations`, telemetry `localization`) là PR riêng; schema `mqtt-v2.schema.json` do Robot sở hữu, sẽ đồng bộ sau.
+
+### E9. Mapping Studio — mode, SLAM preview, lưu/áp dụng map (BE IMPLEMENTED 2026-11-10, offline)
+
+Hợp đồng đầy đủ: [mapping-studio-v1.md](mapping-studio-v1.md). Không có migration; mọi trạng thái mới chỉ nằm trong bộ nhớ.
+
+- **Telemetry `mode`** (tùy chọn, `null` hợp lệ): `mode` NAVIGATION|MAPPING, `state` ACTIVE|SWITCHING|FAILED, `activeMap`/`previousMap` stem hoặc null, `maps` ≤ 32 stem không trùng, `lastRequestId` UUID chữ thường hoặc null, `lastResult` `[A-Z0-9_]{1,80}` hoặc null, `ageMs` 0..60000. Sai một field → bỏ cả mẫu. `GET /api/robots/{id}/status`, `/api/houses/{h}/robots/status` và các event `robot.*` có thêm `mode` (+ `live`); đổi `mode` phát `robot.status.changed`.
+- **Chặn theo mode:** Mission start, Direct Goal, Initial Pose và Confirm trả 409 `ROBOT_MODE_MAPPING` khi telemetry **còn mới** báo `mode = MAPPING` hoặc `state = SWITCHING`. Robot cũ (không có khóa), `mode: null` hoặc telemetry cũ → coi như NAVIGATION. Hàng đợi Mission giữ QUEUED (không bị FAILED) trong lúc Mapping.
+- **REST (OWNER cho POST, thành viên ACTIVE cho GET)** dưới `/api/houses/{h}/robots/{r}`: `mapping/start` (409 `ROBOT_BUSY` khi có Mission QUEUED/đang chạy, `TELEOP_ACTIVE`, `ROBOT_MODE_MAPPING`), `mapping/stop` (thêm 409 `ROBOT_MODE_NAVIGATION`), `mapping/save {name}` (không kiểm Teleop), `maps/apply {name}` (409 `MAP_NOT_FOUND` khi danh mục telemetry < 32 tên không chứa name), `maps/rollback` (409 `NO_PREVIOUS_MAP` khi telemetry không có previousMap). `name` = `^[a-z][a-z0-9_]{2,47}$`, sai → 400 `MAP_NAME_INVALID`. Tất cả trả 202 `LocalizationRequestView` và dùng chung registry với `GET .../localization/requests/{requestId}`; kết quả cuối báo qua telemetry `mode.lastResult`.
+- `GET mapping/status` → `{robotId, mode, preview{sequence,resolution,originX,originY,width,height,receivedAt,ageMs}|null, houseMap{mapId,robotMapKey,status}|null, mapMismatch}`; `GET mapping/preview` → PNG `no-store` (404 `MAPPING_PREVIEW_NOT_FOUND`); `GET mapping/saved-maps` → 3 bundle mới nhất `{name,width,height,resolution,originX,originY,receivedAt}`.
+- **Gateway ingest** (`X-Robot-Gateway-Key`, Robot MQTT đã cấu hình, `Content-Type: image/x-portable-graymap`, PGM P5 8-bit ≤ 4 MiB, 1..2048 px khớp query): `POST /api/gateway/robots/{r}/mapping/preview` và `/mapping/saved-maps/{name}` → 204; 400 `MAPPING_PREVIEW_INVALID`, 401, 403 `GATEWAY_ROBOT_MISMATCH`, 409 `MAPPING_PREVIEW_STALE` (sequence ≤ bản đã lưu; gửi lại đúng bundle cũ → 204).
+- **Promote** `POST mapping/saved-maps/{name}/promote` (OWNER): không có Mission QUEUED/đang chạy trong House → xóa Map cũ bằng đúng quy tắc `DELETE /api/maps/{id}` (409 `MAP_IN_USE` giữ nguyên khi còn Zone/Endpoint/Group, Robot gán `current_map_id` hoặc lịch sử) → import bundle qua importer hiện có (map YAML sinh tự động, endpoints/zones rỗng, `robotMapKey = mapName = name`) trong **một transaction**; Robot chưa có Map được gán Map mới. Thực tế: phải xóa Zone/Endpoint/Group và bỏ gán Robot (PATCH status INACTIVE + `detachInactiveRobots=true`) trước.
+- Sau Apply Map: START bị cất đi; phải promote/import để Map của House khớp (`mapMismatch=false`), rồi Initial Pose + "Save as START" → `START_SAVED` → Confirm.
+- *Đã thay bởi E10 (Multi-Map):* promote/register không còn xóa Map; `maps/apply`/`maps/rollback` theo Robot ủy quyền cho kích hoạt Map của House.
+
+### E10. Multi-Map per House — Active Map, kích hoạt có xác nhận (BE IMPLEMENTED 2026-11-10, offline)
+
+Hợp đồng: [multi-map-v1.md](multi-map-v1.md) (mục 5 là ghi chú Backend và JSON). Migration V63 (chưa áp dụng DB thật).
+
+- House có nhiều Map và một **Active Map** (`house.active_map_id`, `previous_active_map_id`); Robot chỉ thuộc House. Zone/Endpoint/Group theo Map, cùng key (`EP_0001`) được phép trên hai Map. Workflow có `mapId` (NAVIGATE tra key trên Map đó).
+- REST: `GET /api/houses/{h}/maps`, `GET .../maps/active` (404 `ACTIVE_MAP_NOT_SET`), `GET .../maps/activation`, OWNER `POST .../maps/{mapId}/activate` và `POST .../maps/rollback` (202 khi gửi `APPLY_MAP {name, imageSha256}`, 200 khi House chưa có Robot). Import thêm Map (409 `MAP_KEY_EXISTS`); `DELETE /api/maps/{id}` từ chối Active Map (409 `MAP_ACTIVE`).
+- Cổng kích hoạt (409): `ROBOT_BUSY` (QUEUED/đang chạy/RECONCILING, kể cả Direct Goal), `TELEOP_ACTIVE`, `ROBOT_MODE_MAPPING`, `MAP_NOT_READY`, `MAP_HASH_UNKNOWN`, `MAP_ALREADY_ACTIVE`, `ACTIVATION_PENDING`; 503 `ROBOT_OPERATION_UNAVAILABLE`. Active Map chỉ đổi khi telemetry `mode` báo cùng `lastRequestId`, `MAP_APPLIED`, đúng `activeMap` và `activeMapSha256`; lỗi/180 giây không xác nhận → giữ Map cũ.
+- Runtime: Mission start, Direct Goal, Initial Pose → 409 `ACTIVE_MAP_NOT_SET`, `ROBOT_MAP_MISMATCH` (telemetry còn mới báo map/hash khác), Mission có Workflow gắn Map khác → 409 `WORKFLOW_MAP_NOT_ACTIVE` trước khi gửi WORKFLOW; `mapId` của Direct Goal/Initial Pose phải là Active Map (`MAP_MISMATCH`).
+- Telemetry `mode.activeMapSha256` (64 hex chữ thường hoặc null) là khóa tùy chọn; Robot cũ không gửi vẫn hợp lệ nhưng không thể xác nhận kích hoạt.
+
 ---
 
 ## F. World Model của Robot
@@ -1126,10 +1159,18 @@ Input các action khác (snake_case trên wire): WAIT `{duration_seconds:1}`; RE
  "pose":{"frameId":"map","x":1.70,"y":0.60,"yaw":0.0,"ageMs":120},
  "batteryMillivolts":7900,
  "navigation":{"armed":false,"faulted":false,"graphReady":true},
- "plan":{"frameId":"map","ageMs":300,"points":[[1.70,0.60],[1.72,0.66]]}}
+ "plan":{"frameId":"map","ageMs":300,"points":[[1.70,0.60],[1.72,0.66]]},
+ "teleop":{"maxLinearSpeed":0.20,"maxAngularSpeed":0.50}}
 ```
 
-`pose`, `batteryMillivolts`, `navigation` bắt buộc có key nhưng có thể `null`; `plan` và `environment` tùy chọn (`plan`: 2..32 điểm `[x,y]`). Pose lấy từ `/amcl_pose`, plan từ `/plan`.
+`pose`, `batteryMillivolts`, `navigation` bắt buộc có key nhưng có thể `null`; `plan`, `environment`,
+`localization`, `mode` và `teleop` tùy chọn (`plan`: 2..32 điểm `[x,y]`). Pose lấy từ `/amcl_pose`, plan từ `/plan`.
+
+`teleop` (IMPLEMENTED) — trần vận tốc Gateway **thực sự** chấp nhận, để FE đặt biên slider đúng thay vì đoán:
+`{"maxLinearSpeed":0.20,"maxAngularSpeed":0.50}`. Cả hai là number `0 ≤ v ≤ 0.5`, **không** nullable, và object
+phải có đúng hai key. `maxLinearSpeed = 0` = Robot từ chối Teleop (FE disable D-Pad kèm lý do). **Không có key**
+= Robot cũ; FE giữ mặc định 0,20 chứ không dùng trần cơ khí 0,50. Chỉ để hiển thị — Gateway vẫn là nơi enforce.
+Xem §I3 "Trần vận tốc báo ngược về FE".
 
 `environment` (BE validation IMPLEMENTED; Robot publisher **chưa**) — một dòng Arduino, đủ cả 5 key khi object có mặt: `{"ageMs":420,"mq2RawAdc":213,"mq135RawAdc":198,"temperatureC":27.4,"humidityPct":61.0}`. `ageMs` int 0..60000 không null; bốn sensor nullable với bound `mq2RawAdc`/`mq135RawAdc` int 0..65535 (bound của output `READ_ENVIRONMENT` v2; phần cứng Mega thực tế 10 bit 0..1023 theo `app.house.sensors.metrics.*`), `temperatureC` −50..150, `humidityPct` 0..100. **Không có key** = Robot không có nguồn môi trường; `null` = có nguồn nhưng không có mẫu dùng được; cả hai đều không làm hỏng robot status. Mọi tổ hợp có/không `plan` và `environment` đều hợp lệ. Hợp đồng đầy đủ: [environment-telemetry-v1.md](environment-telemetry-v1.md).
 
@@ -1200,17 +1241,38 @@ Giới hạn vận tốc (`linear.x`):
 
 | Lớp | Giá trị | Ghi chú |
 |---|---|---|
-| FE slider | 0,05–0,20 m/s | Trần vận hành; mặc định khởi tạo 0,15 m/s (kéo về 0,10 cho lần kiểm thử motor đầu tiên) |
+| FE slider | 0,05 m/s → trần Robot báo về | Mặc định khởi tạo 0,15 m/s. Biên trên **không hardcode**: lấy từ `RobotStatus.teleop.maxLinearSpeed`; Robot không báo → giữ 0,20 (mặc định Gateway), không bao giờ lấy 0,50 |
 | BE `TeleopRequest` + `TeleopService` | ±0,50 m/s | Trần cơ khí (hard ceiling) |
 | Gateway `validate_teleop` | ±0,50 m/s | Trần cơ khí |
-| Gateway `FullRos.teleop` | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Từ chối mẫu vượt giới hạn cấu hình |
+| Gateway `FullRos.teleop` | `full_protocol.max_linear_speed()` (`HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20) | Từ chối mẫu vượt giới hạn cấu hình |
 | `velocity_smoother` | ±0,50 m/s | Trần cơ khí, đối xứng |
 | `NavigationGate` (motor bridge) | `HSMIBOT_MAX_LINEAR_SPEED`, mặc định 0,20 | Clamp mọi lệnh motor, kể cả Nav2 |
-| Nav2 `FollowPath` (DWB) | 0,20 m/s | Chỉ áp cho Mission |
+| Nav2 `FollowPath` (DWB) | 0,20 m/s; profile opt-in `speed_0_30` → 0,30 | Chỉ áp cho Mission |
 
-`angular.z` giới hạn ±0,50 rad/s ở mọi lớp. Nâng trần vận hành lên 0,50 m/s **chỉ** sau khi có số đo
-motor/encoder thực tế; `HSMIBOT_MAX_LINEAR_SPEED` nhận giá trị trong `[0.05, 0.5]` và process từ chối khởi
-động nếu ngoài khoảng.
+`angular.z` giới hạn ±0,50 rad/s ở mọi lớp và **độc lập** với profile tuyến tính. `HSMIBOT_MAX_LINEAR_SPEED`
+nhận giá trị trong `[0.05, 0.5]`; motor bridge từ chối khởi động nếu ngoài khoảng, Gateway và telemetry coi
+giá trị ngoài khoảng là `0.0` (từ chối Teleop) thay vì âm thầm rơi về mặc định.
+
+#### Trần vận tốc báo ngược về FE (opt-in 0,30 m/s)
+
+Trần vận hành là **một nguồn duy nhất**: `HSMIBOT_MAX_LINEAR_SPEED` trong `/etc/hsmibot-full/bringup.env`.
+`ops/bringup/hsmibot-containers.sh` truyền biến này vào **cả** container Gateway (nơi enforce) và container
+telemetry (nơi báo cáo), nên FE không thể hiển thị mức mà Gateway sẽ từ chối.
+
+- Robot: telemetry thêm khóa **tùy chọn** `teleop: {maxLinearSpeed, maxAngularSpeed}` (đọc qua
+  `full_protocol.max_linear_speed()`, cùng hàm Gateway dùng để enforce). `maxLinearSpeed = 0` nghĩa là Robot
+  **từ chối** Teleop.
+- BE: `MqttContract.telemetry` nhận `teleop` trong `TELEMETRY_OPTIONAL` (0 ≤ cả hai trần ≤ 0,5; thiếu khóa
+  vẫn hợp lệ cho Robot cũ) và phơi ra `RobotStatus.teleop` (`RobotTeleopLimits`).
+- FE: `effectiveLinearMax()` đặt biên slider; `maxLinearSpeed = 0` disable D-Pad kèm lý do. Gateway vẫn là
+  nơi enforce — vượt trần bị **từ chối** (ACK `TELEOP_NOT_READY`), không clamp im lặng.
+
+**Thứ tự deploy**: Backend trước Robot. Backend cũ từ chối toàn bộ telemetry có khóa `teleop`
+(`additionalProperties: false` trong `mqtt-v2.schema.json`).
+
+Bật 0,30 m/s cần cả hai: `HSMIBOT_MAX_LINEAR_SPEED=0.30` **và** `HSMIBOT_SPEED_PROFILE=speed_0_30` cho Nav2.
+Chỉ đặt `HSMIBOT_MAX_LINEAR_SPEED` sẽ nâng trần Teleop/motor nhưng không đổi DWB. Nâng trần vận hành **chỉ**
+sau khi có số đo motor/encoder thực tế.
 
 ### I4. Tương thích & rủi ro
 

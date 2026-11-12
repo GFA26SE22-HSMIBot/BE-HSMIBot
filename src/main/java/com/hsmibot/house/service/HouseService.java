@@ -24,11 +24,12 @@ public class HouseService {
  private final FaceProfileRepository profiles;
  private final SensorCatalog catalog;
  private final Clock clock;
+ private final com.hsmibot.robot.service.TeleopService teleop;
  public HouseService(HouseAccess access,HouseRepository houses,HouseMemberRepository members,
    AwayModeRepository away,SensorThresholdRepository thresholds,HouseInvitationRepository invitations,
-   FaceProfileRepository profiles,SensorCatalog catalog,Clock clock) {
+   FaceProfileRepository profiles,SensorCatalog catalog,Clock clock,com.hsmibot.robot.service.TeleopService teleop) {
    this.access=access;this.houses=houses;this.members=members;this.away=away;this.thresholds=thresholds;
-   this.invitations=invitations;this.profiles=profiles;this.catalog=catalog;this.clock=clock;
+   this.invitations=invitations;this.profiles=profiles;this.catalog=catalog;this.clock=clock;this.teleop=teleop;
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
  public Detail create(Long id,HouseWrite body) {
@@ -92,6 +93,7 @@ public class HouseService {
    if(m.getRole()==MemberRole.OWNER) throw error(409,"HOUSE_OWNER_PROTECTED","Không được rời hoặc loại OWNER.");
    if(m.getStatus()==MemberStatus.ACTIVE) {
      m.setStatus(status);m.setEndedAt(clock.instant());m.setEndedBy(access.account(id));m.setUpdatedAt(now());members.save(m);
+     if(m.getAccount()!=null) teleop.accessRevoked(m.getAccount().getAccountId(),hid);
      profiles.findByHouseMemberHouseMemberId(m.getHouseMemberId()).ifPresent(p->{
        p.setStatus(FaceStatus.INACTIVE);p.setRequiresOwnerActivation(true);p.setUpdatedAt(now());profiles.save(p);
      });
