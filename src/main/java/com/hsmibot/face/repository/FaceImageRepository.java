@@ -6,6 +6,7 @@ import org.springframework.data.domain.*;
 import jakarta.persistence.LockModeType;
 import java.util.*;
 public interface FaceImageRepository extends JpaRepository<FaceImage,Long> {
+List<FaceImage> findByProfileFaceProfileId(Long profile);
 List<FaceImage> findByProfileFaceProfileIdAndStatusOrderByImageId(Long profile, ImageStatus status);
 long countByProfileFaceProfileIdAndStatus(Long profile, ImageStatus status);
 Optional<FaceImage> findByProfileFaceProfileIdAndImageId(Long profile, Long image);

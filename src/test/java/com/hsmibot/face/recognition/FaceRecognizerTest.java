@@ -86,6 +86,16 @@ class FaceRecognizerTest {
         for (var bad : List.of(ok.replace(FP, "short"), ok.replace("0.91", "1.5"), ok.replace(vector, "AAAA"), "[]", "{"))
             assertThatThrownBy(() -> client.parse(bad.getBytes())).as(bad).hasMessage("AI_UNAVAILABLE");
         assertThatThrownBy(() -> new FaceAiClient("http://ai.internal/v1?x", 1000, 1000, new JsonMapper())).isInstanceOf(IllegalStateException.class);
+        var enrolled = "{\"ok\":true,\"model\":{\"fingerprint\":\"" + FP + "\"},\"embeddings\":[\"" + vector + "\",\"" + vector + "\",\"" + vector + "\",\"" + vector + "\",\"" + vector + "\"]}";
+        var parsed = client.parseEnrollment(200, enrolled.getBytes());
+        assertThat(parsed.embeddings()).hasSize(5);
+        assertThat(parsed.fingerprint()).isEqualTo(FP);
+        var rejected = "{\"ok\":false,\"slot\":1,\"code\":\"FACE_NOT_FRONTAL\",\"message\":\"Ảnh 1: ảnh gốc phải chính diện, nhìn thẳng.\"}";
+        assertThatThrownBy(() -> client.parseEnrollment(400, rejected.getBytes()))
+                .isInstanceOf(FaceAiClient.RejectedException.class)
+                .hasMessageContaining("Ảnh 1");
+        assertThatThrownBy(() -> client.parseEnrollment(400, "{\"ok\":false,\"slot\":1,\"code\":\"OTHER\",\"message\":\"Ảnh 1: không rõ.\"}".getBytes()))
+                .isInstanceOf(FaceAiClient.UnavailableException.class);
     }
 
     @Test void evidenceOutputIsAdditiveAndStrict() {

@@ -24,6 +24,24 @@ public class FaceAiClient {
     public static final int EMBEDDING_SIZE = 512;
     public record Face(List<Integer> bbox, double score, boolean usable, double quality, List<String> reasons, float[] embedding) {}
     public record Analysis(String fingerprint, int width, int height, List<Face> faces) {}
+    /** Five L2-normalized enrollment vectors for the exact model fingerprint that produced them. */
+    public record Enrollment(String fingerprint, List<float[]> embeddings) {}
+    /** A registration photo failed a published rule. The message is safe to show. */
+    public static class RejectedException extends RuntimeException {
+        private final String code;
+        private final int slot;
+        public RejectedException(String code, int slot, String message) {
+            super(message);
+            this.code = code;
+            this.slot = slot;
+        }
+        public String code() { return code; }
+        public int slot() { return slot; }
+    }
+    private static final java.util.Set<String> ENROLLMENT_CODES = java.util.Set.of(
+            "FACE_ENROLLMENT_COUNT", "FACE_IMAGE_INVALID", "FACE_COUNT_INVALID", "FACE_DET_SCORE_LOW",
+            "FACE_TOO_SMALL", "FACE_BLURRY", "FACE_LANDMARKS_INVALID", "FACE_NOT_FRONTAL",
+            "FACE_ANGLE_MISSING", "FACE_IDENTITY_MISMATCH", "FACE_DUPLICATE", "FACE_EMBEDDING_INVALID");
     /** The service is not configured, unreachable or answered outside its contract; never an identity result. */
     public static class UnavailableException extends RuntimeException {
         public UnavailableException(String code) { super(code); }
@@ -52,7 +70,11 @@ public class FaceAiClient {
         var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectMs)).build());
         factory.setReadTimeout(Duration.ofMillis(readMs));
         this.client = RestClient.builder().requestFactory(factory).build();
+        var enrollFactory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectMs)).build());
+        enrollFactory.setReadTimeout(Duration.ofMillis(Math.max(readMs, 60_000)));
+        this.enrollClient = RestClient.builder().requestFactory(enrollFactory).build();
     }
+    private final RestClient enrollClient;
 
     public boolean configured() { return !baseUrl.isEmpty(); }
 
@@ -69,6 +91,66 @@ public class FaceAiClient {
             throw new UnavailableException("AI_UNAVAILABLE");
         }
         return parse(body);
+    }
+
+    /** Five JPEG/PNG payloads already normalized by storage. Identity rules run in the AI service. */
+    public Enrollment enroll(List<byte[]> images) {
+        if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
+        if (images == null || images.size() != 5 || images.stream().anyMatch(image -> image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES))
+            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0, "Cần đúng 5 ảnh JPEG hoặc PNG, mỗi ảnh tối đa 5MB.");
+        var root = json.createObjectNode();
+        var array = root.putArray("images");
+        for (byte[] image : images) array.add(Base64.getEncoder().encodeToString(image));
+        byte[] payload;
+        try {
+            payload = json.writeValueAsBytes(root);
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+        int status;
+        byte[] body;
+        try {
+            var exchanged = enrollClient.post().uri(baseUrl + "/v1/faces/enroll")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (!token.isEmpty()) exchanged.header("Authorization", "Bearer " + token);
+            var response = exchanged.body(payload).exchange((request, clientResponse) -> {
+                var bytes = clientResponse.getBody().readNBytes(8_000_000);
+                return Map.entry(clientResponse.getStatusCode().value(), bytes);
+            });
+            status = response.getKey();
+            body = response.getValue();
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+        return parseEnrollment(status, body);
+    }
+
+    Enrollment parseEnrollment(int status, byte[] body) {
+        try {
+            var node = json.readTree(body);
+            if (node.path("ok").asBoolean(false) && status == 200) {
+                var fingerprint = node.path("model").path("fingerprint").asText("");
+                var encoded = node.path("embeddings");
+                if (!fingerprint.matches("[0-9a-f]{16,64}") || !encoded.isArray() || encoded.size() != 5)
+                    throw new IllegalArgumentException();
+                var vectors = new ArrayList<float[]>();
+                for (var item : encoded) vectors.add(decode(Base64.getDecoder().decode(item.asText())));
+                return new Enrollment(fingerprint, List.copyOf(vectors));
+            }
+            var code = node.path("code").asText("");
+            var message = node.path("message").asText("");
+            int slot = node.path("slot").asInt(-1);
+            if ((status == 400 || status == 200) && ENROLLMENT_CODES.contains(code) && slot >= 0 && slot <= 5 && safeText(message))
+                throw new RejectedException(code, slot, message);
+        } catch (RejectedException rejected) {
+            throw rejected;
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+        throw new UnavailableException("AI_UNAVAILABLE");
+    }
+    private static boolean safeText(String message) {
+        return message != null && message.length() >= 8 && message.length() <= 200 && message.chars().allMatch(ch -> ch >= 0x20);
     }
 
     Analysis parse(byte[] body) {
