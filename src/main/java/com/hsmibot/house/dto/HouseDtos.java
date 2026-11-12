@@ -62,12 +62,17 @@ public final class HouseDtos {
         @Schema(description="Trạng thái nghiệp vụ; không phải kết quả gửi SMTP") InvitationStatus status,
         @Schema(description="Kết quả gửi SMTP, không bảo đảm mail đã đến hộp thư") DeliveryStatus emailDeliveryStatus,
         @Schema(description="Hết hạn sau 7 ngày, UTC") Instant expiresAt,
-        @Schema(description="Thời điểm chấp nhận",nullable=true) Instant acceptedAt) {
-        public static InvitationView of(HouseInvitation i,Instant now) { return new InvitationView(
+        @Schema(description="Thời điểm chấp nhận",nullable=true) Instant acceptedAt,
+        @Schema(description="Email người mời, nếu có",nullable=true) String invitedByEmail,
+        @Schema(description="Tên người mời, nếu có",nullable=true) String inviterName) {
+        public static InvitationView of(HouseInvitation i,Instant now) {
+            String byEmail = i.getInvitedBy() != null && i.getInvitedBy().getAccount() != null ? i.getInvitedBy().getAccount().getEmail() : null;
+            String byName = i.getInvitedBy() != null ? i.getInvitedBy().getDisplayName() : null;
+            return new InvitationView(
             i.getInvitationId(),i.getHouse().getHouseId(),i.getHouse().getHouseName(),i.getInvitedEmail(),
             i.getTargetMember()==null?null:i.getTargetMember().getHouseMemberId(),
             i.getStatus()==InvitationStatus.PENDING&&!i.getExpiresAt().isAfter(now)?InvitationStatus.EXPIRED:i.getStatus(),
-            i.getEmailDeliveryStatus(),i.getExpiresAt(),i.getAcceptedAt()); }
+            i.getEmailDeliveryStatus(),i.getExpiresAt(),i.getAcceptedAt(),byEmail,byName); }
     }
     @Schema(name="InvitationAccepted")
     public record Accepted(@Schema(description="Lời mời đã sử dụng") InvitationView invitation,
