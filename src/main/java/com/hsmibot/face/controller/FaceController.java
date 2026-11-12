@@ -70,6 +70,19 @@ public class FaceController {
  })
  @PostMapping(value="/images", consumes="multipart/form-data")
  public ResponseEntity<ApiResponse<ImageView>> uploadFaceImage(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID nhà; quyền được tra từ membership trong database",example="10") @PathVariable Long houseId, @Parameter(description="ID thành viên phải thuộc nhà",example="100") @PathVariable Long memberId, @Parameter(description="Ảnh JPEG/PNG; không tin MIME hoặc tên file") @RequestPart("file") org.springframework.web.multipart.MultipartFile file) { return ResponseEntity.status(201).body(ApiResponse.of(service.upload(id(jwt),houseId,memberId,file))); }
+ @Operation(operationId="enrollFaceProfile",summary="Đăng ký 5 ảnh khuôn mặt đã kiểm tra")
+ @ApiResponses({
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Năm ảnh hợp lệ đã thay bộ ảnh cũ",useReturnTypeSchema=true),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="FACE_ENROLLMENT_COUNT, FACE_NOT_FRONTAL, FACE_BLURRY, FACE_IDENTITY_MISMATCH, FACE_DUPLICATE hoặc lỗi ảnh khác",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"FACE_NOT_FRONTAL\",\"message\":\"Ảnh 1: ảnh gốc phải chính diện, nhìn thẳng.\",\"fieldErrors\":{}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="FACE_AI_UNAVAILABLE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"FACE_AI_UNAVAILABLE\",\"message\":\"Chưa kiểm tra được khuôn mặt. Hãy thử lại.\",\"fieldErrors\":{}}")))
+ })
+ @PostMapping(value="/enrollment", consumes="multipart/form-data")
+ public ApiResponse<ProfileView> enrollFaceProfile(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @PathVariable Long houseId, @PathVariable Long memberId,
+   @RequestPart("slot1") org.springframework.web.multipart.MultipartFile slot1, @RequestPart("slot2") org.springframework.web.multipart.MultipartFile slot2,
+   @RequestPart("slot3") org.springframework.web.multipart.MultipartFile slot3, @RequestPart("slot4") org.springframework.web.multipart.MultipartFile slot4,
+   @RequestPart("slot5") org.springframework.web.multipart.MultipartFile slot5) {
+   return ApiResponse.of(service.enroll(id(jwt), houseId, memberId, java.util.List.of(slot1, slot2, slot3, slot4, slot5)));
+ }
  @Operation(operationId="downloadFaceImage",summary="Tải ảnh riêng tư")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Bytes ảnh riêng tư",content={@Content(mediaType="image/jpeg",schema=@Schema(type="string",format="binary")),@Content(mediaType="image/png",schema=@Schema(type="string",format="binary"))}),

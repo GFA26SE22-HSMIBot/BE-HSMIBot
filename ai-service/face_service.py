@@ -24,9 +24,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import face_enrollment as enroll
 import face_image_quality as fq
 
 MAX_BYTES = 8 * 1024 * 1024
+MAX_ENROLL_BYTES = 40 * 1024 * 1024
 MAX_PIXELS = 25_000_000
 MAX_FACES = 20
 TYPES = ('image/jpeg', 'image/png')
@@ -164,6 +166,46 @@ def analyze(engine, image):
     return {'model': engine.model, 'image': {'width': int(image.shape[1]), 'height': int(image.shape[0])}, 'faces': faces}
 
 
+def enroll_images(engine, payloads):
+    """Fail-fast registration of five photos. Embeddings are the loaded recognizer, L2-normalized."""
+    if len(payloads) != enroll.SLOT_COUNT:
+        return enroll._fail(0, 'FACE_ENROLLMENT_COUNT', 'cần đúng %d ảnh.' % enroll.SLOT_COUNT)
+    measured = []
+    for slot, payload in enumerate(payloads, start=1):
+        try:
+            image = enroll.transpose_bgr(decode_image(payload), enroll.jpeg_orientation(payload))
+        except ValueError as exc:
+            code = str(exc)
+            text = 'không giải mã được ảnh.' if code == 'IMAGE_UNDECODABLE' else 'ảnh vượt quá kích thước cho phép.'
+            return enroll._fail(slot, 'FACE_IMAGE_INVALID', text)
+        try:
+            faces = engine.detect(image)
+        except (ValueError, cv2.error):
+            return enroll._fail(slot, 'FACE_COUNT_INVALID', 'không đọc được khuôn mặt.')
+        face = faces[0] if len(faces) == 1 else None
+        bbox = face['bbox'] if face else (0, 0, 0, 0)
+        try:
+            ratio = enroll.pose_ratio(face['landmarks']) if face else float('nan')
+            inside = enroll.landmarks_inside(face['landmarks'], image.shape[1], image.shape[0]) if face else False
+        except ValueError:
+            ratio, inside = float('nan'), False
+        sharpness = enroll.face_sharpness(image, bbox) if face else 0.0
+        rejected = enroll.reject_capture(slot, len(faces), float(face['confidence']) if face else 0.0,
+                                          bbox, sharpness, inside, ratio if face else float('nan'))
+        if rejected:
+            return rejected
+        try:
+            vector = engine.embed(align_face(image, face['landmarks']))
+        except (ValueError, cv2.error):
+            return enroll._fail(slot, 'FACE_EMBEDDING_INVALID', 'không trích xuất được vector khuôn mặt.')
+        measured.append({'slot': slot, 'pose_ratio': ratio, 'embedding': vector})
+    rejected = enroll.assess_set(measured)
+    if rejected:
+        return rejected
+    return {'ok': True, 'model': engine.model,
+            'embeddings': [encode_embedding(item['embedding']) for item in measured]}
+
+
 def decode_image(body):
     image = cv2.imdecode(np.frombuffer(body, dtype=np.uint8), cv2.IMREAD_COLOR)
     if image is None or image.size == 0:
@@ -195,6 +237,8 @@ def handler_for(engine):
             self._send(200, {'status': 'UP', 'model': engine.model})
 
         def do_POST(self):
+            if self.path == '/v1/faces/enroll':
+                return self._enroll()
             if self.path != '/v1/faces/analyze':
                 return self._send(404, {'error': 'NOT_FOUND'})
             if self.headers.get('Content-Type', '').split(';')[0].strip().lower() not in TYPES:
@@ -216,6 +260,31 @@ def handler_for(engine):
             except Exception as exc:  # inference failure: no partial identity data
                 log.error('Analysis failed: %s', type(exc).__name__)
                 self._send(500, {'error': 'ANALYSIS_FAILED'})
+
+        def _enroll(self):
+            if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+                return self._send(415, {'error': 'UNSUPPORTED_MEDIA_TYPE'})
+            try:
+                length = int(self.headers.get('Content-Length', ''))
+            except ValueError:
+                return self._send(411, {'error': 'LENGTH_REQUIRED'})
+            if not 0 < length <= MAX_ENROLL_BYTES:
+                self.close_connection = True
+                return self._send(413, {'error': 'PAYLOAD_TOO_LARGE'})
+            try:
+                document = json.loads(self.rfile.read(length))
+                images = document.get('images')
+                if not isinstance(images, list) or not all(isinstance(item, str) for item in images):
+                    raise ValueError('FACE_ENROLLMENT_COUNT')
+                payloads = [base64.b64decode(item, validate=True) for item in images]
+            except (ValueError, KeyError, json.JSONDecodeError):
+                return self._send(400, enroll._fail(0, 'FACE_ENROLLMENT_COUNT', 'cần đúng 5 ảnh JPEG hoặc PNG.'))
+            try:
+                result = enroll_images(engine, payloads)
+            except Exception as exc:
+                log.error('Enrollment failed: %s', type(exc).__name__)
+                return self._send(500, {'error': 'ANALYSIS_FAILED'})
+            self._send(200 if result.get('ok') else 400, result)
 
     return Handler
 

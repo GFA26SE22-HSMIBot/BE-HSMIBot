@@ -1,7 +1,9 @@
 package com.hsmibot.face.service;
 
+import com.hsmibot.common.api.ApiException;
 import com.hsmibot.face.entity.*;
 import com.hsmibot.face.dto.FaceDtos.*;
+import com.hsmibot.face.recognition.FaceAiClient;
 import com.hsmibot.face.repository.*;
 import com.hsmibot.house.entity.MemberRole;
 import com.hsmibot.house.service.*;
@@ -12,6 +14,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import java.time.*;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import static com.hsmibot.house.service.HouseAccess.error;
 
@@ -19,10 +23,12 @@ import static com.hsmibot.house.service.HouseAccess.error;
 public class FaceService {
  private final HouseAccess access;private final FaceProfileRepository profiles;
  private final FaceImageRepository images;
- private final PrivateFaceStorage storage;private final Clock clock;private final TransactionTemplate tx;
+ private final PrivateFaceStorage storage;private final FaceEmbeddingRepository embeddings;
+ private final FaceAiClient ai;private final Clock clock;private final TransactionTemplate tx;
  public FaceService(HouseAccess access,FaceProfileRepository profiles,FaceImageRepository images,
-   PrivateFaceStorage storage,Clock clock,PlatformTransactionManager manager) {
-   this.access=access;this.profiles=profiles;this.images=images;this.storage=storage;this.clock=clock;
+   PrivateFaceStorage storage,FaceEmbeddingRepository embeddings,FaceAiClient ai,Clock clock,PlatformTransactionManager manager) {
+   this.access=access;this.profiles=profiles;this.images=images;this.storage=storage;this.embeddings=embeddings;
+   this.ai=ai;this.clock=clock;
    tx=new TransactionTemplate(manager);
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
@@ -73,6 +79,75 @@ public class FaceService {
        try {storage.delete(key.get());} catch(IOException io) {
          failure.addSuppressed(io);
        }
+     }
+     throw failure;
+   }
+ }
+ /** Replaces the profile gallery with five photos that passed detection, pose and identity checks. */
+ public ProfileView enroll(Long id, Long hid, Long mid, List<MultipartFile> slots) {
+   if (slots == null || slots.size() != 5) throw error(400, "FACE_ENROLLMENT_COUNT", "Cần đúng 5 ảnh.");
+   var prepared = new ArrayList<PrivateFaceStorage.Prepared>();
+   for (int i = 0; i < slots.size(); i++) {
+     try {
+       prepared.add(storage.prepare(slots.get(i)));
+     } catch (ApiException failure) {
+       throw error(failure.status().value(), failure.code(), "Ảnh " + (i + 1) + ": " + failure.getMessage());
+     }
+   }
+   long profileId = tx.execute(status -> {
+     access.lock(hid); access.face(id, hid, mid); HouseService.active(access.target(hid, mid));
+     return profile(mid).getFaceProfileId();
+   });
+   FaceAiClient.Enrollment enrollment;
+   try {
+     enrollment = ai.enroll(prepared.stream().map(PrivateFaceStorage.Prepared::bytes).toList());
+   } catch (FaceAiClient.RejectedException rejected) {
+     throw error(400, rejected.code(), rejected.getMessage());
+   } catch (FaceAiClient.UnavailableException down) {
+     throw error(503, "FACE_AI_UNAVAILABLE", "Chưa kiểm tra được khuôn mặt. Hãy thử lại.");
+   }
+   var keys = new ArrayList<String>();
+   try {
+     for (var image : prepared) keys.add(storage.write(image, hid, mid, profileId));
+     var retired = new ArrayList<String>();
+     var saved = tx.execute(status -> {
+       access.lock(hid); access.face(id, hid, mid); HouseService.active(access.target(hid, mid));
+       var p = profile(mid);
+       if (!p.getFaceProfileId().equals(profileId)) throw error(409, "DATA_CONFLICT", "Hồ sơ khuôn mặt đã thay đổi.");
+       var old = images.findByProfileFaceProfileId(profileId);
+       old.forEach(image -> retired.add(image.getStorageKey()));
+       images.deleteAll(old);
+       images.flush();
+       var stored = new ArrayList<FaceImage>();
+       for (int i = 0; i < prepared.size(); i++) {
+         var image = new FaceImage();
+         var file = prepared.get(i);
+         image.setProfile(p); image.setStorageKey(keys.get(i)); image.setContentType(file.contentType());
+         image.setSizeBytes(file.bytes().length); image.setWidth(file.width()); image.setHeight(file.height());
+         image.setStatus(ImageStatus.AVAILABLE); image.setUploadedBy(access.account(id));
+         image.setCreatedAt(now()); image.setUpdatedAt(now());
+         stored.add(images.save(image));
+       }
+       images.flush();
+       for (int i = 0; i < stored.size(); i++) {
+         var row = new FaceEmbedding();
+         row.setFaceImageId(stored.get(i).getImageId());
+         row.setModelFingerprint(enrollment.fingerprint());
+         row.setStatus("READY");
+         row.setVector(FaceAiClient.encode(enrollment.embeddings().get(i)));
+         row.setCreatedAt(now());
+         embeddings.save(row);
+       }
+       p.setUpdatedAt(now());
+       return view(p);
+     });
+     for (String key : retired) {
+       try { storage.delete(key); } catch (IOException ignored) { }
+     }
+     return saved;
+   } catch (RuntimeException failure) {
+     for (String key : keys) {
+       try { storage.delete(key); } catch (IOException ignored) { }
      }
      throw failure;
    }
