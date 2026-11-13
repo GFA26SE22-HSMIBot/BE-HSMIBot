@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
+import java.time.temporal.ChronoUnit;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import static com.hsmibot.house.service.HouseAccess.error;
@@ -84,7 +85,7 @@ public class ConfigurationSyncService {
         var snapshot=new LinkedHashMap<String,Object>();
         snapshot.put("schemaVersion",1);snapshot.put("requestId",id);snapshot.put("robotId",robotId);
         snapshot.put("configVersion",map.getConfigurationVersion());snapshot.put("mapId",map.getMapId());snapshot.put("mapName",map.getMapName());
-        snapshot.put("generatedAt",clock.instant().toString());snapshot.put("configurationHash",ConfigurationDocuments.sha(documents.encode(definition)));
+        snapshot.put("generatedAt",clock.instant().truncatedTo(ChronoUnit.MILLIS).toString());snapshot.put("configurationHash",ConfigurationDocuments.sha(documents.encode(definition)));
         snapshot.put("configuration",definition);
         String raw=documents.encode(snapshot);
         if(raw.getBytes(StandardCharsets.UTF_8).length>2*1024*1024)throw error(409,"CONFIG_SNAPSHOT_TOO_LARGE","Snapshot vượt 2 MiB.");

@@ -73,6 +73,8 @@ class ConfigurationSyncIntegrationTest {
   var p=request();assertThat(sync.status(owner,house,robot).status()).isEqualTo("ROBOT_OFFLINE");assertThat(sync.request(owner,house,robot).requestId()).isEqualTo(p.requestId());
   var raw=sync.snapshot(robot,p.requestId());assertThat(ConfigurationDocuments.sha(raw)).isEqualTo(p.snapshotSha256());
   var data=json.readTree(raw);assertThat(data.path("configVersion").asLong()).isEqualTo(1);assertThat(data.path("configuration").path("map").path("imageSha256").asText()).hasSize(64);
+  // The Robot runs Python 3.10, whose fromisoformat reads 3 or 6 fractional digits, never Java's 9.
+  assertThat(data.path("generatedAt").asText()).matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{3})?Z");
   mapping.rename(owner,map,new MapWrite("Later"));assertThat(version()).isEqualTo(2);assertThat(sync.snapshot(robot,p.requestId())).isEqualTo(raw);
   applied(p);var s=sync.status(owner,house,robot);assertThat(s.appliedVersion()).isEqualTo(1);assertThat(s.desiredVersion()).isEqualTo(2);assertThat(s.status()).isEqualTo("PENDING_SYNC");
  }

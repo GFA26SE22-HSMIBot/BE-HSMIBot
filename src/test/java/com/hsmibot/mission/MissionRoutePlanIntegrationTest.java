@@ -170,7 +170,7 @@ class MissionRoutePlanIntegrationTest {
   assertThat(plan.path("targets").get(7).path("kind").asText()).isEqualTo("DOCK");
   var speed=new HashMap<String,JsonNode>();plan.path("policies").forEach(p->speed.put(p.path("zoneKey").asText(),p));
   assertThat(speed.get("ZONE_A").path("ruleType").asText()).isEqualTo("SPEED_LIMIT");
-  assertThat(speed.get("ZONE_A").path("maxLinearVelocity").asDouble()).isEqualTo(0.15);assertThat(speed.get("ZONE_A").path("maxAngularVelocity").asDouble()).isEqualTo(0.6);
+  assertThat(speed.get("ZONE_A").path("maxLinearVelocity").asDouble()).isEqualTo(0.15);assertThat(speed.get("ZONE_A").path("maxAngularVelocity").asDouble()).isEqualTo(0.65);
   assertThat(speed.get("ZONE_B").path("maxLinearVelocity").asDouble()).as("the lower Zone limit wins").isEqualTo(0.10);
   assertThat(speed.get("ZONE_NS").path("ruleType").asText()).isEqualTo("NO_STOP");assertThat(speed.get("ZONE_KO").path("ruleType").asText()).isEqualTo("KEEP_OUT");
   assertThat(plan.path("navigationDefaults").path("maxLinearVelocity").asDouble()).isEqualTo(0.20);
@@ -315,7 +315,7 @@ class MissionRoutePlanIntegrationTest {
   assertThat(live.path("pose").path("x").asDouble()).isEqualTo(2.0);
   assertThat(live.path("activePolicyIds").toString()).contains(plan(id).path("policies").get(0).path("policyId").asText());
   assertThat(live.path("effectiveMaxLinearVelocity").asDouble()).isEqualTo(0.15);
-  assertThat(live.path("effectiveMaxAngularVelocity").asDouble()).isEqualTo(0.6);
+  assertThat(live.path("effectiveMaxAngularVelocity").asDouble()).isEqualTo(0.65);
   assertThat(live.path("velocityReported").asBoolean()).isFalse();
   assertThat(live.path("navigationPlan").path("points")).hasSize(3);
  }

@@ -72,7 +72,7 @@ list so more rule kinds can be added without changing the plan schema):
 
 | Zone type | Rule | Parameters |
 |---|---|---|
-| `SPEED` | `SPEED_LIMIT` | `maxLinearVelocity = min(0.15, zone.speedLimit if set)`, `maxAngularVelocity = 0.60` |
+| `SPEED` | `SPEED_LIMIT` | `maxLinearVelocity = min(0.15, zone.speedLimit if set)`, `maxAngularVelocity = 0.65` (not below the Robot ceiling) |
 | `NO_STOP` | `NO_STOP` | – |
 | `KEEP_OUT` (and legacy `null`) | `KEEP_OUT` | – |
 | outside every zone | normal | `maxLinearVelocity 0.20`, `maxAngularVelocity 0.70` |
@@ -97,8 +97,8 @@ against the localized pose (`map → base_footprint`), inflated by footprint rad
 tolerance 0.10 m, with 0.10 m exit hysteresis, and publishes the effective limit on `/full/speed_limit`
 (`nav2_msgs/SpeedLimit`, absolute). This works mid-segment, independent of waypoints. Without a fresh
 pose the most restrictive zone limit applies (fail-safe). Nav2 DWB scales `max_vel_theta` with the
-same ratio (`0.5 × 0.15/0.20 = 0.375 rad/s`), and the static ceilings (DWB 0.5 rad/s, behavior_server
-spin 0.5 rad/s) are already ≤ 0.60/0.70 rad/s; the Gateway refuses any zone whose angular limit is
+same ratio (`0.65 × 0.15/0.20 ≈ 0.49 rad/s`), and the static ceilings (DWB 0.65 rad/s, behavior_server
+spin 0.65 rad/s, raised 30% from 0.5 for in-place turns) are already ≤ 0.65/0.70 rad/s; the Gateway refuses any zone whose angular limit is
 below its static ceiling instead of pretending to enforce it.
 
 Nav2 alternatives evaluated: Costmap **Speed Filter** (needs a filter-mask map server and a mask
