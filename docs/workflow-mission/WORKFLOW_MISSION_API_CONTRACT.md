@@ -91,9 +91,8 @@ Blocking (Mission start → HTTP 409 with the first code; message lists up to 5 
 | `NAVIGATION_FRAME_UNSUPPORTED` | endpoint not in frame `map` |
 | `MAP_MISMATCH` | Direct-Goal target on another map |
 | `DOCK_ENDPOINT_TYPE_INVALID` | DOCK endpoint is not CHARGER/PARK |
-| `NO_STOP_TARGET` | a target (incl. patrol stop, return, dock) within 0.30 m of a NO_STOP zone |
-| `NO_STOP_DWELL` | a stationary step (WAIT, sensing, audio…) runs at a target inside NO_STOP |
-| `NO_STOP_DWELL_AT_START` | a stationary step before the first navigation, Robot currently inside NO_STOP |
+| `NO_STOP_DWELL` | a stationary step (WAIT, sensing, audio…) runs at a target inside a NO_STOP polygon (targets themselves are never refused by NO_STOP) |
+| `NO_STOP_DWELL_AT_START` | a stationary step before the first navigation, Robot currently inside a NO_STOP polygon |
 | `NO_STOP_START_POSITION_UNKNOWN` | same, NO_STOP zones exist and no fresh (≤ 5 s) map pose (warning in preview) |
 | `TARGET_IN_KEEP_OUT` | target within 0.30 m of a KEEP_OUT zone it is not assigned to |
 | `KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT` | target within 0.30 m of a KEEP_OUT zone it is assigned to |
@@ -144,7 +143,7 @@ without a fresh pose all zones apply; angular limits below the static 0.65 rad/s
 | `returnToStart` | checkbox (default off) | shown in plan | `return_to_start` | default true when absent |
 | DOCK | CHARGER/PARK endpoints only, "charging not verified" | shown in plan | DockHandler, output `charging_verified:false` | MOVE_TO_POINT |
 | SPEED_LIMIT | zone overlay, active rule, derived ceiling | rule text | policy + `speed_zones` | spatial cap on `/full/speed_limit` |
-| NO_STOP | overlay, issues | issues | rejects stops inside at start | — (never receives zones) |
+| NO_STOP | overlay, issues | issues | rejects stationary steps inside the polygon at start | — (never receives zones) |
 | KEEP_OUT | overlay, segment warnings | issues | rejects targets inside (grouping exemption) | map FREE-cell admission check only |
 | Progress | per target with source | per step/target | route-plan view | STEP_RESULT, telemetry plan |
 | Velocity | "not reported" | "not reported" | `velocityReported:false` | not in telemetry |

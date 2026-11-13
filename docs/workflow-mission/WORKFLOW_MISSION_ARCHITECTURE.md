@@ -44,9 +44,10 @@ Planner (`mission/route/MissionRoutePlanner`):
 
 Rejections (Mission start fails with 409 and nothing is sent): zone missing/inactive, zone without
 active endpoints (`PATROL_ZONE_NO_ENDPOINTS`), more than 16 endpoints, endpoint missing/inactive,
-non-`map` frame, target outside the map, target inside KEEP_OUT (see the exemption below), a stop
-inside NO_STOP (see §6), DOCK target not CHARGER/PARK, speed-zone payload too large. "Inside" means
-within footprint radius + localization tolerance (0.20 + 0.10 m) of the polygon.
+non-`map` frame, target outside the map, target inside KEEP_OUT (see the exemption below), a
+stationary step inside NO_STOP (see §6), DOCK target not CHARGER/PARK, speed-zone payload too large.
+For KEEP_OUT, "inside" means within footprint radius + localization tolerance (0.20 + 0.10 m) of the
+polygon; for NO_STOP it means inside the polygon itself.
 
 **KEEP_OUT has no grouping exemption (decided 2026-11-13).** A target within the margin of a KEEP_OUT
 zone is always refused: `KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT` when the endpoint is assigned to that zone
@@ -84,7 +85,7 @@ Deterministic, applied wherever several rules affect the robot (zones currently 
 1. Safety stops (collision monitor, watchdog, lease loss, emergency) always win.
 2. `KEEP_OUT`: targets inside are rejected.
 3. Speed: the **lowest** applicable linear and angular limit wins (`min`), including the step's own `maxSpeed`.
-4. `NO_STOP` is never relaxed by any other rule; it only constrains planned stops.
+4. `NO_STOP` is never relaxed by any other rule; it only constrains stationary steps inside it.
 
 ## 5. Navigation Policy Enforcement
 
@@ -114,9 +115,11 @@ The Robot comes to rest at every navigation target (Nav2 goal end), dwells at ev
 (sensing + person check) and stands still during WAIT and sensing/audio/capture steps, all of which
 happen at the previous target. Therefore:
 
-- Any navigation target (MOVE_TO_POINT, PATROL waypoint, patrol return, DOCK) whose footprint
-  (radius + tolerance) intersects a NO_STOP polygon is rejected (`NO_STOP_TARGET`). Pass-through
-  endpoints are not supported by the runtime, so they are not offered.
+- Navigation targets (MOVE_TO_POINT, PATROL waypoint, patrol return, DOCK) are never refused by
+  NO_STOP (decided 2026-11-13): a waypoint, stop point or dock may sit anywhere outside KEEP_OUT, and a
+  NO_STOP zone may group endpoints for PATROL_ZONE. `NO_STOP_TARGET` is no longer issued.
+- A stationary step (WAIT, sensing, audio, capture) that runs at a target inside a NO_STOP polygon is
+  rejected (`NO_STOP_DWELL`). A target outside the polygon, even beside it, is not inside.
 - A stationary step before the first navigation runs at the Robot's start position: rejected when the
   fresh live pose is inside NO_STOP (`NO_STOP_DWELL_AT_START`) or when NO_STOP zones exist and no fresh
   pose is available (`NO_STOP_START_POSITION_UNKNOWN`).

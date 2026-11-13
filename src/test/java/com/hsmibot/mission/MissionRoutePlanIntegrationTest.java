@@ -83,7 +83,8 @@ class MissionRoutePlanIntegrationTest {
    endpoint(m,"G1","1","11","WAYPOINT",g,1);endpoint(m,"G2","3","13","WAYPOINT",g,2);
    endpoint(m,"DOCK1","17","17","CHARGER",null,null);
    endpoint(m,"WP1","17","8","WAYPOINT",null,null);
-   endpoint(m,"NEAR_NS","11.85","1","WAYPOINT",null,null);
+   endpoint(m,"NEAR_NS","11.85","1","PARK",null,null);
+   endpoint(m,"IN_NS","13","1","WAYPOINT",null,null);
    endpoint(m,"KO1","13","11","WAYPOINT",null,null);
    var r=new Robot();r.setHouse(h);r.setStatus("OFFLINE");r.setSerialNumber(UUID.randomUUID().toString());houses.findById(house).ifPresent(x->{x.setActiveMapId(m.getMapId());houses.saveAndFlush(x);});robot=robots.saveAndFlush(r).getRobotId();
   });
@@ -225,12 +226,15 @@ class MissionRoutePlanIntegrationTest {
   assertThat(plan(id).path("warnings").toString()).contains("DUPLICATE_ENDPOINT_VISIT");
  }
 
- @Test void noStopRulesRefuseStopsAndDwellsBeforeAnythingMoves(){
-  refused(mission(move("NEAR_NS")),"NO_STOP_TARGET");
+ @Test void noStopRefusesOnlyAStationaryStepInsideTheZone(){
+  refused(mission(move("IN_NS"),waitFor("Chờ trong vùng",5)),"NO_STOP_DWELL");
   refused(mission(waitFor("Chờ",5),move("WP1")),"NO_STOP_START_POSITION_UNKNOWN");
-  var ok=started(move("WP1"),waitFor("Chờ ngoài vùng",5));
-  assertThat(missionStatus(ok)).isEqualTo("RUNNING");
-  execution.cancel(owner,ok,null);
+  for(var specs:List.of(new Spec[]{move("WP1"),waitFor("Chờ ngoài vùng",5)},new Spec[]{move("NEAR_NS"),waitFor("Chờ sát vùng",5),dock("NEAR_NS")},
+    new Spec[]{move("IN_NS"),move("WP1"),waitFor("Chờ",5)})){
+   var ok=started(specs);
+   assertThat(missionStatus(ok)).as("a waypoint, stop or dock may sit anywhere outside KEEP_OUT").isEqualTo("RUNNING");
+   execution.cancel(owner,ok,null);
+  }
  }
 
  @Test void keepOutRefusesTargetsEvenWhenTheEndpointIsAssignedToTheZone(){
@@ -283,7 +287,7 @@ class MissionRoutePlanIntegrationTest {
 
  @Test void previewUsesTheSamePlannerWithoutPersisting() throws Exception{
   var good=workflow(patrol("ZONE_A"),waitFor("Chờ",5),dock("DOCK1"));
-  var bad=workflow(waitFor("Chờ",5),move("NEAR_NS"));
+  var bad=workflow(waitFor("Chờ",5),move("IN_NS"),waitFor("Chờ trong vùng",5));
   var ok=json.readTree(mvc.perform(get("/api/houses/"+house+"/workflows/"+good+"/route-preview").with(jwt().jwt(j->j.subject(owner.toString()))))
    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data");
   assertThat(ok.path("valid").asBoolean()).isTrue();assertThat(keys(ok.path("plan"))).containsExactly("A1","A2","A3","A4","DOCK1");
@@ -291,12 +295,16 @@ class MissionRoutePlanIntegrationTest {
   var no=json.readTree(mvc.perform(get("/api/houses/"+house+"/workflows/"+bad+"/route-preview").with(jwt().jwt(j->j.subject(owner.toString()))))
    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data");
   assertThat(no.path("valid").asBoolean()).isFalse();
-  assertThat(no.path("issues").toString()).contains("NO_STOP_TARGET");
+  assertThat(no.path("issues").toString()).contains("NO_STOP_DWELL").doesNotContain("NO_STOP_TARGET");
   assertThat(no.path("plan").path("warnings").toString()).as("start position is only known at Mission start").contains("NO_STOP_START_POSITION_UNKNOWN");
  }
  @Test void theLivePoseDrivesTheStartCheckTheActiveWaypointAndTheActiveRule() throws Exception{
   telemetry(13,1);
   refused(mission(waitFor("Chờ",5),move("WP1")),"NO_STOP_DWELL_AT_START");
+  telemetry(11.85,1);
+  var beside=started(waitFor("Chờ sát vùng",5),move("WP1"));
+  assertThat(missionStatus(beside)).as("only inside the polygon is a dwell in NO_STOP").isEqualTo("RUNNING");
+  execution.cancel(owner,beside,null);
   telemetry(17,8);
   var waiting=started(waitFor("Chờ",5),move("WP1"));
   assertThat(missionStatus(waiting)).isEqualTo("RUNNING");

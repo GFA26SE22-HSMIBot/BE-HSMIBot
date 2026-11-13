@@ -77,7 +77,7 @@ public class MissionRoutePlanner {
                         issues.add(new Issue("NO_STOP_START_POSITION_UNKNOWN", "Chưa biết vị trí Robot để kiểm tra Step '" + v.name() + "' có dừng trong Zone cấm dừng không.", v.stepId(), null));
                     else if (!moved && start == null)
                         warnings.add(new Issue("NO_STOP_START_POSITION_UNKNOWN", "Step '" + v.name() + "' chạy tại vị trí Robot lúc bắt đầu; sẽ kiểm tra Zone cấm dừng khi bắt đầu Mission.", v.stepId(), null));
-                    else if (!moved && engaged(rules, start.x(), start.y(), "NO_STOP"))
+                    else if (!moved && inside(rules, start.x(), start.y(), "NO_STOP"))
                         issues.add(new Issue("NO_STOP_DWELL_AT_START", "Robot đang ở trong Zone cấm dừng; Step '" + v.name() + "' sẽ dừng tại đó.", v.stepId(), null));
                 }
                 continue;
@@ -88,12 +88,11 @@ public class MissionRoutePlanner {
                 var r = resolved.get(i);
                 int seq = targets.size() + 1;
                 var applying = rules.stream().filter(rule -> distance(rule, r.x(), r.y()) <= settings.margin()).toList();
+                // Waypoints, stops and docks may sit anywhere but KEEP_OUT; NO_STOP only refuses a stationary step inside it.
                 for (var rule : applying) {
                     String type = rule.policy().ruleType();
                     boolean assigned = r.endpoint() != null && Objects.equals(r.endpoint().getZoneId(), rule.zone().getZoneId());
-                    if ("NO_STOP".equals(type))
-                        issues.add(new Issue("NO_STOP_TARGET", "Điểm '" + r.label() + "' nằm trong/sát Zone cấm dừng '" + rule.zone().getZoneKey() + "'; Robot sẽ dừng tại đó.", v.stepId(), seq));
-                    else if ("KEEP_OUT".equals(type) && assigned)
+                    if ("KEEP_OUT".equals(type) && assigned)
                         issues.add(new Issue("KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT", "Endpoint '" + r.label() + "' được gán vào Zone cấm vào '" + rule.zone().getZoneKey() + "'; Robot không được đi vào Zone này. Đổi loại Zone (SPEED/NO_STOP) hoặc dời Endpoint ra ngoài.", v.stepId(), seq));
                     else if ("KEEP_OUT".equals(type))
                         issues.add(new Issue("TARGET_IN_KEEP_OUT", "Điểm '" + r.label() + "' nằm trong/sát Zone cấm vào '" + rule.zone().getZoneKey() + "'.", v.stepId(), seq));
@@ -106,7 +105,7 @@ public class MissionRoutePlanner {
                     e == null ? null : e.getEndpointType(), e == null ? null : e.getZoneId(), r.x(), r.y(), r.yaw(),
                     applying.stream().map(rule -> rule.policy().policyId()).toList(), conditional));
                 seqs.add(seq);
-                lastInNoStop = applying.stream().anyMatch(rule -> "NO_STOP".equals(rule.policy().ruleType()));
+                lastInNoStop = inside(rules, r.x(), r.y(), "NO_STOP");
                 moved = true;
             }
             var config = config(v);
@@ -273,8 +272,8 @@ public class MissionRoutePlanner {
         return out;
     }
 
-    private boolean engaged(List<Rule> rules, double x, double y, String type) {
-        return rules.stream().anyMatch(r -> type.equals(r.policy().ruleType()) && distance(r, x, y) <= settings.margin());
+    private boolean inside(List<Rule> rules, double x, double y, String type) {
+        return rules.stream().anyMatch(r -> type.equals(r.policy().ruleType()) && distance(r, x, y) == 0);
     }
 
     private double distance(Rule rule, double x, double y) {
