@@ -1,0 +1,97 @@
+FACE GALLERY CHANGE SYNC / FRONTEND STATUS — V64 (source only, 2026-11-10)
+
+Existing manifest/content routes, filenames and content hashes are unchanged.
+Desired versions reflect ACTIVE House/member/profile + AVAILABLE images. Adding
+or deleting an eligible image, deactivating member/profile or reassigning Robot
+changes the effective snapshot. Pending photos still require existing activation.
+
+ROBOT ACK
+POST /api/gateway/robots/{robotId}/face-gallery/sync-status
+Auth: X-Robot-Gateway-Key plus the existing provisioned Robot mapping.
+Body:
+{"houseId":10,"version":"<64 lowercase hex>","state":"READY","imageCount":2,
+ "modelFingerprint":"<64 lowercase hex>","errorCode":null}
+204: committed, idempotent retry refreshes server receive time.
+400 INVALID_REQUEST: invalid fields/state; READY needs a fingerprint; ERROR needs
+AI_PROCESSING_FAILED or LOCAL_STORAGE_FAILED; successful reports have no errorCode.
+401/403: Gateway credential/Robot scope rules unchanged.
+409 FACE_GALLERY_CHANGED: current House/version/count differs; report NOT accepted.
+Other manifest scope/storage failures remain possible; never treat them as success.
+IMAGES_READY means verified originals atomically published on SSD.
+READY additionally confirms local embedding under the reported model fingerprint.
+ERROR contains a sanitized code only, no raw exception, biometric vector or path.
+
+FRONTEND STATUS
+GET /api/houses/{houseId}/face-gallery/sync-status
+Auth: Bearer JWT; ACTIVE OWNER/MEMBER in this House. ADMIN cannot bypass.
+200 envelope:
+{"data":[{"robotId":9,"houseId":10,"state":"PENDING",
+"desiredVersion":"<hash>","appliedVersion":null,"imageCount":2,
+"modelFingerprint":null,"errorCode":null,"lastReportedAt":null}]}
+Empty data means no Robot currently assigned; it does not prove physical erasure
+of photos on an offline previous Robot. Versions are opaque hashes, not counters.
+401: missing/invalid JWT. 403: membership/account policy denies access.
+404: House missing. 409: gallery too large. 503: original image evidence unreadable.
+Both endpoints use Cache-Control: no-store.
+
+PENDING: no report for the current House/version, including after a mutation.
+IMAGES_READY: matching fresh report, originals saved, AI not confirmed ready.
+SYNCED: matching fresh READY report with model fingerprint.
+ERROR: matching fresh ERROR report; show retry/error without a success badge.
+STALE: matching report older than 90 seconds; readiness is no longer confirmed.
+lastReportedAt is Backend receive time, not a Robot-supplied timestamp.
+After House transfer, old House no longer lists this Robot; new House never sees
+old House's ACK version, fingerprint, error or timestamp.
+
+PI RUNNER
+Run face_gallery_node with --embeddings --poll-seconds 30 after deploying V64.
+Each cycle publishes/checks the SSD snapshot, reports IMAGES_READY, creates/reuses
+embeddings keyed by gallery version + model fingerprint, then reports READY.
+On embedding failure it reports AI_PROCESSING_FAILED. On transfer failure before
+a complete snapshot there is no success report; existing status becomes pending
+or stale. Lost response retries the same verified snapshot, never another capture.
+A rejected stale-version/scope ACK invalidates the snapshot. Known removals or
+House changes remove old original/embedding generations under the reader guard.
+Network failures retain the last complete offline gallery. Offline revocation is
+learned only on reconnection; no offline TTL is introduced. Local-only embedding
+rebuild intentionally does not send an ACK while disconnected from Backend.
+
+FE FAMILY PAGE
+Poll every 3 seconds. A selected-House change hides the previous response and
+ignores responses completing after unmount. HTTP error hides success; a separate
+display clock expires stale readiness even if an HTTP request is stalled.
+Status describes the active enrollment gallery, not pending activation photos
+or recognition quality. Saving on VPS alone never confirms Pi application.
+
+ROLLOUT / LIMITS
+V64 adds only face_gallery_sync_ack, keyed by Robot. No old migration changed.
+Deploy Backend/schema before updating the polling runner. An old runner without
+ACK support remains PENDING/STALE, never SYNCED. Worker activation is explicit;
+this source change does not deploy production or enable polling/capture on Pi.
+
+EVIDENCE
+Backend/H2: 44 executed, 0 failures/errors/skips (15 gallery, 19 House, 10 recognizer).
+PostgreSQL 18.1 disposable: 2 executed, 0 failures/errors/skips; real migration
+chain with existing V18 compatibility preparation, V61 -> V62 validation (historical pre-merge run),
+constraints and two-connection commit/rollback visibility. No production DB used.
+Robot Linux/WSL: 292 tests + 121 subtests passed, including ACK lost-response,
+scope/version-change boundaries and transfer during ACK followed by a new-House
+empty gallery. FE: 146 tests passed, 0 failures/skips; TypeScript and production
+build passed. Deployment/policy regression: 115 tests + 65 subtests passed.
+Pi hardware/production rollout remains unverified; no production migration ran.
+
+Merge note (2026-11-12): gallery ACK was originally numbered V62 while source-only.
+Main uses V62 for command deadlines and V63 for multi-map; ACK is now V64 with
+identical SQL bytes. Existing main migrations are unchanged. If any private DB
+already applied the old source-only V62 ACK, stop for explicit history review;
+never repair, renumber applied history or run V64 blindly on that database.
+
+Merge verification (2026-11-12): origin/main 10dfbe1 merged into update-storage.
+Main V62/V63 SQL and ACK SQL bytes preserved; ACK is V64. OpenAPI error responses
+now include typed application/json examples without changing runtime behavior.
+mvn clean verify: 604 executed PASS, 451 opt-in tests skipped, 0 failures/errors.
+Disposable PostgreSQL 18.1: 2 ACK + 1 multi-map migration tests PASS; migration
+discovery 3 PASS. Deployment regression: 115 tests + 65 subtests PASS.
+Legacy ISOLATED_SCHEMA_TEST_* pointed at a stopped local DB; disabled only in the
+final default-test process. PostgreSQL migration checks used a new disposable DB.
+No push, shared DB migration, Backend deploy or Pi changes were performed.

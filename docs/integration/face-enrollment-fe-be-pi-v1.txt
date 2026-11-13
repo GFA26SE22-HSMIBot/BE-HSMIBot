@@ -1,0 +1,152 @@
+FACE ENROLLMENT: EXISTING FE -> BACKEND -> PI (2026-11-13)
+
+1. EXISTING FE CONTRACT — NO FRONTEND CHANGE
+
+JWT-authenticated House/Member routes:
+  POST /api/houses/{houseId}/members/{memberId}/face-profile
+  POST /api/houses/{houseId}/members/{memberId}/face-profile/enrollment
+       multipart fields slot1, slot2, slot3, slot4, slot5, exactly one file each
+  PUT  /api/houses/{houseId}/members/{memberId}/face-profile/status
+       {"status":"ACTIVE"} or {"status":"INACTIVE"}
+  DELETE /api/houses/{houseId}/members/{memberId}/face-profile/images/{imageId}
+  GET /api/houses/{houseId}/face-gallery/sync-status
+
+The existing OWNER/self-member policy applies. The server decodes/re-encodes
+JPEG/PNG, strips source metadata, limits each normalized image to 5,242,880 bytes
+and 25 million pixels, and supplies every private storage filename component.
+Neither a successful upload nor profile activation means the Pi has synchronized.
+
+Enrollment returns the existing {"data": FaceProfileView} envelope. A newly
+created profile remains PENDING until the existing explicit activation action.
+Replacing an ACTIVE profile atomically changes its eligible gallery version;
+old Pi ACKs immediately cease to mean SYNCED. All five photos must pass before
+any replacement rows/files are committed. AI rejection/outage leaves the
+previous registration unchanged. Post-commit retired-file cleanup cannot roll
+back or delete the newly committed photos. Failed cleanup is logged and may
+leave unreferenced old files requiring a storage maintenance pass.
+
+2. BACKEND -> PI AI VALIDATION
+
+Configure FACE_AI_URL as an internal origin reachable FROM THE BE CONTAINER,
+and FACE_AI_TOKEN equal to the Pi AI SERVICE_TOKEN. A loopback address in the
+Backend container refers to that container, not the Pi. Do not expose this token
+to FE or put credentials in a URL, command arguments, Git or diagnostics.
+
+POST {FACE_AI_URL}/v1/faces/enroll
+Authorization: Bearer <private service token>
+Content-Type: application/json
+{"images":["<base64 normalized photo 1>","<photo 2>","<photo 3>","<photo 4>","<photo 5>"]}
+
+200:
+{"ok":true,"model":{"fingerprint":"<64 lowercase SHA-256>"},
+ "embeddings":["<base64 little-endian float32, 512 values>","... five values total ..."]}
+
+400 rejection:
+{"ok":false,"slot":1,"code":"FACE_NOT_FRONTAL",
+ "message":"Ảnh 1: Ảnh gốc phải chính diện, nhìn thẳng."}
+
+The model is the already-loaded SCRFD 10G + ArcFace R100; no model download,
+model substitution or gallery enrollment is performed by this endpoint. Images
+and vectors are request-scoped. The response fingerprint identifies the actual
+weights; a model switch during a set fails rather than mixing embeddings.
+
+Checks: one usable face per photo, detector score >= 0.65, configured minimum
+face size/quality, valid five landmarks, frontal slot 1, slight-turn slots 4/5,
+finite normalized 512-D vectors, same-person similarity to slot 1 using the
+configured match threshold, and no identical decoded image. Pose uses a
+five-landmark asymmetry heuristic; it is NOT a calibrated 30-degree yaw estimate.
+Real-camera enrollment quality/threshold calibration needs its own acceptance.
+
+Body/per-image limits are bounded. Missing token is 401; unavailable models are
+503; inference timeout is 504. Backend maps service outage/unknown responses to
+503 FACE_AI_UNAVAILABLE without changing saved photos. FE receives the existing
+known rejection code/message and can highlight its 1-based slot. If Pi AI is
+offline, a new validated enrollment cannot complete; existing verified galleries
+remain readable offline on Pi. Validation must not be silently bypassed.
+
+For a Tailscale-only deployment, keep AI on Pi loopback and provision a private
+TCP forward/Serve listener reachable only through the tailnet. Restrict access
+to the VPS identity in the tailnet ACL and retain Bearer authentication. Verify
+the route, authentication and both model identities from the BE container before
+changing the running deployment. Preserve existing Tailscale Serve routes and
+do not publish an unauthenticated Internet port. No forward is enabled by source.
+
+3. PI GALLERY / FE STATUS
+
+The existing Gateway manifest and content routes transfer the normalized VPS
+originals. Pi checks MIME, byte count and SHA-256, fsyncs/atomically publishes a
+complete SSD generation, then reports IMAGES_READY. Local embeddings are rebuilt
+from those originals and keyed by gallery version + current model fingerprint.
+Only after that entire cache is ready does Pi report READY. The Backend exposes
+SYNCED to FE only for a matching fresh READY ACK.
+
+The runner refreshes reports every 30 seconds. Backend readiness expires after
+90 seconds without a report. A lost ACK response retries the same version; it
+does not capture or create another registration. Known scope/version rejection
+invalidates original and derived generations under the reader guard. Network
+outage retains the last verified offline gallery. Local-only rebuild sends no ACK.
+
+Adding/deleting eligible photos, deactivating profiles/members, and Robot House
+reassignment change the effective snapshot. A new authoritative empty gallery
+removes the old local generation. Changes made while Pi is offline take effect
+when Pi reconnects; immediate offline revocation is not promised.
+
+Use the optional Robot ops/systemd/hsmibot-face-gallery.service with private
+configuration. It runs without ROS, camera, navigation or robot-up. Host NVMe boot
+uses --ssd-uuid with the actual intended filesystem identity; --ssd-mount retains
+its distinct-mount check for container operation. Both retain the exclusive
+gallery root lock. Installation/configuration steps are in Robot
+ops/mqtt/FACE-GALLERY-SYNC.md. Do not reuse capture storage for this gallery.
+
+4. ROLLOUT AND ACCEPTANCE
+
+Order: deploy the AI enrollment endpoint; provision private BE -> Pi transport
+and matching token; deploy Backend including additive V64 and its ACK/status
+routes; verify one-shot gallery sync; then enable the unattended worker. Keep
+existing normalized originals, AI model files and rollback images/configs.
+No old migration is changed by this follow-up. If a private database already
+applied the old source-only V62 ACK migration, review history explicitly before
+using V64; never repair or renumber applied history automatically.
+
+Verified read-only VPS checkpoint: running image 8e8fdf3 had manifest/content
+routes, but no gallery ACK/status routes and no FACE_AI_URL/TOKEN configuration.
+The Pi Tailscale path temporarily timed out, then reconnected. These missing VPS
+settings/routes remain deployment prerequisites. No production configuration,
+migration, family photos or membership was modified by these checks.
+
+Automated evidence:
+- Backend focused: 51 executed, failures=0, errors=0, skipped=0: 20 gallery/enrollment,
+  19 House, 10 recognizer, 2 real HTTP client tests. Covers existing FE fields, activation, replacement,
+  checksummed downloads, rejected/stale ACK, rollback and post-commit cleanup.
+- AI ARM64/Pi: 28 passed, 0 failed/skipped. Includes the five-image BE compatibility API,
+  authentication, slot rejection, identity, duplicates and model replacement.
+- Robot/Linux and Pi ARM64: 113 passed, 0 failed/skipped across gallery, embeddings,
+  independent capture/HTTP and face-trigger regression.
+- Full Backend clean verify: 1062 discovered, 611 executed PASS, failures=0,
+  errors=0, 451 opt-in skipped. Skip reasons: PostgreSQL test URLs absent (450),
+  MEDIA_ENOSPC_TEST_ROOT absent (1). An inherited stopped-DB ISOLATED_SCHEMA_TEST
+  environment was disabled in this test process only; no assertion changed.
+- Java-generated normalized image/manifest consumed by the real Python HTTP/SSD
+  client: PASS, matching bytes/SHA-256, original/embedding publication, ACK order,
+  and authoritative-empty-gallery revocation. AI inference is a fixture in this
+  protocol probe, not a physical camera/model acceptance.
+- systemd-analyze verify: exit 0; WSL NTFS mount reports synthetic executable/
+  world-writable mode warnings. Install the real Linux unit with mode 0644.
+- Isolated actual Pi candidate: both face/fire models loaded with unchanged face
+  fingerprint; the real multi-face camera JPEG was rejected as FACE_COUNT_INVALID
+  in slot 1. SSD UUID verified; actual authenticated VPS gallery for Robot 9 /
+  House 10 was read and published under a private test root with a local empty
+  embedding cache. There were 0 eligible enrollment photos, so no successful
+  real-person five-photo enrollment or production ACK is claimed.
+- Candidate was stopped after acceptance. Active AI remains the healthy image
+  hsmibot-face-ai:pi5-720c32e-fire, whose production port does NOT yet expose the
+  new enrollment API. No polling service was enabled or Backend mutation sent.
+
+Reproduce focused and cross-language checks from the BE repository:
+  mvn -q -Dtest=FaceGallerySyncIntegrationTest,HouseIntegrationTest,FaceRecognizerTest,FaceAiHttpClientTest test
+  python scripts/verify_face_gallery_robot_contract.py --robot-source <Robot-repo>/ros2_ws/src/robot_agent
+Use an ordinary POSIX filesystem for Robot permission, locking and crash tests.
+
+These tests use synthetic photos/model responses where stated. They do not prove
+five real household photos passed the physical Pi model or that an offline Pi
+has already applied a revocation. FE source is unchanged.

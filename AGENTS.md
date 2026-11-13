@@ -1,3 +1,27 @@
+> Face enrollment integration follow-up (2026-11-13, source/test): FE's existing
+> slot1..slot5 endpoint is unchanged. Pi AI adds the missing /v1/faces/enroll
+> compatibility route; Robot adds authenticated IMAGES_READY/READY/ERROR ACKs,
+> lost-response retry and optional host systemd polling with pinned SSD UUID.
+> FaceService retired-file cleanup is outside rollback so post-commit cleanup
+> failure cannot delete the new originals. No old migration or FE source changed.
+> VPS read-only probe found no FACE_AI_URL/TOKEN and no deployed ACK/status routes.
+> Pi reconnected after a temporary Tailscale outage: isolated ARM64 tests passed,
+> candidate loaded both models, rejected a real multi-face JPEG and verified the
+> actual SSD/empty VPS gallery (Robot 9, House 10). Candidate stopped; production
+> image/worker and Backend configuration/schema unchanged. Live enrollment pending.
+> Contract: docs/integration/face-enrollment-fe-be-pi-v1.txt.
+> Verification: clean verify 611 executed PASS, 451 opt-in PostgreSQL/ENOSPC skips,
+> zero failures/errors; focused 51 PASS; Robot/Linux+Pi ARM64 113 PASS; AI ARM64 28 PASS; actual
+> Java manifest/normalized bytes consumed by Python HTTP/SSD client PASS (AI fixture).
+>
+> Face gallery ACK (2026-11-10, source only): additive V64 records per-Robot
+> IMAGES_READY/READY/ERROR reports validated against current House/version/count.
+> FE House status expires readiness after 90 seconds and never exposes old-House
+> ACK metadata after transfer. Robot polling reports after verified SSD publish
+> and local embedding; VPS writes alone never imply Pi sync. No production deploy,
+> Pi worker activation or identity-recognition acceptance is implied. Contract:
+> docs/integration/face-gallery-sync-status-v1.txt.
+>
 > Multi-Map per House (2026-11-10, source only, offline H2 + opt-in disposable PostgreSQL): additive V63 replaces
 > `uq_map_house` with `UNIQUE(house_id, robot_map_key)`/`(house_id, map_id)`, adds `house.active_map_id`/
 > `previous_active_map_id` (composite FKs), `map.image_sha256` and `workflow.map_id`; a verified

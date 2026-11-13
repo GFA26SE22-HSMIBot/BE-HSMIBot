@@ -1,0 +1,64 @@
+package com.hsmibot.face.recognition;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
+import static org.assertj.core.api.Assertions.*;
+
+/** Real HTTP transport: exact path/auth/JSON consumed by the Pi enrollment API. */
+class FaceAiHttpClientTest {
+    final JsonMapper json=new JsonMapper();
+
+    @Test void fiveNormalizedImagesAndTokenReachTheEnrollmentRoute() throws Exception {
+        var observed=new AtomicReference<Map<String,Object>>();
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        float[] vector=new float[512];vector[0]=1;
+        String encoded=Base64.getEncoder().encodeToString(FaceAiClient.encode(vector));
+        byte[] response=json.writeValueAsBytes(Map.of("ok",true,"model",Map.of("fingerprint","a".repeat(64)),
+            "embeddings",List.of(encoded,encoded,encoded,encoded,encoded)));
+        server.createContext("/v1/faces/enroll",exchange->{
+            observed.set(Map.of("method",exchange.getRequestMethod(),"authorization",exchange.getRequestHeaders().getFirst("Authorization"),
+                "type",exchange.getRequestHeaders().getFirst("Content-Type"),"body",exchange.getRequestBody().readAllBytes()));
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,response.length);
+            try(var output=exchange.getResponseBody()){output.write(response);}
+        });
+        server.start();
+        try {
+            var client=new FaceAiClient("http://127.0.0.1:"+server.getAddress().getPort(),"fixture-token",1000,1000,json);
+            var images=List.of(new byte[]{1},new byte[]{2},new byte[]{3},new byte[]{4},new byte[]{5});
+            var result=client.enroll(images);
+            assertThat(result.fingerprint()).isEqualTo("a".repeat(64));assertThat(result.embeddings()).hasSize(5);
+            assertThat(observed.get()).containsEntry("method","POST").containsEntry("authorization","Bearer fixture-token")
+                .containsEntry("type","application/json");
+            var payload=json.readTree((byte[])observed.get().get("body")).path("images");
+            assertThat(payload.size()).isEqualTo(5);
+            for(int index=0;index<5;index++)assertThat(Base64.getDecoder().decode(payload.get(index).asText())).isEqualTo(images.get(index));
+        } finally {server.stop(0);}
+    }
+
+    @Test void rejectionAndOutageRemainDistinctOverHttp() throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        var status=new java.util.concurrent.atomic.AtomicInteger(400);
+        server.createContext("/v1/faces/enroll",exchange->{
+            exchange.getRequestBody().readAllBytes();
+            byte[] response="{\"ok\":false,\"slot\":3,\"code\":\"FACE_BLURRY\",\"message\":\"Ảnh 3: Ảnh chưa đủ rõ nét.\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(status.get(),response.length);
+            try(var output=exchange.getResponseBody()){output.write(response);}
+        });
+        server.start();
+        try {
+            var client=new FaceAiClient("http://127.0.0.1:"+server.getAddress().getPort(),"fixture-token",1000,1000,json);
+            var images=Collections.nCopies(5,new byte[]{1});
+            assertThatThrownBy(()->client.enroll(images)).isInstanceOf(FaceAiClient.RejectedException.class)
+                .satisfies(error->{var rejected=(FaceAiClient.RejectedException)error;assertThat(rejected.code()).isEqualTo("FACE_BLURRY");assertThat(rejected.slot()).isEqualTo(3);});
+            status.set(503);
+            assertThatThrownBy(()->client.enroll(images)).isInstanceOf(FaceAiClient.UnavailableException.class);
+        } finally {server.stop(0);}
+    }
+}

@@ -54,7 +54,8 @@ class PostgresMultiMapMigrationTest {
                 long workflowsA = id(s, "SELECT count(*) FROM workflow WHERE house_id=" + houseA + " AND workflow_type<>'SYSTEM_DIRECT_GOAL'");
                 assertThat(workflowsA).isGreaterThan(0);
 
-                var flyway = flyway(schema, null);
+                // Verify the V62 -> V63 boundary independently of later additive migrations.
+                var flyway = flyway(schema, "63");
                 flyway.migrate();
                 assertThat(flyway.validateWithResult().validationSuccessful).isTrue();
                 assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("63");
