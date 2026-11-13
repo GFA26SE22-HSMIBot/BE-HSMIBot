@@ -5,6 +5,7 @@ import com.hsmibot.house.repository.*;
 import com.hsmibot.house.dto.HouseDtos.*;
 import com.hsmibot.auth.service.*;
 import com.hsmibot.common.api.ApiException;
+import com.hsmibot.realtime.HouseRealtimePublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -22,10 +23,13 @@ public class InvitationService {
  private final EmailService mail;
  private final Clock clock;
  private final TransactionTemplate tx;
+ private final HouseRealtimePublisher realtime;
  public InvitationService(HouseAccess access,HouseService houseService,HouseInvitationRepository invites,
-   HouseMemberRepository members,RateLimitService limits,EmailService mail,Clock clock,PlatformTransactionManager manager) {
+   HouseMemberRepository members,RateLimitService limits,EmailService mail,Clock clock,PlatformTransactionManager manager,
+   HouseRealtimePublisher realtime) {
    this.access=access;this.houseService=houseService;this.invites=invites;this.members=members;
    this.limits=limits;this.mail=mail;this.clock=clock;this.tx=new TransactionTemplate(manager);
+   this.realtime=realtime;
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
  private HouseInvitation lookup(Long iid) {
@@ -68,6 +72,7 @@ public class InvitationService {
      if(!Set.of("EMAIL_SERVICE_UNAVAILABLE","INVITATION_RATE_LIMITED").contains(failure.code())) throw failure;
      tx.executeWithoutResult(s->{var i=ownerInvite(id,hid,iid);i.setEmailDeliveryStatus(DeliveryStatus.FAILED);i.setUpdatedAt(now());invites.save(i);});
    }
+   realtime.memberEvent(hid, "invitation.created", Map.of("invitationId", iid, "email", b.email()));
    return tx.execute(s->InvitationView.of(ownerInvite(id,hid,iid),clock.instant()));
  }
  private record MailRequest(String email,String name) {}
@@ -133,6 +138,11 @@ public class InvitationService {
      m.setUpdatedAt(now());members.saveAndFlush(m);
      i.setStatus(InvitationStatus.ACCEPTED);i.setAcceptedBy(a);i.setAcceptedAt(clock.instant());i.setResolvedAt(clock.instant());
      i.setUpdatedAt(now());invites.save(i);
+     realtime.memberEvent(h.getHouseId(), "invitation.accepted", Map.of(
+         "invitationId", i.getInvitationId(),
+         "houseMemberId", m.getHouseMemberId(),
+         "displayName", m.getDisplayName()
+     ));
      return new Accepted(InvitationView.of(i,clock.instant()),MemberView.of(m));
    });
  }
@@ -145,12 +155,14 @@ public class InvitationService {
    return tx.execute(s->{var original=lookup(iid);access.lock(original.getHouse().getHouseId());
      var i=lookupFresh(iid);recipient(i,access.account(id).getEmail());pending(i);
      i.setStatus(InvitationStatus.REJECTED);i.setResolvedAt(clock.instant());i.setUpdatedAt(now());invites.save(i);
+     realtime.memberEvent(original.getHouse().getHouseId(), "invitation.rejected", Map.of("invitationId", i.getInvitationId()));
      return InvitationView.of(i,clock.instant());
    });
  }
  public InvitationView revoke(Long id,Long hid,Long iid) {
    return tx.execute(s->{var i=ownerInvite(id,hid,iid);pending(i);
      i.setStatus(InvitationStatus.REVOKED);i.setResolvedAt(clock.instant());i.setUpdatedAt(now());invites.save(i);
+     realtime.memberEvent(hid, "invitation.revoked", Map.of("invitationId", i.getInvitationId()));
      return InvitationView.of(i,clock.instant());
    });
  }

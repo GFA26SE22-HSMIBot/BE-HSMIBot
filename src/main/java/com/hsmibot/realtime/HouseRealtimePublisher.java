@@ -96,6 +96,11 @@ public class HouseRealtimePublisher {
         afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, null, data));
     }
 
+    public void memberEvent(Long houseId, String eventType, Map<String, Object> data) {
+        if (houseId == null) return;
+        afterCommit(() -> send(houseId, StompDestinations.MEMBERS, eventType, null, null, data));
+    }
+
     private void send(Long houseId, String channel, String eventType, Long missionId, Long robotId, Map<String, Object> data) {
         messaging.convertAndSend(StompDestinations.topic(houseId, channel),
                 new RealtimeEvent(UUID.randomUUID().toString(), eventType, Instant.now(), houseId, missionId, robotId, data));

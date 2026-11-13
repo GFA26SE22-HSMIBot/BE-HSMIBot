@@ -8,7 +8,8 @@ public final class StompDestinations {
     public static final String ROBOT = "robot";
     public static final String MISSIONS = "missions";
     public static final String ALERTS = "alerts";
-    private static final Pattern TOPIC = Pattern.compile("^/topic/houses/([1-9][0-9]*)/(robot|missions|alerts)$");
+    public static final String MEMBERS = "members";
+    private static final Pattern TOPIC = Pattern.compile("^/topic/houses/([1-9][0-9]*)/(robot|missions|alerts|members)$");
 
     public record Target(long houseId, String channel) {}
 
