@@ -7,6 +7,7 @@ import com.hsmibot.house.dto.HouseDtos.*;
 import com.hsmibot.house.config.SensorCatalog;
 import com.hsmibot.face.repository.FaceProfileRepository;
 import com.hsmibot.face.entity.FaceStatus;
+import com.hsmibot.realtime.HouseRealtimePublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.*;
@@ -25,11 +26,15 @@ public class HouseService {
  private final SensorCatalog catalog;
  private final Clock clock;
  private final com.hsmibot.robot.service.TeleopService teleop;
+ private final HouseRealtimePublisher realtime;
+
  public HouseService(HouseAccess access,HouseRepository houses,HouseMemberRepository members,
    AwayModeRepository away,SensorThresholdRepository thresholds,HouseInvitationRepository invitations,
-   FaceProfileRepository profiles,SensorCatalog catalog,Clock clock,com.hsmibot.robot.service.TeleopService teleop) {
+   FaceProfileRepository profiles,SensorCatalog catalog,Clock clock,com.hsmibot.robot.service.TeleopService teleop,
+   HouseRealtimePublisher realtime) {
    this.access=access;this.houses=houses;this.members=members;this.away=away;this.thresholds=thresholds;
    this.invitations=invitations;this.profiles=profiles;this.catalog=catalog;this.clock=clock;this.teleop=teleop;
+   this.realtime=realtime;
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
  public Detail create(Long id,HouseWrite body) {
@@ -74,14 +79,18 @@ public class HouseService {
  }
  public MemberView add(Long id,Long hid,MemberWrite body) {
    var h=access.lock(hid);access.owner(id,hid);
-   return MemberView.of(newMember(h,null,body.displayName(),MemberRole.MEMBER));
+   var member = newMember(h,null,body.displayName(),MemberRole.MEMBER);
+   realtime.memberEvent(hid, "member.added", Map.of("houseMemberId", member.getHouseMemberId(), "displayName", member.getDisplayName()));
+   return MemberView.of(member);
  }
  public MemberView rename(Long id,Long hid,Long mid,MemberWrite body) {
    access.lock(hid);var caller=access.member(id,hid);var target=access.target(hid,mid);
    if(caller.getRole()!=MemberRole.OWNER&&!caller.getHouseMemberId().equals(mid))
      throw error(403,"HOUSE_OWNER_REQUIRED","Bạn chỉ được sửa tên của mình.");
    active(target);target.setDisplayName(body.displayName());target.setUpdatedAt(now());
-   return MemberView.of(members.save(target));
+   var saved = members.save(target);
+   realtime.memberEvent(hid, "member.renamed", Map.of("houseMemberId", saved.getHouseMemberId(), "displayName", saved.getDisplayName()));
+   return MemberView.of(saved);
  }
  public MemberView leave(Long id,Long hid) {
    access.lock(hid);return end(id,hid,access.member(id,hid),MemberStatus.LEFT);
@@ -102,6 +111,7 @@ public class HouseService {
          i.setStatus(InvitationStatus.REVOKED);i.setResolvedAt(clock.instant());i.setUpdatedAt(now());invitations.save(i);
        }
      }
+     realtime.memberEvent(hid, "member.removed", Map.of("houseMemberId", m.getHouseMemberId(), "status", status.name()));
    }
    return MemberView.of(m);
  }
