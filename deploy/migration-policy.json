@@ -92,5 +92,11 @@
     "backward_compatible": true,
     "compatible_from": ["63"],
     "reason": "Adds only per-Robot gallery acknowledgement metadata. Existing V63 images do not access the new table; existing columns, writes and ownership guards are unchanged."
+  },
+  "V65__mission_route_plan.sql": {
+    "sha256": "583de9f700cfe72940c2a3bb57752cdd596b21a03ce484ef413abb71eb80caf5",
+    "backward_compatible": true,
+    "compatible_from": ["63", "64"],
+    "reason": "Adds only the nullable mission.route_plan jsonb. Older images do not map the column and keep inserting Missions with null; existing columns, constraints and writes are unchanged."
   }
 }

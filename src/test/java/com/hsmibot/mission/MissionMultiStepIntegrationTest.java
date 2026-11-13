@@ -325,9 +325,10 @@ class MissionMultiStepIntegrationTest {
   assertThat(stepStatus(id)).containsExactly(entry("Chờ 1","COMPLETED"),entry("Chờ 2","CANCELLED"));
  }
  @Test void startValidatesEveryStepBeforeAnythingRuns(){
-  var unsupported=mission(log("Ghi"),step("Về dock","NAVIGATE","DOCK",Map.of("dock_endpoint_id","1")));
+  // RECEIVE_COMMAND has no execution handler (DOCK now has one: a navigation to a CHARGER/PARK Endpoint).
+  var unsupported=mission(log("Ghi"),step("Nhận lệnh","COMMUNICATE","RECEIVE_COMMAND",Map.of("input_type","TEXT")));
   assertThatThrownBy(()->execution.start(owner,unsupported)).isInstanceOfSatisfying(com.hsmibot.common.api.ApiException.class,e->{
-   assertThat(e.code()).isEqualTo("WORKFLOW_ACTION_NOT_EXECUTABLE");assertThat(e.getMessage()).contains("Về dock");});
+   assertThat(e.code()).isEqualTo("WORKFLOW_ACTION_NOT_EXECUTABLE");assertThat(e.getMessage()).contains("Nhận lệnh");});
   assertThat(missionStatus(unsupported)).isEqualTo("QUEUED");assertThat(events.findAll().stream().filter(e->e.getMission()!=null&&e.getMission().getMissionId().equals(unsupported))).isEmpty();
   execution.cancel(owner,unsupported,null);
   var invalid=mission(waitStep("Chờ"),step("Ghi","NOTIFY","LOG_EVENT",Map.of("eventType","lower case","severity","INFO","description","x")));
@@ -474,7 +475,7 @@ class MissionMultiStepIntegrationTest {
   var executable=new TreeMap<String,Boolean>();var owners=new HashMap<String,String>();
   for(var type:body)for(var action:type.path("actions")){executable.put(action.path("action").asText(),action.path("executable").asBoolean());owners.put(action.path("action").asText(),action.path("owner").asText());}
   assertThat(executable).hasSize(11).doesNotContainKey("CAPTURE_MEDIA");
-  assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","PATROL_ZONE","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
+  assertThat(executable.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey)).containsExactlyInAnyOrder("MOVE_TO_POINT","PATROL_ZONE","DOCK","WAIT","CHECK_IF","PUSH_ALERT","LOG_EVENT",
    "READ_ENVIRONMENT","ANALYZE_VISION","PLAY_AUDIO");
   assertThat(owners).containsEntry("CHECK_IF","BACKEND").containsEntry("WAIT","ROBOT").containsEntry("PUSH_ALERT","BACKEND").containsEntry("MOVE_TO_POINT","ROBOT").containsEntry("PATROL_ZONE","ROBOT");
  }

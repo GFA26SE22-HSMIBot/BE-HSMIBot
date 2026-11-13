@@ -71,8 +71,7 @@ public class MqttContract {
     /** The action whose exact success output this is (WAIT carries none), or null for any other shape. */
     public static String successAction(JsonNode out) {
         if (!out.isObject()) return null;
-        if (out.size() == 1 && out.path("duration_seconds").isIntegralNumber()
-                && out.path("duration_seconds").canConvertToInt() && out.path("duration_seconds").asInt() == 1) return "WAIT";
+        if (out.size() == 1 && integer(out.path("duration_seconds"), WAIT_MIN_SECONDS, WAIT_MAX_SECONDS, false)) return "WAIT";
         String action = out.path("action").asText();
         boolean valid = switch (action) {
             case "MOVE_TO_POINT" -> out.size() == 1;
@@ -176,6 +175,20 @@ public class MqttContract {
     public static boolean isNavigation(GatewayCommand c) {
         return "NAVIGATE".equals(c.getMissionStep().getStepType()) && "MOVE_TO_POINT".equals(c.getAction());
     }
+    public static final int WAIT_MIN_SECONDS = 1, WAIT_MAX_SECONDS = 3600;
+    /**
+     * The WAIT duration of this command. Commands created before WAIT accepted a duration carry the whole StepView
+     * (duration 1); newer ones carry {@code {"duration_seconds":N}}.
+     */
+    public int waitSeconds(GatewayCommand c) {
+        var stored = json.readTree(c.getPayload());
+        var d = stored.has("duration_seconds") ? stored.path("duration_seconds")
+                : stored.path("staticConfig").has("duration_seconds") ? stored.path("staticConfig").path("duration_seconds")
+                : stored.path("staticConfig").path("durationSeconds");
+        if (d.isMissingNode() || d.isNull()) return WAIT_MIN_SECONDS;
+        if (!integer(d, WAIT_MIN_SECONDS, WAIT_MAX_SECONDS, false)) throw invalid();
+        return d.asInt();
+    }
     public static boolean isWait(GatewayCommand c) {
         return "CONDITION".equals(c.getMissionStep().getStepType()) && "WAIT".equals(c.getAction());
     }
@@ -212,7 +225,7 @@ public class MqttContract {
             n.set("input", navigationInput(c));
         } else if (isWait(c)) {
             n.put("stepType", "CONDITION"); n.put("action", "WAIT");
-            n.putObject("input").put("duration_seconds", 1);
+            n.putObject("input").put("duration_seconds", waitSeconds(c));
         } else {
             // Sensing/audio input was resolved by its handler at dispatch and is republished unchanged.
             n.put("stepType", c.getMissionStep().getStepType()); n.put("action", c.getAction());

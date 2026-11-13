@@ -47,7 +47,7 @@ class MqttContractTest {
             snapshot.replace("\"media_id\":7","\"media_id\":0"),snapshot.replace("SNAPSHOT","STREAM"),snapshot.replace("}",",\"file_path\":\"/x\"}")})
             assertThat(MqttContract.successAction(json.readTree(bad))).as(bad).isNull();
         for(String bad:new String[]{
-            "{\"duration_seconds\":2}","{\"action\":\"MOVE_TO_POINT\",\"x\":1}",
+            "{\"duration_seconds\":0}","{\"duration_seconds\":3601}","{\"duration_seconds\":1.5}","{\"action\":\"MOVE_TO_POINT\",\"x\":1}",
             "{\"action\":\"READ_ENVIRONMENT\",\"sensors\":[\"SMOKE\",\"SMOKE\"],\"sample_count\":3,\"smoke\":1,\"temperature\":null,\"humidity\":null,\"air_quality_raw\":null}",
             "{\"action\":\"READ_ENVIRONMENT\",\"sensors\":[\"SMOKE\"],\"sample_count\":3,\"smoke\":1.5,\"temperature\":null,\"humidity\":null,\"air_quality_raw\":null}",
             "{\"action\":\"READ_ENVIRONMENT\",\"sensors\":[\"SMOKE\"],\"sample_count\":3,\"smoke\":1}",

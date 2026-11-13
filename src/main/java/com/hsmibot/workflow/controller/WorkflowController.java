@@ -27,7 +27,8 @@ import org.springframework.web.bind.annotation.*;
  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="Lifecycle, version hoặc validation conflict",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"WORKFLOW_NOT_EDITABLE\",\"message\":\"Chỉ workflow DRAFT được chỉnh sửa.\",\"fieldErrors\":{}}")))
 })
 public class WorkflowController {
- private final WorkflowService service; public WorkflowController(WorkflowService service){this.service=service;}
+ private final WorkflowService service; private final com.hsmibot.mission.route.MissionRouteService routes;
+ public WorkflowController(WorkflowService service,com.hsmibot.mission.route.MissionRouteService routes){this.service=service;this.routes=routes;}
  private Long id(Jwt jwt){return Long.valueOf(jwt.getSubject());}
  @PostMapping @Operation(operationId="createWorkflow",summary="Tạo Workflow DRAFT")
  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Đã tạo",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"workflowId\":1,\"versionNo\":1,\"status\":\"DRAFT\"}}")))
@@ -50,6 +51,10 @@ public class WorkflowController {
  public ResponseEntity<ApiResponse<WorkflowView>> version(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@PathVariable Long workflowId){return ResponseEntity.status(201).body(ApiResponse.of(service.newVersion(id(jwt),houseId,workflowId)));}
  @PostMapping("/{workflowId}/validate") @Operation(operationId="validateWorkflow",summary="Kiểm tra Workflow")
  public ApiResponse<ValidationView> validate(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@PathVariable Long workflowId){return ApiResponse.of(service.validate(id(jwt),houseId,workflowId));}
+ @GetMapping("/{workflowId}/route-preview") @Operation(operationId="previewWorkflowRoute",summary="Xem trước lộ trình của Workflow",
+  description="Chạy cùng bộ lập kế hoạch như khi Mission bắt đầu trên Map của Workflow (hoặc Map đang dùng): thứ tự target (PATROL_ZONE mở rộng thành các Endpoint), luật Zone và các lỗi sẽ chặn Mission. Không lưu gì; vị trí Robot chưa biết nên kiểm tra NO_STOP tại chỗ xuất phát chỉ là cảnh báo.")
+ @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Kế hoạch xem trước và các lỗi sẽ chặn Mission",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"workflowId\":1,\"valid\":false,\"plan\":{\"schemaVersion\":1,\"snapshotPolicy\":\"PREVIEW\",\"targets\":[]},\"issues\":[{\"code\":\"NO_STOP_TARGET\",\"message\":\"Điểm 'EP_0002' nằm trong/sát Zone cấm dừng 'ZONE_0003'; Robot sẽ dừng tại đó.\",\"workflowStepId\":12,\"targetSeq\":2}]}}")))
+ public ApiResponse<com.hsmibot.mission.route.MissionRouteService.Preview> routePreview(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@PathVariable Long workflowId){return ApiResponse.of(routes.preview(id(jwt),houseId,workflowId));}
  @PostMapping("/{workflowId}/activate") @Operation(operationId="activateWorkflow",summary="Kích hoạt Workflow")
  public ApiResponse<WorkflowView> activate(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,@PathVariable Long houseId,@PathVariable Long workflowId){return ApiResponse.of(service.activate(id(jwt),houseId,workflowId));}
  @PostMapping("/{workflowId}/deactivate") @Operation(operationId="deactivateWorkflow",summary="Vô hiệu hóa Workflow")
