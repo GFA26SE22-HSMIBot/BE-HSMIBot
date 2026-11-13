@@ -3,6 +3,8 @@ package com.hsmibot.face;
 import com.hsmibot.account.entity.*;
 import com.hsmibot.account.repository.AccountRepository;
 import com.hsmibot.face.service.*;
+import com.hsmibot.face.recognition.FaceAiClient;
+import com.hsmibot.face.entity.FaceImage;
 import com.hsmibot.face.dto.FaceDtos.StatusWrite;
 import com.hsmibot.face.repository.FaceImageRepository;
 import com.hsmibot.face.repository.FaceGallerySyncAckRepository;
@@ -19,6 +21,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.*;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.mock.web.MockMultipartFile;
 import tools.jackson.databind.json.JsonMapper;
@@ -32,6 +35,9 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.any;
 
 @SpringBootTest(properties="app.robot.gateway.shared-secret=gallery-test-key")
 @AutoConfigureMockMvc @ActiveProfiles("test")
@@ -42,8 +48,9 @@ class FaceGallerySyncIntegrationTest {
     @Autowired RobotRepository robots;
     @Autowired MqttSettings gateway;
     @Autowired FaceService faces;
-    @Autowired PrivateFaceStorage storage;
-    @Autowired FaceImageRepository images;
+    @MockitoSpyBean PrivateFaceStorage storage;
+    @MockitoSpyBean FaceImageRepository images;
+    @MockitoSpyBean FaceAiClient ai;
     @Autowired FaceGallerySyncService gallery;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
@@ -73,6 +80,86 @@ class FaceGallerySyncIntegrationTest {
     String url(){return "/api/gateway/robots/"+robot+"/face-gallery";}
     SyncReport ready(){var m=gallery.manifest(robot);return new SyncReport(house,m.version(),"READY",m.images().size(),"a".repeat(64),null);}
     String syncState(){return gallery.status(owner,house).getFirst().state();}
+    List<MockMultipartFile> enrollmentFiles(int seed) throws IOException {
+        var result=new ArrayList<MockMultipartFile>();
+        for(int slot=1;slot<=5;slot++) {
+            var image=new BufferedImage(100,100,BufferedImage.TYPE_INT_RGB);
+            image.setRGB(10,10,seed+slot);var out=new ByteArrayOutputStream();ImageIO.write(image,"png",out);
+            result.add(new MockMultipartFile("slot"+slot,"untrusted-name.png","image/png",out.toByteArray()));
+        }
+        return result;
+    }
+    void acceptEnrollment() {
+        float[] vector=new float[512];vector[0]=1;
+        doReturn(new FaceAiClient.Enrollment("a".repeat(64),List.of(vector,vector,vector,vector,vector)))
+            .when(ai).enroll(anyList());
+    }
+    String profileUrl(){return "/api/houses/"+house+"/members/"+member+"/face-profile";}
+    @Test void existingFrontendEnrollmentSlotsProduceVersionedGalleryOnlyAfterActivation() throws Exception {
+        acceptEnrollment();var request=multipart(profileUrl()+"/enrollment");
+        for(var file:enrollmentFiles(100))request.file(file);
+        mvc.perform(request.header("Authorization","Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PENDING"))
+            .andExpect(jsonPath("$.data.images.length()").value(5));
+        assertThat(gallery.manifest(robot).images()).isEmpty();
+        mvc.perform(put(profileUrl()+"/status").header("Authorization","Bearer "+jwt.issue(owner))
+            .contentType("application/json").content("{\"status\":\"ACTIVE\"}"))
+            .andExpect(status().isOk());
+        var manifest=gallery.manifest(robot);assertThat(manifest.images()).hasSize(5);
+        for(var image:manifest.images()) {
+            var bytes=gallery.download(robot,image.imageId(),manifest.version()).bytes();
+            assertThat(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))).isEqualTo(image.sha256());
+        }
+        gallery.report(robot,new SyncReport(house,manifest.version(),"READY",5,"a".repeat(64),null));
+        assertThat(syncState()).isEqualTo("SYNCED");
+    }
+    @Test void replacingEnrollmentRejectsOldPiAckAndRetiresOnlyOldOriginals() throws Exception {
+        acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));
+        faces.status(owner,house,member,new StatusWrite("ACTIVE"));var old=ready();gallery.report(robot,old);
+        var oldImages=gallery.manifest(robot).images();var oldKeys=oldImages.stream().map(i->images.findById(i.imageId()).orElseThrow().getStorageKey()).toList();
+        faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(200)));
+        assertThat(syncState()).isEqualTo("PENDING");
+        assertThat(gallery.manifest(robot).images()).hasSize(5).noneMatch(i->oldImages.stream().anyMatch(o->o.imageId().equals(i.imageId())));
+        assertThatThrownBy(()->gallery.report(robot,old)).hasMessageContaining("Gallery changed");
+        assertThat(oldKeys).allMatch(k->!Files.exists(ROOT.resolve(k)));
+        gallery.report(robot,ready());assertThat(syncState()).isEqualTo("SYNCED");
+    }
+    @Test void rejectedOrUnavailableEnrollmentNeverChangesStoredPhotosOrPiVersion() throws Exception {
+        acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));
+        faces.status(owner,house,member,new StatusWrite("ACTIVE"));var old=gallery.manifest(robot);
+        doThrow(new FaceAiClient.RejectedException("FACE_NOT_FRONTAL",1,"Ảnh 1: ảnh gốc phải chính diện."))
+            .when(ai).enroll(anyList());
+        var request=multipart(profileUrl()+"/enrollment");for(var f:enrollmentFiles(200))request.file(f);
+        mvc.perform(request.header("Authorization","Bearer "+jwt.issue(owner))).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("FACE_NOT_FRONTAL"));
+        assertThat(gallery.manifest(robot)).isEqualTo(old);
+        doThrow(new FaceAiClient.UnavailableException("AI_UNAVAILABLE")).when(ai).enroll(anyList());
+        assertThatThrownBy(()->faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(300))))
+            .hasMessageContaining("thử lại");
+        assertThat(gallery.manifest(robot)).isEqualTo(old);
+    }
+    @Test void enrollmentRollbackRetainsOldGalleryAndRemovesUncommittedFiles() throws Exception {
+        acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));
+        faces.status(owner,house,member,new StatusWrite("ACTIVE"));var old=gallery.manifest(robot);
+        Set<Path> before;try(var stream=Files.list(ROOT)){before=stream.collect(java.util.stream.Collectors.toSet());}
+        doThrow(new IllegalStateException("enrollment commit fixture")).when(images).save(any(FaceImage.class));
+        assertThatThrownBy(()->faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(200))))
+            .hasMessageContaining("enrollment commit fixture");
+        assertThat(gallery.manifest(robot)).isEqualTo(old);
+        try(var stream=Files.list(ROOT)){assertThat(stream.collect(java.util.stream.Collectors.toSet())).isEqualTo(before);}
+    }
+    @Test void retiredFileCleanupFailureNeverDeletesNewlyCommittedGallery() throws Exception {
+        acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));
+        faces.status(owner,house,member,new StatusWrite("ACTIVE"));var before=gallery.manifest(robot);
+        for(var image:before.images()) {
+            String key=images.findById(image.imageId()).orElseThrow().getStorageKey();
+            doThrow(new IllegalStateException("retired storage cleanup failure")).when(storage).delete(key);
+        }
+        faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(200)));
+        var after=gallery.manifest(robot);
+        assertThat(after.images()).hasSize(5);assertThat(after.version()).isNotEqualTo(before.version());
+        for(var image:after.images())assertThat(gallery.download(robot,image.imageId(),after.version()).bytes()).isNotEmpty();
+    }
     @Test void acknowledgementIsDurableIdempotentAndSeparatesImagesFromAi() throws Exception {
         activeImage();assertThat(syncState()).isEqualTo("PENDING");var r=ready();
         gallery.report(robot,new SyncReport(house,r.version(),"IMAGES_READY",r.imageCount(),null,null));
