@@ -2,6 +2,7 @@ package com.hsmibot.face.controller;
 
 import com.hsmibot.common.api.ApiError;
 import com.hsmibot.face.dto.FaceGalleryDtos.ManifestResponse;
+import com.hsmibot.face.dto.FaceGalleryDtos.SyncReport;
 import com.hsmibot.face.service.FaceGallerySyncService;
 import com.hsmibot.workflow.service.GatewayCredentials;
 import io.swagger.v3.oas.annotations.*;
@@ -27,6 +28,16 @@ import org.springframework.web.bind.annotation.*;
 public class FaceGalleryGatewayController {
     private final FaceGallerySyncService service;
     private final GatewayCredentials credentials;
+    @PostMapping(value="/sync-status",consumes=MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId="reportRobotFaceGallerySync",summary="Xac nhan gallery va embedding da ap dung tren Pi")
+    @ApiResponse(responseCode="204",description="ACK version hien tai duoc luu; lap lai an toan, cap nhat heartbeat")
+    public ResponseEntity<Void> report(
+            @Parameter(description="Robot ID da provision",required=true) @PathVariable Long robotId,
+            @Parameter(description="Credential Gateway",required=true) @RequestHeader(value="X-Robot-Gateway-Key",required=false) String key,
+            @RequestBody SyncReport report) {
+        credentials.validateKey(key);service.report(robotId,report);
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
     @GetMapping(produces=MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId="getRobotFaceGalleryManifest",summary="Lay manifest anh nguoi nha de dong bo Pi")
     @ApiResponse(responseCode="200",description="Snapshot toi da 500 anh; khong co storage path/URL public/embedding",content=@Content(mediaType="application/json",schema=@Schema(implementation=ManifestResponse.class),examples=@ExampleObject(value="{\"data\":{\"schemaVersion\":1,\"robotId\":2,\"houseId\":10,\"version\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"images\":[]}}")))

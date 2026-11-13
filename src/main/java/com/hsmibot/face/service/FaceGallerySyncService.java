@@ -2,6 +2,8 @@ package com.hsmibot.face.service;
 
 import com.hsmibot.face.dto.FaceGalleryDtos.*;
 import com.hsmibot.face.repository.FaceImageRepository;
+import com.hsmibot.face.repository.FaceGallerySyncAckRepository;
+import com.hsmibot.face.entity.FaceGallerySyncAck;
 import com.hsmibot.house.service.HouseAccess;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
@@ -12,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
+import java.time.Instant;
 import static com.hsmibot.house.service.HouseAccess.error;
 
 /** Authenticated full snapshots. No public paths, embedding export or enrollment from camera evidence. */
@@ -22,10 +25,12 @@ public class FaceGallerySyncService {
     private final RobotRepository robots;
     private final HouseAccess access;
     private final MqttSettings gateway;
+    private final FaceGallerySyncAckRepository acknowledgements;
     @PersistenceContext private EntityManager entityManager;
     public FaceGallerySyncService(FaceImageRepository images,PrivateFaceStorage storage,
-            RobotRepository robots,HouseAccess access,MqttSettings gateway) {
+            RobotRepository robots,HouseAccess access,MqttSettings gateway,FaceGallerySyncAckRepository acknowledgements) {
         this.images=images;this.storage=storage;this.robots=robots;this.access=access;this.gateway=gateway;
+        this.acknowledgements=acknowledgements;
     }
     private Robot scope(Long id) {
         if(id==null||!id.equals(gateway.getRobotDatabaseId()))throw error(403,"GATEWAY_ROBOT_MISMATCH","Robot is not mapped to this Gateway.");
@@ -39,6 +44,45 @@ public class FaceGallerySyncService {
         return robot;
     }
     public Manifest manifest(Long robotId) {return snapshot(scope(robotId),null).manifest();}
+    public void report(Long robotId,SyncReport report) {
+        if(report==null||report.houseId()==null||report.houseId()<=0||report.version()==null
+            ||!report.version().matches("[0-9a-f]{64}")||report.state()==null
+            ||!Set.of("IMAGES_READY","READY","ERROR").contains(report.state())
+            ||report.imageCount()==null||report.imageCount()<0||report.imageCount()>500
+            ||(report.modelFingerprint()!=null&&!report.modelFingerprint().matches("[0-9a-f]{64}"))
+            ||("READY".equals(report.state())&&report.modelFingerprint()==null)
+            ||("ERROR".equals(report.state())?(report.errorCode()==null
+                ||!Set.of("AI_PROCESSING_FAILED","LOCAL_STORAGE_FAILED").contains(report.errorCode())):report.errorCode()!=null))
+            throw error(400,"INVALID_REQUEST","Invalid gallery sync report.");
+        var desired=snapshot(scope(robotId),null).manifest();
+        if(!desired.houseId().equals(report.houseId())||!desired.version().equals(report.version())
+                ||desired.images().size()!=report.imageCount())
+            throw error(409,"FACE_GALLERY_CHANGED","Gallery changed; fetch a new manifest.");
+        var ack=acknowledgements.findById(robotId).orElseGet(FaceGallerySyncAck::new);
+        ack.setRobotId(robotId);ack.setHouseId(report.houseId());ack.setGalleryVersion(report.version());
+        ack.setState(report.state());ack.setImageCount(report.imageCount());ack.setModelFingerprint(report.modelFingerprint());
+        ack.setErrorCode(report.errorCode());ack.setReportedAt(Instant.now());acknowledgements.save(ack);
+    }
+    public List<SyncStatus> status(Long accountId,Long houseId) {
+        access.lock(houseId);access.member(accountId,houseId);
+        var result=new ArrayList<SyncStatus>();
+        for(var observed:robots.findByHouseHouseIdOrderByRobotId(houseId)) {
+            var robot=robots.lock(observed.getRobotId()).orElseThrow();
+            entityManager.refresh(robot,LockModeType.PESSIMISTIC_WRITE);
+            if(robot.getHouse()==null||!houseId.equals(robot.getHouse().getHouseId()))continue;
+            var desired=snapshot(robot,null).manifest();
+            var ack=acknowledgements.findById(robot.getRobotId()).filter(a->houseId.equals(a.getHouseId())).orElse(null);
+            String state="PENDING";
+            if(ack!=null&&desired.version().equals(ack.getGalleryVersion())) {
+                state=ack.getReportedAt().isBefore(Instant.now().minusSeconds(90))?"STALE":
+                    "READY".equals(ack.getState())?"SYNCED":ack.getState();
+            }
+            result.add(new SyncStatus(robot.getRobotId(),houseId,state,desired.version(),
+                ack==null?null:ack.getGalleryVersion(),desired.images().size(),
+                ack==null?null:ack.getModelFingerprint(),ack==null?null:ack.getErrorCode(),ack==null?null:ack.getReportedAt()));
+        }
+        return List.copyOf(result);
+    }
     public record Download(byte[] bytes,String contentType,String fileName,String sha256) {}
     private record Snapshot(Manifest manifest,Download selected) {}
     public Download download(Long robotId,Long imageId,String version) {

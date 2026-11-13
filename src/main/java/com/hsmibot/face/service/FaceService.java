@@ -21,6 +21,7 @@ import static com.hsmibot.house.service.HouseAccess.error;
 
 @Service
 public class FaceService {
+ private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(FaceService.class);
  private final HouseAccess access;private final FaceProfileRepository profiles;
  private final FaceImageRepository images;
  private final PrivateFaceStorage storage;private final FaceEmbeddingRepository embeddings;
@@ -107,10 +108,11 @@ public class FaceService {
      throw error(503, "FACE_AI_UNAVAILABLE", "Chưa kiểm tra được khuôn mặt. Hãy thử lại.");
    }
    var keys = new ArrayList<String>();
+   var retired = new ArrayList<String>();
+   ProfileView saved;
    try {
      for (var image : prepared) keys.add(storage.write(image, hid, mid, profileId));
-     var retired = new ArrayList<String>();
-     var saved = tx.execute(status -> {
+     saved = tx.execute(status -> {
        access.lock(hid); access.face(id, hid, mid); HouseService.active(access.target(hid, mid));
        var p = profile(mid);
        if (!p.getFaceProfileId().equals(profileId)) throw error(409, "DATA_CONFLICT", "Hồ sơ khuôn mặt đã thay đổi.");
@@ -141,16 +143,22 @@ public class FaceService {
        p.setUpdatedAt(now());
        return view(p);
      });
-     for (String key : retired) {
-       try { storage.delete(key); } catch (IOException ignored) { }
-     }
-     return saved;
    } catch (RuntimeException failure) {
      for (String key : keys) {
-       try { storage.delete(key); } catch (IOException ignored) { }
+       try { storage.delete(key); } catch (IOException | RuntimeException cleanupFailure) {
+         failure.addSuppressed(cleanupFailure);
+       }
      }
      throw failure;
    }
+   // The new rows/files are committed. Retired-file cleanup can no longer
+   // enter the rollback path or remove the newly registered originals.
+   for (String key : retired) {
+     try { storage.delete(key); } catch (IOException | RuntimeException cleanupFailure) {
+       log.warn("Retired face image cleanup deferred; kind={}",cleanupFailure.getClass().getSimpleName());
+     }
+   }
+   return saved;
  }
  private FaceImage image(FaceProfile p,Long iid) {
    if(iid==null||iid<=0)throw error(400,"INVALID_REQUEST","ID phải là số dương.");

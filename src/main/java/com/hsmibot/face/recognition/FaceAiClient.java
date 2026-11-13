@@ -15,7 +15,7 @@ import java.time.Duration;
 import java.util.*;
 
 /**
- * Internal client of the AI Face service: SCRFD detection, alignment and w600k_mbf embeddings. The service holds no
+ * Internal client of the AI Face service: SCRFD detection, alignment and configured ArcFace embeddings. The service holds no
  * gallery and makes no identity decision; matching happens here.
  */
 @Component

@@ -86,5 +86,11 @@
     "backward_compatible": false,
     "compatible_from": [],
     "reason": "Multi-Map per House: drops uq_map_house (adds per-House key/scope uniques), adds house.active_map_id/previous_active_map_id, map.image_sha256 and workflow.map_id, and moves a verified robot.current_map_id into the House. An older app reads one Map per House (findByHouseHouseId fails once a second Map exists), still reads/writes robot.current_map_id and ignores the Active Map and workflow Map, so it must not run against V63. Data-preserving; requires release-scoped review."
+  },
+  "V64__face_gallery_sync_ack.sql": {
+    "sha256": "638cff350c61536113fab4ee91afcabd4b5fe098e7d30bf3c460b1e354ed6c7e",
+    "backward_compatible": true,
+    "compatible_from": ["63"],
+    "reason": "Adds only per-Robot gallery acknowledgement metadata. Existing V63 images do not access the new table; existing columns, writes and ownership guards are unchanged."
   }
 }
