@@ -125,14 +125,14 @@ Schema copies byte-identical in all three locations, sha256
 | Change | Direction | Compatibility |
 |---|---|---|
 | WAIT `input.duration_seconds` 1..3600 (was const 1); success output must echo the same value | BE → Robot, Robot → BE | `1` unchanged; old Robot rejects N > 1 (fail-closed) |
-| MOVE_TO_POINT / PATROL_ZONE optional `speed_zones[1..8]` of `{max_speed (0,0.2], max_angular [0.5,0.8], polygon[3..8 of [x,y]]}` | BE → Robot | sent only when the plan has enforced SPEED rules; old Robot rejects the unknown key (fail-closed) |
+| MOVE_TO_POINT / PATROL_ZONE optional `speed_zones[1..8]` of `{max_speed (0,0.2], max_angular [0.65,0.8], polygon[3..8 of [x,y]]}` | BE → Robot | sent only when the plan has enforced SPEED rules; old Robot rejects the unknown key (fail-closed) |
 | PATROL_ZONE optional `return_to_start` boolean (Robot default `true`, Backend sends `false` unless configured) | BE → Robot | additive |
 | DOCK is sent as `action:"MOVE_TO_POINT"` to the DOCK endpoint pose | BE → Robot | no new Robot action |
 | WORKFLOW batches split at 32 commands or 30 000 bytes, and before every CHECK_IF | BE → Robot | within existing limits |
 
 Robot behaviour for `speed_zones`: evaluated every lease tick against the localized pose, polygon inflated by
 0.30 m, exit hysteresis 0.10 m, effective limit `min(max_speed, zone limits)` published on `/full/speed_limit`;
-without a fresh pose all zones apply; angular limits below the static 0.5 rad/s ceiling are refused
+without a fresh pose all zones apply; angular limits below the static 0.65 rad/s ceiling are refused
 (`SPEED_ZONE_ANGULAR_UNENFORCEABLE`); a limit that cannot be published stops the step (`SPEED_LIMIT_NOT_APPLIED`).
 
 ## 4. Contract matrix

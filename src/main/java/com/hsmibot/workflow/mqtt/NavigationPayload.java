@@ -8,8 +8,8 @@ public final class NavigationPayload {
     public static final int MAX_TIMEOUT_SECONDS = 600;
     /** Robot full_protocol.speed_zones bounds. */
     public static final int SPEED_ZONES_MAX = 8, SPEED_ZONE_VERTICES_MAX = 8;
-    /** The Robot refuses a zone it cannot honour: its Nav2 angular ceiling is 0.5 rad/s. */
-    public static final double ROBOT_MAX_ANGULAR = 0.5, SPEED_ZONE_MAX_ANGULAR = 0.8;
+    /** The Robot refuses a zone it cannot honour: its Nav2 angular ceiling is 0.65 rad/s. */
+    public static final double ROBOT_MAX_ANGULAR = 0.65, SPEED_ZONE_MAX_ANGULAR = 0.8;
     /** Leaves room for the COMMAND envelope inside the Robot's 4096-byte limit. */
     public static final int MAX_INPUT_BYTES = 3800;
     private NavigationPayload() {}
@@ -35,7 +35,7 @@ public final class NavigationPayload {
         if (n.has("speed_zones")) speedZones(n.path("speed_zones"));
         return n;
     }
-    /** Same rules as the Robot: 1..8 zones of {max_speed (0,0.2], max_angular [0.5,0.8], polygon of 3..8 [x,y] with area}. */
+    /** Same rules as the Robot: 1..8 zones of {max_speed (0,0.2], max_angular [0.65,0.8], polygon of 3..8 [x,y] with area}. */
     public static void speedZones(JsonNode zones) {
         if (!zones.isArray() || zones.isEmpty() || zones.size() > SPEED_ZONES_MAX) throw MqttContract.invalid();
         for (var z : zones) {
