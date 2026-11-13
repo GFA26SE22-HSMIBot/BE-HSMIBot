@@ -44,6 +44,12 @@ public class MissionExecutionService {
  private final com.hsmibot.mapping.service.ActiveMaps activeMaps;
  private final com.hsmibot.robot.service.TeleopService teleop;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.MqttMediaCoordinator> mediaCoordinator;
+ private final com.hsmibot.mission.route.MissionRoutePlanner routes;
+ private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry;
+ /** Robot limits for one WORKFLOW message (full_protocol): 32 commands, 32768 bytes; headroom for the envelope. */
+ static final int WORKFLOW_MAX_COMMANDS=32, WORKFLOW_BUDGET_BYTES=30000, COMMAND_ENVELOPE_BYTES=300;
+ /** A start pose older than this is not trusted for the NO_STOP start check. */
+ static final int START_POSE_MAX_AGE_MS=5000;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");
  /** A Mission the Robot has already been given. QUEUED waits its turn and does not occupy the Robot. */
@@ -114,6 +120,17 @@ public class MissionExecutionService {
   if(!robotSteps.isEmpty()&&(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId())))
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
   if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
+  // The Mission Route Plan: every navigation target in order with the Zone rules, validated and frozen before anything moves.
+  if(robotSteps.stream().anyMatch(v->robot(v).navigation())){
+   var planned=routes.plan(activeMaps.forMission(m),id,m.getWorkflow()==null?null:m.getWorkflow().getWorkflowId(),
+     enabled.stream().map(s->new com.hsmibot.mission.route.MissionRoutePlanner.PlanStep(s.getMissionStepId(),view(s))).toList(),
+     startPose(m),com.hsmibot.mission.route.MissionRoutePlanner.FROZEN);
+   if(!planned.valid()){
+    var first=planned.issues().getFirst();
+    throw error(409,first.code(),String.join(" ",planned.issues().stream().map(com.hsmibot.mission.route.RoutePlan.Issue::message).distinct().limit(5).toList()));
+   }
+   m.setRoutePlan(com.hsmibot.mission.route.RoutePlans.store(json,planned.plan()));
+  }
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
   teleop.missionStarting(m.getRobot().getRobotId());
@@ -122,6 +139,12 @@ public class MissionExecutionService {
   advance(m);
  }
  private StepView view(MissionStep s){return json.readValue(s.getInputData(),StepView.class);}
+ private com.hsmibot.mission.route.MissionRoutePlanner.StartPose startPose(Mission m){
+  var status=telemetry.getObject().liveStatus(m.getRobot().getRobotId());
+  var pose=status==null?null:status.pose();
+  if(pose==null||!"map".equals(pose.frameId())||pose.ageMs()==null||pose.ageMs()>START_POSE_MAX_AGE_MS)return null;
+  return new com.hsmibot.mission.route.MissionRoutePlanner.StartPose(pose.x(),pose.y());
+ }
  private RobotStepHandler robot(StepView v){return (RobotStepHandler)handlers.require(v.stepType(),v.action());}
  /**
   * Runs steps strictly in order. Backend steps run inline; the first Robot step sends every remaining
@@ -160,7 +183,7 @@ public class MissionExecutionService {
   * commit: returns false when the first step failed and was settled.
   */
  private boolean dispatchWorkflow(Mission m){
-  var base=now();long offset=0;boolean first=true;
+  var base=now();long offset=0;boolean first=true;int count=0,bytes=0;
   for(var s:steps.ordered(m.getMissionId())){
    if(!"PENDING".equals(s.getStatus()))continue;
    var v=view(s);
@@ -177,9 +200,12 @@ public class MissionExecutionService {
     if(!settle(m,s,"FAILED",null,e.getMessage()))finish(m,"FAILED",e.getMessage());
     return false;
    }
-   first=false;offset+=cmd.expirySeconds();
+   // A full WORKFLOW message ends the batch like a CHECK_IF; the rest is sent once these steps have reported.
+   int size=cmd.payload().length()+COMMAND_ENVELOPE_BYTES;
+   if(!first&&(count>=WORKFLOW_MAX_COMMANDS||bytes+size>WORKFLOW_BUDGET_BYTES))break;
+   first=false;offset+=cmd.expirySeconds();count++;bytes+=size;
    var c=new GatewayCommand();c.setRobot(m.getRobot());c.setMissionStep(s);c.setCommandKey("mission-step:"+s.getMissionStepId());
-   c.setAction(s.getAction());c.setStatus("QUEUED");c.setCreatedAt(base);c.setPayload(cmd.payload());c.setExpiresAt(base.plusSeconds(offset));
+   c.setAction(r.wireAction());c.setStatus("QUEUED");c.setCreatedAt(base);c.setPayload(cmd.payload());c.setExpiresAt(base.plusSeconds(offset));
    commands.saveAndFlush(c);s.setStatus("QUEUED");
   }
   return true;
@@ -262,6 +288,9 @@ public class MissionExecutionService {
   boolean canceled="FAILED".equals(wireStatus)&&com.hsmibot.workflow.mqtt.MqttContract.CANCELED_BY_BACKEND.equals(errorMessage)
    &&"CANCEL_REQUESTED".equals(m.getStatus());
   var status=canceled?"CANCELLED":"SUCCEEDED".equals(wireStatus)?"COMPLETED":"FAILED";
+  // DOCK travelled as MOVE_TO_POINT: record what was reached, and that charging was not observed.
+  if("COMPLETED".equals(status)&&"DOCK".equals(s.getAction()))
+   output=DockHandler.output(json,String.valueOf(StepChecks.config(view(s)).get("dockEndpointKey")));
   boolean cont=settle(m,s,status,output,errorMessage);
   if(!canceled) safety.afterStep(s);
   if(!cont){finish(m,status,errorMessage);return;}

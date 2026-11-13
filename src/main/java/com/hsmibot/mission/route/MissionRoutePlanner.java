@@ -1,0 +1,300 @@
+package com.hsmibot.mission.route;
+
+import com.hsmibot.mapping.dto.MappingDtos.Point;
+import com.hsmibot.mapping.entity.Endpoint;
+import com.hsmibot.mapping.entity.RobotMap;
+import com.hsmibot.mapping.entity.Zone;
+import com.hsmibot.mapping.repository.EndpointRepository;
+import com.hsmibot.mapping.repository.ZoneRepository;
+import com.hsmibot.mapping.service.MapGeometry;
+import com.hsmibot.mapping.service.ZoneEndpointResolver;
+import com.hsmibot.mission.execution.RobotStepHandler;
+import com.hsmibot.mission.execution.StepHandlerRegistry;
+import com.hsmibot.mission.route.RoutePlan.*;
+import com.hsmibot.workflow.dto.WorkflowDtos.StepView;
+import com.hsmibot.workflow.mqtt.MqttContract;
+import lombok.RequiredArgsConstructor;
+import org.locationtech.jts.algorithm.MinimumDiameter;
+import org.locationtech.jts.geom.*;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
+import java.time.Clock;
+import java.util.*;
+
+/**
+ * Builds the Mission Route Plan: Workflow steps in execution order, each navigation step expanded into its targets
+ * (a PATROL_ZONE becomes its Zone's Endpoints in patrol order), plus every ACTIVE Zone rule of the Map. Pure reads:
+ * nothing is persisted here, so a preview and a Mission start resolve identically.
+ */
+@Component @RequiredArgsConstructor
+public class MissionRoutePlanner {
+    public static final int SCHEMA_VERSION = 1;
+    /** Robot full_protocol SPEED_ZONES_MAX / SPEED_ZONE_VERTICES_MAX. */
+    public static final int SPEED_ZONES_MAX = 8, SPEED_ZONE_VERTICES_MAX = 8;
+    public static final String FROZEN = "FROZEN_AT_MISSION_START", PREVIEW = "PREVIEW";
+    public static final Set<String> DOCK_ENDPOINT_TYPES = Set.of("CHARGER", "PARK");
+
+    /** One enabled step in execution order; missionStepId is null for a Workflow preview. */
+    public record PlanStep(Long missionStepId, StepView view) {}
+    /** Robot position in the map frame when the Mission starts; null when no fresh pose is known. */
+    public record StartPose(double x, double y) {}
+    /** issues block a Mission start; plan.warnings never do. */
+    public record Result(RoutePlan plan, List<Issue> issues) {
+        public boolean valid() { return issues.isEmpty(); }
+    }
+
+    private final ZoneRepository zones;
+    private final EndpointRepository endpoints;
+    private final ZoneEndpointResolver zoneEndpoints;
+    private final MapGeometry geometry;
+    private final StepHandlerRegistry handlers;
+    private final NavigationPolicySettings settings;
+    private final JsonMapper json;
+    private final Clock clock;
+    private final GeometryFactory factory = new GeometryFactory();
+
+    private record Rule(Policy policy, Zone zone, Polygon shape) {}
+
+    public Result plan(RobotMap map, Long missionId, Long workflowId, List<PlanStep> steps, StartPose start, String snapshotPolicy) {
+        var issues = new ArrayList<Issue>();
+        var warnings = new ArrayList<Issue>();
+        var rules = rules(map, issues);
+        var stepPlans = new ArrayList<StepPlan>();
+        var targets = new ArrayList<Target>();
+        var visited = new HashSet<Long>();
+        boolean conditional = false, moved = false, lastInNoStop = false;
+        for (var step : steps) {
+            var v = step.view();
+            if ("CHECK_IF".equals(v.action())) conditional = true;
+            var handler = handlers.find(v.stepType(), v.action()).orElse(null);
+            if (!(handler instanceof RobotStepHandler robot)) continue;
+            if (!robot.navigation()) {
+                // A stationary Robot step dwells where the Robot is: inside NO_STOP that is the violation NO_STOP forbids.
+                if (rules.stream().anyMatch(r -> "NO_STOP".equals(r.policy().ruleType()))) {
+                    if (moved && lastInNoStop)
+                        issues.add(new Issue("NO_STOP_DWELL", "Step '" + v.name() + "' dừng Robot tại một điểm trong Zone cấm dừng.", v.stepId(), null));
+                    else if (!moved && start == null && missionId != null)
+                        issues.add(new Issue("NO_STOP_START_POSITION_UNKNOWN", "Chưa biết vị trí Robot để kiểm tra Step '" + v.name() + "' có dừng trong Zone cấm dừng không.", v.stepId(), null));
+                    else if (!moved && start == null)
+                        warnings.add(new Issue("NO_STOP_START_POSITION_UNKNOWN", "Step '" + v.name() + "' chạy tại vị trí Robot lúc bắt đầu; sẽ kiểm tra Zone cấm dừng khi bắt đầu Mission.", v.stepId(), null));
+                    else if (!moved && engaged(rules, start.x(), start.y(), "NO_STOP"))
+                        issues.add(new Issue("NO_STOP_DWELL_AT_START", "Robot đang ở trong Zone cấm dừng; Step '" + v.name() + "' sẽ dừng tại đó.", v.stepId(), null));
+                }
+                continue;
+            }
+            var resolved = resolve(map, v, issues);
+            var seqs = new ArrayList<Integer>();
+            for (int i = 0; i < resolved.size(); i++) {
+                var r = resolved.get(i);
+                int seq = targets.size() + 1;
+                var applying = rules.stream().filter(rule -> distance(rule, r.x(), r.y()) <= settings.margin()).toList();
+                for (var rule : applying) {
+                    String type = rule.policy().ruleType();
+                    boolean assigned = r.endpoint() != null && Objects.equals(r.endpoint().getZoneId(), rule.zone().getZoneId());
+                    if ("NO_STOP".equals(type))
+                        issues.add(new Issue("NO_STOP_TARGET", "Điểm '" + r.label() + "' nằm trong/sát Zone cấm dừng '" + rule.zone().getZoneKey() + "'; Robot sẽ dừng tại đó.", v.stepId(), seq));
+                    else if ("KEEP_OUT".equals(type) && assigned)
+                        warnings.add(new Issue("KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT", "Endpoint '" + r.label() + "' được gán vào Zone '" + rule.zone().getZoneKey() + "' có loại KEEP_OUT; vẫn tuần tra như trước, nên đổi loại Zone.", v.stepId(), seq));
+                    else if ("KEEP_OUT".equals(type))
+                        issues.add(new Issue("TARGET_IN_KEEP_OUT", "Điểm '" + r.label() + "' nằm trong/sát Zone cấm vào '" + rule.zone().getZoneKey() + "'.", v.stepId(), seq));
+                }
+                if (r.endpoint() != null && !"PATROL_RETURN".equals(r.kind()) && !visited.add(r.endpoint().getEndpointId()))
+                    warnings.add(new Issue("DUPLICATE_ENDPOINT_VISIT", "Endpoint '" + r.label() + "' được ghé nhiều lần trong Mission.", v.stepId(), seq));
+                var e = r.endpoint();
+                targets.add(new Target(seq, step.missionStepId(), v.stepId(), v.action(), r.kind(), i,
+                    e == null ? null : e.getEndpointId(), e == null ? null : e.getEndpointKey(), e == null ? null : e.getEndpointName(),
+                    e == null ? null : e.getEndpointType(), e == null ? null : e.getZoneId(), r.x(), r.y(), r.yaw(),
+                    applying.stream().map(rule -> rule.policy().policyId()).toList(), conditional));
+                seqs.add(seq);
+                lastInNoStop = applying.stream().anyMatch(rule -> "NO_STOP".equals(rule.policy().ruleType()));
+                moved = true;
+            }
+            var config = config(v);
+            Zone zone = "PATROL_ZONE".equals(v.action()) && config.get("zoneKey") instanceof String key
+                ? zones.findByMapMapIdAndZoneKey(map.getMapId(), key).orElse(null) : null;
+            stepPlans.add(new StepPlan(step.missionStepId(), v.stepId(), v.name(), v.action(),
+                zone == null ? null : zone.getZoneId(), zone == null ? null : zone.getZoneKey(),
+                "PATROL_ZONE".equals(v.action()) ? returnToStart(config) : null, seqs, conditional));
+        }
+        var segments = new ArrayList<Segment>();
+        for (int i = 1; i < targets.size(); i++) {
+            var a = targets.get(i - 1);
+            var b = targets.get(i);
+            var line = factory.createLineString(new Coordinate[]{new Coordinate(a.x(), a.y()), new Coordinate(b.x(), b.y())});
+            var crosses = new ArrayList<String>();
+            for (var rule : rules) {
+                if (line.distance(rule.shape()) > settings.margin()) continue;
+                crosses.add(rule.policy().policyId());
+                boolean grouping = Objects.equals(a.zoneId(), rule.zone().getZoneId()) || Objects.equals(b.zoneId(), rule.zone().getZoneId());
+                if ("KEEP_OUT".equals(rule.policy().ruleType()) && !grouping && line.intersects(rule.shape()))
+                    warnings.add(new Issue("SEGMENT_MAY_CROSS_KEEP_OUT", "Đường thẳng giữa hai điểm liên tiếp cắt Zone cấm vào '" + rule.zone().getZoneKey()
+                        + "'; Nav2 lập đường đi thật trên costmap.", b.workflowStepId(), b.seq()));
+            }
+            segments.add(new Segment(a.seq(), b.seq(), crosses, "STRAIGHT_LINE"));
+        }
+        long speedZones = rules.stream().filter(r -> "ROBOT_SPEED_ZONE".equals(r.policy().enforcement())).count();
+        if (!targets.isEmpty() && speedZones > SPEED_ZONES_MAX)
+            issues.add(new Issue("SPEED_POLICY_TOO_COMPLEX", "Map có " + speedZones + " Zone giới hạn tốc độ; Robot nhận tối đa " + SPEED_ZONES_MAX + ".", null, null));
+        var plan = new RoutePlan(SCHEMA_VERSION, UUID.randomUUID().toString(), 1, missionId, workflowId, map.getMapId(), map.getMapName(),
+            clock.instant().toString(), snapshotPolicy,
+            new Limits(settings.getNormalMaxLinear(), settings.getNormalMaxAngular()),
+            new RoutePlan.Geometry(settings.getFootprintRadius(), settings.getLocalizationTolerance()),
+            rules.stream().map(Rule::policy).toList(), stepPlans, targets, segments, warnings);
+        return new Result(plan, issues);
+    }
+
+    /** Robot input {@code speed_zones} for this plan; empty when enforcement is off or the Map has no SPEED Zone. */
+    public static List<Map<String, Object>> speedZones(RoutePlan plan) {
+        var out = new ArrayList<Map<String, Object>>();
+        for (var p : plan.policies()) {
+            if (!"ROBOT_SPEED_ZONE".equals(p.enforcement())) continue;
+            var zone = new LinkedHashMap<String, Object>();
+            zone.put("max_speed", p.maxLinearVelocity());
+            zone.put("max_angular", p.maxAngularVelocity());
+            zone.put("polygon", p.enforcedPolygon());
+            out.add(zone);
+        }
+        return out;
+    }
+
+    private record Resolved(String kind, Endpoint endpoint, double x, double y, double yaw, String label) {}
+
+    private List<Resolved> resolve(RobotMap map, StepView v, List<Issue> issues) {
+        var c = config(v);
+        var out = new ArrayList<Resolved>();
+        switch (v.action()) {
+            case "MOVE_TO_POINT" -> {
+                if (c.get("target") instanceof Map<?, ?> t) {
+                    if (!(t.get("mapId") instanceof Number id) || id.longValue() != map.getMapId()) {
+                        issues.add(new Issue("MAP_MISMATCH", "Điểm đích không thuộc Map đang dùng.", v.stepId(), null));
+                        return out;
+                    }
+                    double x = number(t.get("x")), y = number(t.get("y")), yaw = number(t.get("yaw"));
+                    out.add(new Resolved("MAP_TARGET", null, x, y, normalize(yaw), String.format(Locale.ROOT, "(%.2f, %.2f)", x, y)));
+                } else endpoint(map, c.get("endpointKey"), v, issues).ifPresent(e -> out.add(resolved("ENDPOINT", e)));
+            }
+            case "DOCK" -> endpoint(map, c.get("dockEndpointKey"), v, issues).ifPresent(e -> {
+                if (!DOCK_ENDPOINT_TYPES.contains(e.getEndpointType()))
+                    issues.add(new Issue("DOCK_ENDPOINT_TYPE_INVALID", "DOCK cần Endpoint loại CHARGER hoặc PARK; '" + e.getEndpointKey() + "' là " + e.getEndpointType() + ".", v.stepId(), null));
+                else out.add(resolved("DOCK", e));
+            });
+            case "PATROL_ZONE" -> {
+                if (!(c.get("zoneKey") instanceof String key) || key.isBlank()) {
+                    issues.add(new Issue("WORKFLOW_ZONE_NOT_FOUND", "zoneKey là bắt buộc.", v.stepId(), null));
+                    return out;
+                }
+                var zone = zones.findByMapMapIdAndZoneKey(map.getMapId(), key).filter(z -> "ACTIVE".equals(z.getStatus()));
+                if (zone.isEmpty()) {
+                    issues.add(new Issue("WORKFLOW_ZONE_NOT_FOUND", "Zone '" + key + "' không ACTIVE trên Map đang dùng của House.", v.stepId(), null));
+                    return out;
+                }
+                var stops = zoneEndpoints.endpoints(zone.get());
+                if (stops.isEmpty()) issues.add(new Issue("PATROL_ZONE_NO_ENDPOINTS", "Zone '" + key + "' chưa được gán Endpoint ACTIVE nào.", v.stepId(), null));
+                else if (stops.size() > MqttContract.PATROL_MAX_STOPS)
+                    issues.add(new Issue("PATROL_ZONE_TOO_MANY_ENDPOINTS", "Zone '" + key + "' có hơn " + MqttContract.PATROL_MAX_STOPS + " Endpoint.", v.stepId(), null));
+                else if (stops.stream().anyMatch(e -> !"map".equals(e.getFrameId())))
+                    issues.add(new Issue("NAVIGATION_FRAME_UNSUPPORTED", "Endpoint phải thuộc frame map.", v.stepId(), null));
+                else {
+                    stops.forEach(e -> out.add(resolved("PATROL_ENDPOINT", e)));
+                    if (returnToStart(c) && stops.size() > 1) {
+                        var first = stops.getFirst();
+                        var back = resolved("PATROL_RETURN", first);
+                        out.add(back);
+                    }
+                }
+            }
+            default -> { }
+        }
+        return out;
+    }
+
+    private Optional<Endpoint> endpoint(RobotMap map, Object key, StepView v, List<Issue> issues) {
+        if (!(key instanceof String k) || k.isBlank()) {
+            issues.add(new Issue("WORKFLOW_ENDPOINT_NOT_FOUND", "Endpoint là bắt buộc.", v.stepId(), null));
+            return Optional.empty();
+        }
+        var e = endpoints.findByMapMapIdAndEndpointKey(map.getMapId(), k).filter(x -> "ACTIVE".equals(x.getStatus()));
+        if (e.isEmpty()) issues.add(new Issue("WORKFLOW_ENDPOINT_NOT_FOUND", "Endpoint '" + k + "' không ACTIVE trên Map đang dùng của House.", v.stepId(), null));
+        else if (!"map".equals(e.get().getFrameId())) {
+            issues.add(new Issue("NAVIGATION_FRAME_UNSUPPORTED", "Endpoint phải thuộc frame map.", v.stepId(), null));
+            return Optional.empty();
+        }
+        return e;
+    }
+
+    private static Resolved resolved(String kind, Endpoint e) {
+        return new Resolved(kind, e, e.getPositionX().doubleValue(), e.getPositionY().doubleValue(),
+            normalize(e.getOrientation().doubleValue()), e.getEndpointName() == null ? e.getEndpointKey() : e.getEndpointName());
+    }
+
+    /** Every ACTIVE Zone of the Map as a rule; a legacy null type is KEEP_OUT, like the mapping API. */
+    private List<Rule> rules(RobotMap map, List<Issue> issues) {
+        var out = new ArrayList<Rule>();
+        for (var z : zones.findByMapMapIdOrderByZoneId(map.getMapId())) {
+            if (!"ACTIVE".equals(z.getStatus())) continue;
+            Polygon shape;
+            try { shape = geometry.polygon(Arrays.asList(json.readValue(z.getBoundaryData(), Point[].class))); }
+            catch (RuntimeException bad) {
+                issues.add(new Issue("ZONE_POLYGON_INVALID", "Polygon của Zone '" + z.getZoneKey() + "' cần được kiểm tra lại.", null, null));
+                continue;
+            }
+            String type = z.getZoneType() == null ? "KEEP_OUT" : z.getZoneType();
+            String policyId = "zone-" + z.getZoneId();
+            var polygon = vertices(shape.getExteriorRing().getCoordinates(), false);
+            Policy policy = switch (type) {
+                case "SPEED" -> {
+                    double limit = settings.getRestrictedMaxLinear();
+                    if (z.getSpeedLimit() != null && z.getSpeedLimit().signum() > 0) limit = Math.min(limit, z.getSpeedLimit().doubleValue());
+                    yield new Policy(policyId, z.getZoneId(), z.getZoneKey(), z.getZoneName(), "SPEED_LIMIT", limit,
+                        settings.getRestrictedMaxAngular(), polygon, enforced(shape),
+                        settings.isEnforceSpeedZones() ? "ROBOT_SPEED_ZONE" : "DISABLED");
+                }
+                case "NO_STOP" -> new Policy(policyId, z.getZoneId(), z.getZoneKey(), z.getZoneName(), "NO_STOP", null, null, polygon, null, "PLAN_VALIDATION");
+                default -> new Policy(policyId, z.getZoneId(), z.getZoneKey(), z.getZoneName(), "KEEP_OUT", null, null, polygon, null, "PLAN_VALIDATION");
+            };
+            out.add(new Rule(policy, z, shape));
+        }
+        return out;
+    }
+
+    /** Convex hull, or its minimum-area rectangle beyond 8 vertices: always covers the Zone, so it can only slow down more. */
+    List<List<Double>> enforced(Polygon shape) {
+        var hull = shape.convexHull();
+        var coords = hull.getCoordinates();
+        if (coords.length - 1 > SPEED_ZONE_VERTICES_MAX) coords = new MinimumDiameter(hull).getMinimumRectangle().getCoordinates();
+        return vertices(coords, true);
+    }
+
+    private static List<List<Double>> vertices(Coordinate[] ring, boolean round) {
+        var out = new ArrayList<List<Double>>();
+        for (int i = 0; i < ring.length - 1; i++) {
+            double x = ring[i].x, y = ring[i].y;
+            out.add(round ? List.of(Math.round(x * 1000) / 1000.0, Math.round(y * 1000) / 1000.0) : List.of(x, y));
+        }
+        return out;
+    }
+
+    private boolean engaged(List<Rule> rules, double x, double y, String type) {
+        return rules.stream().anyMatch(r -> type.equals(r.policy().ruleType()) && distance(r, x, y) <= settings.margin());
+    }
+
+    private double distance(Rule rule, double x, double y) {
+        return rule.shape().distance(factory.createPoint(new Coordinate(x, y)));
+    }
+
+    public static boolean returnToStart(Map<String, Object> config) {
+        return Boolean.TRUE.equals(config.get("returnToStart"));
+    }
+
+    private static Map<String, Object> config(StepView v) {
+        return v.staticConfig() == null ? Map.of() : v.staticConfig();
+    }
+
+    private static double number(Object o) {
+        return o instanceof Number n ? n.doubleValue() : Double.NaN;
+    }
+
+    private static double normalize(double yaw) {
+        return Math.atan2(Math.sin(yaw), Math.cos(yaw));
+    }
+}

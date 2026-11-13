@@ -63,6 +63,7 @@ public class MqttCommandService {
     ||!c.getRobot().getRobotId().equals(m.getRobot().getRobotId())||n.path("missionId").asLong()!=m.getMissionId()||n.path("missionStepId").asLong()!=s.getMissionStepId())throw err(403,"MQTT_COMMAND_MISMATCH");
   boolean result="STEP_RESULT".equals(n.path("type").asText());
   if(result&&"SUCCEEDED".equals(n.path("status").asText())&&!(MqttContract.isWait(c)?"WAIT":c.getAction()).equals(MqttContract.successAction(n.path("output"))))throw MqttContract.invalid();
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&MqttContract.isWait(c)&&n.path("output").path("duration_seconds").asInt()!=contract.waitSeconds(c))throw MqttContract.invalid();
   String key="mqtt:"+(result?"result:":"received:")+c.getCommandId();String hash=hash(n);
   var old=messages.findByMessageId(key);
   if(old.isPresent()){if(!hash.equals(old.get().getPayloadHash()))throw err(409,"MQTT_RESULT_CONFLICT");return result?contract.resultAck(c):null;}

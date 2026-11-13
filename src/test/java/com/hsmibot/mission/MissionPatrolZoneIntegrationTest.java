@@ -195,11 +195,13 @@ class MissionPatrolZoneIntegrationTest {
   assertThat(List.of(w.get(2).path("x").asDouble(),w.get(2).path("y").asDouble())).as("the Zone's shape plays no part").containsExactly(15.0,15.0);
   assertThat(in.path("leg_timeout_seconds").asInt()).isEqualTo(30);assertThat(in.path("max_speed").asDouble()).isEqualTo(0.2);
   assertThat(in.path("frame_id").asText()).isEqualTo("map");assertThat(in.path("sensors").toString()).isEqualTo("[\"SMOKE\",\"TEMPERATURE\"]");
+  assertThat(in.path("return_to_start").asBoolean(true)).as("the next zone follows directly").isFalse();
+  assertThat(in.has("speed_zones")).as("this Map has no SPEED Zone").isFalse();
   assertThat(in.path("person").toString()).isEqualTo("{\"timeout_seconds\":3,\"min_confidence\":0.6,\"max_age_seconds\":2,\"capture_seconds\":3}");
   var ids=ids(in);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var gc=commands.findById(c.getCommandId()).orElseThrow();
-   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("4 legs incl. the way back + 3 stops + transit").isEqualTo(4*30+3*53+15);
+   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("3 legs (no way back unless returnToStart) + 3 stops + transit").isEqualTo(3*30+3*53+15);
    for(long m:ids){var row=media.findById(m).orElseThrow();
     assertThat(row.getUploadStatus()).isEqualTo("PENDING");assertThat(row.getMediaSource()).isEqualTo("ROBOT_EVENT");
     assertThat(row.getMissionEvent().getEventType()).isEqualTo("PATROL_ZONE_EVIDENCE");

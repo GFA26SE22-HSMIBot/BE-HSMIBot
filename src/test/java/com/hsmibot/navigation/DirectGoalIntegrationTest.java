@@ -120,7 +120,9 @@ class DirectGoalIntegrationTest {
   var cmd=message.path("commands").get(0);
   assertThat(cmd.path("stepType").asText()).isEqualTo("NAVIGATE");assertThat(cmd.path("action").asText()).isEqualTo("MOVE_TO_POINT");
   var input=cmd.path("input");
-  assertThat(input.propertyNames()).containsExactlyInAnyOrder("x","y","yaw","timeout_seconds","frame_id","max_speed");
+  // The Map's SPEED Zone travels with the goal: the Robot lowers its limit inside it (route plan, speed_zones).
+  assertThat(input.propertyNames()).containsExactlyInAnyOrder("x","y","yaw","timeout_seconds","frame_id","max_speed","speed_zones");
+  assertThat(input.path("speed_zones").toString()).isEqualTo("[{\"max_speed\":0.15,\"max_angular\":0.6,\"polygon\":[[0.0,0.0],[0.0,1.0],[1.0,1.0],[1.0,0.0]]}]");
   assertThat(input.path("x").asDouble()).isEqualTo(1.25);assertThat(input.path("y").asDouble()).isEqualTo(-0.5);
   assertThat(input.path("yaw").asDouble()).isEqualTo(1.5708);assertThat(input.path("timeout_seconds").asInt()).isEqualTo(600);
   assertThat(input.path("max_speed").asDouble()).isEqualTo(0.1);assertThat(input.path("frame_id").asText()).isEqualTo("map");

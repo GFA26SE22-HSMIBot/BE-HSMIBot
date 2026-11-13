@@ -1,6 +1,7 @@
 package com.hsmibot.mission.execution;
 
 import com.hsmibot.mission.entity.Mission;
+import com.hsmibot.mission.route.RoutePlans;
 import com.hsmibot.workflow.dto.WorkflowDtos.StepView;
 import com.hsmibot.workflow.entity.Workflow;
 import com.hsmibot.workflow.mqtt.NavigationPayload;
@@ -13,6 +14,7 @@ import static com.hsmibot.house.service.HouseAccess.error;
 /**
  * Resolves the goal on the House's READY Active Map, which must be the workflow's Map (database, no Sync Now needed), into the Robot's absolute map pose:
  * an endpointKey for user Workflows, or a map target {mapId,x,y,yaw} only inside a Direct Goal snapshot.
+ * A Mission with a route plan dispatches the target frozen at its start, with the Map's SPEED Zones as speed_zones.
  */
 @Component @RequiredArgsConstructor
 public class MoveToPointHandler implements RobotStepHandler {
@@ -48,9 +50,15 @@ public class MoveToPointHandler implements RobotStepHandler {
         var config=StepChecks.config(step);
         Long houseId=m.getRobot().getHouse().getHouseId();
         double x,y,yaw;
-        if(config.get("target") instanceof Map<?,?> t){
+        var planned=RoutePlans.targets(json,m,step.stepId());
+        if(config.get("target")!=null&&(m.getWorkflow()==null||!Workflow.hidden(m.getWorkflow())))
+            throw error(409,"WORKFLOW_STATIC_CONFIG_INVALID","target chỉ dùng cho Direct Goal.");
+        if(!planned.isEmpty()){
+            // Frozen at Mission start (route plan); a since-removed Endpoint fails here instead of being driven to.
+            RoutePlans.requireStillActive(endpoints,planned);
+            var t=planned.getFirst();x=t.x();y=t.y();yaw=t.yaw();
+        }else if(config.get("target") instanceof Map<?,?> t){
             // A raw map target never comes from a user-authored Workflow; it is re-checked against the current Map.
-            if(m.getWorkflow()==null||!Workflow.hidden(m.getWorkflow()))throw error(409,"WORKFLOW_STATIC_CONFIG_INVALID","target chỉ dùng cho Direct Goal.");
             var goal=goals.validate(houseId,t.get("mapId") instanceof Number n?n.longValue():null,number(t.get("x")),number(t.get("y")),number(t.get("yaw")));
             x=goal.x();y=goal.y();yaw=goal.yaw();
         }else{
@@ -65,9 +73,12 @@ public class MoveToPointHandler implements RobotStepHandler {
         var input=json.createObjectNode().put("x",x).put("y",y)
             .put("yaw",Math.atan2(Math.sin(yaw),Math.cos(yaw))).put("timeout_seconds",timeout).put("frame_id","map")
             .put("max_speed",Math.min(speed,0.2)); // the Robot enforces 0.2 m/s; never request more
+        var zones=RoutePlans.speedZones(json,m);
+        if(zones!=null)input.set("speed_zones",zones);
         tools.jackson.databind.JsonNode payload;
         try{payload=NavigationPayload.validate(input);}
         catch(com.hsmibot.common.api.ApiException e){throw error(409,"NAVIGATION_TARGET_INVALID","Tọa độ hoặc tốc độ Endpoint vượt giới hạn điều hướng.");}
+        NavigationPayload.requireFits(payload);
         // 60s is only the wait for COMMAND_ACK (message accepted) and never counts towards
         // timeout_seconds. timeout_seconds is the Robot's Nav2 execution deadline, measured from
         // goal acceptance; the Backend itself never cancels this step when expiresAt passes and

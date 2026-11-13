@@ -50,6 +50,10 @@ public class Mission {
     @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     @Column(name="execution_snapshot",columnDefinition="jsonb") private java.util.Map<String,Object> executionSnapshot;
 
+    /** Mission Route Plan frozen at start (V65); null for Missions without navigation or started before V65. */
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name="route_plan",columnDefinition="jsonb") private java.util.Map<String,Object> routePlan;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "schedule_id")
     private Schedule schedule;

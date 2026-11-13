@@ -359,6 +359,11 @@ public class RobotTelemetryService {
     }
 
     public boolean recentlyOnline(Long robotId) { var s=latest.get(robotId);return s!=null&&online(s); }
+    /** In-memory status for callers that already checked House access; null without telemetry or while offline. */
+    public Status liveStatus(Long robotId) {
+        var s = robotId == null ? null : latest.get(robotId);
+        return s == null || !online(s) ? null : view(robotId, s, true);
+    }
 
     private Status view(Long robotId, Snapshot s, boolean online) {
         Integer mv = s.batteryMillivolts();
