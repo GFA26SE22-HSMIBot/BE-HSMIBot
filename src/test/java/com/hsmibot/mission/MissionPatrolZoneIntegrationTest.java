@@ -117,7 +117,7 @@ class MissionPatrolZoneIntegrationTest {
  @AfterEach void disable(){settings.setEnabled(false);settings.setNavigationEnabled(false);}
 
  Zone zone(RobotMap m,String key,String polygon){
-  var z=new Zone();z.setMap(m);z.setZoneKey(key);z.setZoneName(key);z.setZoneType("KEEP_OUT");z.setFrameId("map");z.setStatus("ACTIVE");z.setWallFollowingEnabled(false);z.setBoundaryData(polygon);return zones.saveAndFlush(z);
+  var z=new Zone();z.setMap(m);z.setZoneKey(key);z.setZoneName(key);z.setZoneType("SPEED");z.setFrameId("map");z.setStatus("ACTIVE");z.setWallFollowingEnabled(false);z.setBoundaryData(polygon);return zones.saveAndFlush(z);
  }
  void endpoint(RobotMap m,String key,String x,String y,String yaw,String status,Zone zone,Integer sequence){
   var e=new Endpoint();e.setMap(m);e.setEndpointKey(key);e.setEndpointName(key);e.setEndpointType("WAYPOINT");e.setFrameId("map");e.setStatus(status);
@@ -196,7 +196,7 @@ class MissionPatrolZoneIntegrationTest {
   assertThat(in.path("leg_timeout_seconds").asInt()).isEqualTo(30);assertThat(in.path("max_speed").asDouble()).isEqualTo(0.2);
   assertThat(in.path("frame_id").asText()).isEqualTo("map");assertThat(in.path("sensors").toString()).isEqualTo("[\"SMOKE\",\"TEMPERATURE\"]");
   assertThat(in.path("return_to_start").asBoolean(true)).as("the next zone follows directly").isFalse();
-  assertThat(in.has("speed_zones")).as("this Map has no SPEED Zone").isFalse();
+  assertThat(in.path("speed_zones")).as("the patrol groups are SPEED Zones (a KEEP_OUT Zone refuses its Endpoints)").hasSize(2);
   assertThat(in.path("person").toString()).isEqualTo("{\"timeout_seconds\":3,\"min_confidence\":0.6,\"max_age_seconds\":2,\"capture_seconds\":3}");
   var ids=ids(in);
   new TransactionTemplate(manager).executeWithoutResult(tx->{

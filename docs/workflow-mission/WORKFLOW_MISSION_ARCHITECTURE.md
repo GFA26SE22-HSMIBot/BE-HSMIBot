@@ -48,13 +48,10 @@ non-`map` frame, target outside the map, target inside KEEP_OUT (see the exempti
 inside NO_STOP (see §6), DOCK target not CHARGER/PARK, speed-zone payload too large. "Inside" means
 within footprint radius + localization tolerance (0.20 + 0.10 m) of the polygon.
 
-**KEEP_OUT grouping exemption (decision to confirm).** Existing data uses Zones of type KEEP_OUT (the
-Mapping Studio default type) as patrol groups whose endpoints lie inside them. Rejecting those would
-break every existing patrol. The planner therefore accepts a target inside a KEEP_OUT zone **only when
-the endpoint is assigned to that same zone**, and reports `KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT` as a
-warning; such a zone is treated as a grouping zone (not a keep-out) for segment warnings as well. Any
-other target inside KEEP_OUT is `TARGET_IN_KEEP_OUT`. A clean model needs a separate zone type (or flag)
-for patrol groups; this is a data-model change left for the team to decide. Path feasibility between targets is
+**KEEP_OUT has no grouping exemption (decided 2026-11-13).** A target within the margin of a KEEP_OUT
+zone is always refused: `KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT` when the endpoint is assigned to that zone
+(the fix is to change the zone type to SPEED/NO_STOP or move the endpoint out), `TARGET_IN_KEEP_OUT`
+otherwise. Patrol groups therefore use SPEED or NO_STOP zones. Path feasibility between targets is
 **not** computed by the Backend (no planner there); the Robot re-checks every target against its map
 (FREE cell) at admission and Nav2 plans each leg.
 

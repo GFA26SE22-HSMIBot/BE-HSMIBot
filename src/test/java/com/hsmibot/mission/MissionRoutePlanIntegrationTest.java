@@ -233,12 +233,10 @@ class MissionRoutePlanIntegrationTest {
   execution.cancel(owner,ok,null);
  }
 
- @Test void keepOutRefusesTargetsButKeepsAssignedPatrolGroupings(){
+ @Test void keepOutRefusesTargetsEvenWhenTheEndpointIsAssignedToTheZone(){
   refused(mission(move("KO1")),"TARGET_IN_KEEP_OUT");
-  var id=started(patrol("ZONE_G"));
-  assertThat(keys(plan(id))).containsExactly("G1","G2");
-  assertThat(plan(id).path("warnings").toString()).contains("KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT");
-  execution.cancel(owner,id,null);
+  refused(mission(patrol("ZONE_G")),"KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT");
+  refused(mission(move("G1")),"KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT");
  }
 
  @Test void unusableZonesAndDocksAreRefused(){
