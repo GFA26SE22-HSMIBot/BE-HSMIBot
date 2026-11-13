@@ -96,12 +96,12 @@ Blocking (Mission start → HTTP 409 with the first code; message lists up to 5 
 | `NO_STOP_DWELL_AT_START` | a stationary step before the first navigation, Robot currently inside NO_STOP |
 | `NO_STOP_START_POSITION_UNKNOWN` | same, NO_STOP zones exist and no fresh (≤ 5 s) map pose (warning in preview) |
 | `TARGET_IN_KEEP_OUT` | target within 0.30 m of a KEEP_OUT zone it is not assigned to |
+| `KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT` | target within 0.30 m of a KEEP_OUT zone it is assigned to |
 | `SPEED_POLICY_TOO_COMPLEX` | more than 8 SPEED zones on the map |
 | `ZONE_POLYGON_INVALID` | stored zone polygon cannot be parsed |
 | `NAVIGATION_PAYLOAD_TOO_LARGE` | a navigation COMMAND input would exceed 3800 bytes (raised at dispatch) |
 
-Warnings (never block): `DUPLICATE_ENDPOINT_VISIT`, `KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT`,
-`SEGMENT_MAY_CROSS_KEEP_OUT`, `NO_STOP_START_POSITION_UNKNOWN` (preview only).
+Warnings (never block): `DUPLICATE_ENDPOINT_VISIT`, `SEGMENT_MAY_CROSS_KEEP_OUT`, `NO_STOP_START_POSITION_UNKNOWN` (preview only).
 
 ## 2. Workflow `staticConfig` (FE → Backend)
 

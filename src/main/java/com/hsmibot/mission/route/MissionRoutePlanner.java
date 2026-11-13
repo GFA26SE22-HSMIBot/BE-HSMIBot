@@ -94,7 +94,7 @@ public class MissionRoutePlanner {
                     if ("NO_STOP".equals(type))
                         issues.add(new Issue("NO_STOP_TARGET", "Điểm '" + r.label() + "' nằm trong/sát Zone cấm dừng '" + rule.zone().getZoneKey() + "'; Robot sẽ dừng tại đó.", v.stepId(), seq));
                     else if ("KEEP_OUT".equals(type) && assigned)
-                        warnings.add(new Issue("KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT", "Endpoint '" + r.label() + "' được gán vào Zone '" + rule.zone().getZoneKey() + "' có loại KEEP_OUT; vẫn tuần tra như trước, nên đổi loại Zone.", v.stepId(), seq));
+                        issues.add(new Issue("KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT", "Endpoint '" + r.label() + "' được gán vào Zone cấm vào '" + rule.zone().getZoneKey() + "'; Robot không được đi vào Zone này. Đổi loại Zone (SPEED/NO_STOP) hoặc dời Endpoint ra ngoài.", v.stepId(), seq));
                     else if ("KEEP_OUT".equals(type))
                         issues.add(new Issue("TARGET_IN_KEEP_OUT", "Điểm '" + r.label() + "' nằm trong/sát Zone cấm vào '" + rule.zone().getZoneKey() + "'.", v.stepId(), seq));
                 }
@@ -125,8 +125,7 @@ public class MissionRoutePlanner {
             for (var rule : rules) {
                 if (line.distance(rule.shape()) > settings.margin()) continue;
                 crosses.add(rule.policy().policyId());
-                boolean grouping = Objects.equals(a.zoneId(), rule.zone().getZoneId()) || Objects.equals(b.zoneId(), rule.zone().getZoneId());
-                if ("KEEP_OUT".equals(rule.policy().ruleType()) && !grouping && line.intersects(rule.shape()))
+                if ("KEEP_OUT".equals(rule.policy().ruleType()) && line.intersects(rule.shape()))
                     warnings.add(new Issue("SEGMENT_MAY_CROSS_KEEP_OUT", "Đường thẳng giữa hai điểm liên tiếp cắt Zone cấm vào '" + rule.zone().getZoneKey()
                         + "'; Nav2 lập đường đi thật trên costmap.", b.workflowStepId(), b.seq()));
             }
