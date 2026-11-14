@@ -30,14 +30,16 @@ import static com.hsmibot.house.service.HouseAccess.error;
  */
 @Component @RequiredArgsConstructor
 public class PatrolZoneHandler implements RobotStepHandler {
-    private static final Set<String> KEYS=Set.of("schemaVersion","zoneKey","maxSpeed","sensors","returnToStart");
+    private static final Set<String> KEYS=Set.of("schemaVersion","zoneKey","maxSpeed","sensors","returnToStart","dwellSeconds");
     private static final List<String> ALL_SENSORS=List.of("SMOKE","TEMPERATURE","HUMIDITY","AIR_QUALITY");
     /** Keeps the COMMAND and its STEP_RESULT inside the 4096-byte MQTT envelope. */
     public static final int MAX_ENDPOINTS=MqttContract.PATROL_MAX_STOPS;
-    static final int PERSON_TIMEOUT_SECONDS=3, PERSON_MAX_AGE_SECONDS=2, CAPTURE_SECONDS=3;
+    /** dwellSeconds: how long the Robot watches for a person at each Endpoint (its vision timeout_seconds, 1..30). */
+    static final int DEFAULT_DWELL_SECONDS=5, MAX_DWELL_SECONDS=30, PERSON_MAX_AGE_SECONDS=2, CAPTURE_SECONDS=3;
     static final double PERSON_MIN_CONFIDENCE=0.6;
     /** One stop on the Robot: one environment sample (5 s), the person watch (+2 s), the capture and its bounded upload. */
-    static final int STOP_SECONDS=5+PERSON_TIMEOUT_SECONDS+2+CAPTURE_SECONDS+AnalyzeVisionHandler.EVIDENCE_UPLOAD_SECONDS;
+    static int stopSeconds(int dwell){return 5+dwell+2+CAPTURE_SECONDS+AnalyzeVisionHandler.EVIDENCE_UPLOAD_SECONDS;}
+    static int dwell(Map<String,Object> config){return config.get("dwellSeconds") instanceof Number n?n.intValue():DEFAULT_DWELL_SECONDS;}
     private final JsonMapper json;
     private final ActiveMaps activeMaps;
     private final ZoneRepository zones;
@@ -57,6 +59,8 @@ public class PatrolZoneHandler implements RobotStepHandler {
                 &&sensors.stream().allMatch(s->s instanceof String v&&MqttContract.SENSORS.contains(v))&&new HashSet<>(sensors).size()==sensors.size()))
             problems.add("sensors phải là danh sách không trùng gồm SMOKE, TEMPERATURE, HUMIDITY, AIR_QUALITY.");
         if(c.containsKey("returnToStart")&&!(c.get("returnToStart") instanceof Boolean))problems.add("returnToStart phải là true hoặc false.");
+        if(c.containsKey("dwellSeconds")&&!(c.get("dwellSeconds") instanceof Integer d&&d>=1&&d<=MAX_DWELL_SECONDS))
+            problems.add("dwellSeconds phải là số nguyên 1.."+MAX_DWELL_SECONDS+".");
         int timeout=timeout(step);
         if(timeout<1||timeout>120)problems.add("PATROL_ZONE cần timeoutSeconds 1..120 cho mỗi chặng.");
         return problems;
@@ -118,10 +122,11 @@ public class PatrolZoneHandler implements RobotStepHandler {
         input.put("return_to_start",back);
         var zones=RoutePlans.speedZones(json,m);
         if(zones!=null)input.set("speed_zones",zones);
-        input.putObject("person").put("timeout_seconds",PERSON_TIMEOUT_SECONDS).put("min_confidence",PERSON_MIN_CONFIDENCE)
+        int dwell=dwell(c);
+        input.putObject("person").put("timeout_seconds",dwell).put("min_confidence",PERSON_MIN_CONFIDENCE)
             .put("max_age_seconds",PERSON_MAX_AGE_SECONDS).put("capture_seconds",CAPTURE_SECONDS);
         // Same budget as the Robot: every leg (plus the leg back to the first Endpoint when asked) and every stop; expiry adds transit margin.
-        int legs=stops.size()+(back&&stops.size()>1?1:0), seconds=legs*timeout+stops.size()*STOP_SECONDS;
+        int legs=stops.size()+(back&&stops.size()>1?1:0), seconds=legs*timeout+stops.size()*stopSeconds(dwell);
         NavigationPayload.requireFits(input);
         return new Command(input.toString(),seconds,seconds+15L,true);
     }

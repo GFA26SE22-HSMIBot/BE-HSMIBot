@@ -30,6 +30,8 @@ class StepActionValidatorTest {
 
     @Test void rejectsUnsafeActionBoundsAndUnknownSensors() {
         assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"maxSpeed\":0.21}"));
+        assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"dwellSeconds\":31}"));
+        assertDoesNotThrow(() -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"dwellSeconds\":5}"));
         assertThrows(ApiException.class, () -> validator.validate("SENSE_AND_DETECT", "READ_ENVIRONMENT", "{\"sensors\":[\"UNKNOWN\"]}"));
         assertThrows(ApiException.class, () -> validator.validate("EXECUTE_ACTION", "CAPTURE_MEDIA", "{\"mode\":\"VIDEO\",\"duration_seconds\":61}"));
     }
