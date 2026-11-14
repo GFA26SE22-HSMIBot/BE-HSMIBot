@@ -126,7 +126,7 @@ class DirectGoalIntegrationTest {
   assertThat(input.path("x").asDouble()).isEqualTo(1.25);assertThat(input.path("y").asDouble()).isEqualTo(-0.5);
   assertThat(input.path("yaw").asDouble()).isEqualTo(1.5708);assertThat(input.path("timeout_seconds").asInt()).isEqualTo(600);
   assertThat(input.path("max_speed").asDouble()).isEqualTo(0.1);assertThat(input.path("frame_id").asText()).isEqualTo("map");
-  var c=command(id);assertThat(c.getExpiresAt()).as("60 s COMMAND_ACK window, independent of the 600 s deadline").isEqualTo(c.getCreatedAt().plusSeconds(60));
+  var c=command(id);assertThat(c.getExpiresAt()).as("60 s COMMAND_ACK window, independent of the 600 s deadline").isEqualTo(c.getCreatedAt().plusSeconds(60+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS));
   mvc.perform(get("/api/houses/"+house+"/robots/"+robot+"/navigation/goals/current").with(jwt().jwt(j->j.subject(member.toString()))))
    .andExpect(status().isOk()).andExpect(jsonPath("$.data.missionId").value(id));
   mvc.perform(get("/api/houses/"+house+"/robots/"+robot+"/navigation/goals/"+id).with(jwt().jwt(j->j.subject(owner.toString()))))

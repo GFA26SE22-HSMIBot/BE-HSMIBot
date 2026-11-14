@@ -201,7 +201,7 @@ class MissionPatrolZoneIntegrationTest {
   var ids=ids(in);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var gc=commands.findById(c.getCommandId()).orElseThrow();
-   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("3 legs (no way back unless returnToStart) + 3 stops (default 5 s dwell) + transit").isEqualTo(3*30+3*55+15);
+   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("3 legs (no way back unless returnToStart) + 3 stops (default 5 s dwell) + transit").isEqualTo(3*30+3*55+15+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);
    for(long m:ids){var row=media.findById(m).orElseThrow();
     assertThat(row.getUploadStatus()).isEqualTo("PENDING");assertThat(row.getMediaSource()).isEqualTo("ROBOT_EVENT");
     assertThat(row.getMissionEvent().getEventType()).isEqualTo("PATROL_ZONE_EVIDENCE");
@@ -288,7 +288,7 @@ class MissionPatrolZoneIntegrationTest {
   assertThat(body(id).path("input").path("person").path("timeout_seconds").asInt()).isEqualTo(12);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var gc=commands.findById(c.getCommandId()).orElseThrow();
-   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).isEqualTo(3*30+3*(5+12+2+3+40)+15);
+   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).isEqualTo(3*30+3*(5+12+2+3+40)+15+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);
   });
  }
 

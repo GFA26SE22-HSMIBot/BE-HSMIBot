@@ -348,8 +348,8 @@ class MissionMultiStepIntegrationTest {
   var batch=sent(id);
   assertThat(batch).extracting(GatewayCommand::getAction).containsExactly("MOVE_TO_POINT","WAIT");
   var move=batch.get(0);var wait=batch.get(1);
-  assertThat(Duration.between(move.getCreatedAt(),move.getExpiresAt())).as("MOVE_TO_POINT only reserves the 60s ACK wait").isEqualTo(Duration.ofSeconds(60));
-  assertThat(Duration.between(move.getExpiresAt(),wait.getExpiresAt())).isEqualTo(Duration.ofSeconds(10));
+  assertThat(Duration.between(move.getCreatedAt(),move.getExpiresAt())).as("MOVE_TO_POINT only reserves the 60s ACK wait").isEqualTo(Duration.ofSeconds(60+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS));
+  assertThat(Duration.between(move.getExpiresAt(),wait.getExpiresAt())).isEqualTo(Duration.ofSeconds(10+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS));
   assertThat(publish(wait).path("input").path("duration_seconds").asInt()).isEqualTo(1);
  }
  @Test void navigationStepsTravelInTheWorkflowMessageWithoutALease(){
@@ -391,7 +391,7 @@ class MissionMultiStepIntegrationTest {
   var batch=sent(id);
   assertThat(batch).extracting(GatewayCommand::getAction).containsExactly("MOVE_TO_POINT","WAIT","MOVE_TO_POINT");
   var a=batch.get(0);var w=batch.get(1);var b=batch.get(2);
-  assertThat(Duration.between(a.getCreatedAt(),a.getExpiresAt())).as("COMMAND_ACK window, not the Nav2 deadline").isEqualTo(Duration.ofSeconds(60));
+  assertThat(Duration.between(a.getCreatedAt(),a.getExpiresAt())).as("COMMAND_ACK window, not the Nav2 deadline").isEqualTo(Duration.ofSeconds(60+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS));
   var message=json.readTree(mqtt.prepare(id).payload());assertThat(mqtt.prepare(id)).as("one WORKFLOW message").isNull();
   assertThat(message.path("type").asText()).isEqualTo("WORKFLOW");
   assertThat(message.path("commands")).extracting(n->n.path("action").asText()).containsExactly("MOVE_TO_POINT","WAIT","MOVE_TO_POINT");
@@ -402,7 +402,7 @@ class MissionMultiStepIntegrationTest {
   // A long Nav2 run passes every ACK deadline: accepted moves and the steps queued behind them never expire.
   // Time moves on; stored deadlines are not rewritten (PostgreSQL forbids that for the test, as for any client).
   var originalWait=w.getExpiresAt();
-  clock.advance(Duration.ofSeconds(300));
+  clock.advance(Duration.ofSeconds(300+2L*com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS));
   assertThat(mqtt.prepare(id)).isNull();
   assertThat(missionStatus(id)).isEqualTo("RUNNING");assertThat(sent(id)).extracting(GatewayCommand::getStatus).containsOnly("RECEIVED");
   assertThat(stepStatus(id)).containsExactly(entry("Đi A","DISPATCHED"),entry("Chờ","DISPATCHED"),entry("Đi B","DISPATCHED"));

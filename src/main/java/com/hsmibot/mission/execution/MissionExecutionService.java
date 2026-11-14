@@ -49,6 +49,9 @@ public class MissionExecutionService {
  /** Robot limits for one WORKFLOW message (full_protocol): 32 commands, 32768 bytes; headroom for the envelope. */
  /** The broker drops any message above 4096 bytes (message_size_limit, ops/mqtt/broker/mosquitto.conf) and disconnects
   * the publisher, so one WORKFLOW message (wrapper included) must stay under it; the rest goes in the next batch. */
+ /** Generous slack on every Robot step's delivery window: the Gateway refuses a step whose expiresAt leaves less than
+  * its computed budget, so exact budgets fail on any small delay. A stuck step still ends at its own timeout. */
+ public static final int DELIVERY_SLACK_SECONDS=300;
  static final int WORKFLOW_MAX_COMMANDS=32, WORKFLOW_WRAPPER_BYTES=120, WORKFLOW_BUDGET_BYTES=4096-WORKFLOW_WRAPPER_BYTES, COMMAND_ENVELOPE_BYTES=300;
  /** A start pose older than this is not trusted for the NO_STOP start check. */
  static final int START_POSE_MAX_AGE_MS=5000;
@@ -205,7 +208,7 @@ public class MissionExecutionService {
    // A full WORKFLOW message ends the batch like a CHECK_IF; the rest is sent once these steps have reported.
    int size=cmd.payload().getBytes(java.nio.charset.StandardCharsets.UTF_8).length+COMMAND_ENVELOPE_BYTES;
    if(!first&&(count>=WORKFLOW_MAX_COMMANDS||bytes+size>WORKFLOW_BUDGET_BYTES))break;
-   first=false;offset+=cmd.expirySeconds();count++;bytes+=size;
+   first=false;offset+=cmd.expirySeconds()+DELIVERY_SLACK_SECONDS;count++;bytes+=size;
    var c=new GatewayCommand();c.setRobot(m.getRobot());c.setMissionStep(s);c.setCommandKey("mission-step:"+s.getMissionStepId());
    c.setAction(r.wireAction());c.setStatus("QUEUED");c.setCreatedAt(base);c.setPayload(cmd.payload());c.setExpiresAt(base.plusSeconds(offset));
    commands.saveAndFlush(c);s.setStatus("QUEUED");
