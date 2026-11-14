@@ -185,7 +185,8 @@ class MissionPatrolZoneIntegrationTest {
   execution.cancel(owner,id,null);
  }
 
- @Test void theCommandCarriesTheZoneEndpointsInOrderWithOneReservedImagePerStop(){
+ @Test void theCommandCarriesTheZoneEndpointsInOrderAndADwellPerStop(){
+  long mediaBefore=media.count();
   var id=started(patrol());var c=command(id);var body=body(id);
   assertThat(body.path("stepType").asText()).isEqualTo("NAVIGATE");assertThat(body.path("action").asText()).isEqualTo("PATROL_ZONE");
   var in=body.path("input");var w=in.path("waypoints");
@@ -193,84 +194,46 @@ class MissionPatrolZoneIntegrationTest {
   assertThat(w.get(0).path("x").asDouble()).isEqualTo(1.0);assertThat(w.get(0).path("yaw").asDouble()).isCloseTo(4.0-2*Math.PI,within(1e-9));
   assertThat(List.of(w.get(1).path("x").asDouble(),w.get(1).path("y").asDouble())).containsExactly(2.0,2.0);assertThat(w.get(1).path("yaw").asDouble()).isCloseTo(0.5,within(1e-9));
   assertThat(List.of(w.get(2).path("x").asDouble(),w.get(2).path("y").asDouble())).as("the Zone's shape plays no part").containsExactly(15.0,15.0);
+  for(var point:w)assertThat(point.has("media_id")).as("no image is reserved for a stop").isFalse();
   assertThat(in.path("leg_timeout_seconds").asInt()).isEqualTo(30);assertThat(in.path("max_speed").asDouble()).isEqualTo(0.2);
-  assertThat(in.path("frame_id").asText()).isEqualTo("map");assertThat(in.path("sensors").toString()).isEqualTo("[\"SMOKE\",\"TEMPERATURE\"]");
+  assertThat(in.path("frame_id").asText()).isEqualTo("map");
+  assertThat(in.has("sensors")).as("a legacy sensors list is ignored").isFalse();assertThat(in.has("person")).isFalse();
+  assertThat(in.path("dwell_seconds").asInt()).as("default dwell").isEqualTo(5);
   assertThat(in.path("return_to_start").asBoolean(true)).as("the next zone follows directly").isFalse();
   assertThat(in.path("speed_zones")).as("the patrol groups are SPEED Zones (a KEEP_OUT Zone refuses its Endpoints)").hasSize(2);
-  assertThat(in.path("person").toString()).isEqualTo("{\"timeout_seconds\":5,\"min_confidence\":0.6,\"max_age_seconds\":2,\"capture_seconds\":3}");
-  var ids=ids(in);
+  assertThat(media.count()).isEqualTo(mediaBefore);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var gc=commands.findById(c.getCommandId()).orElseThrow();
-   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("3 legs (no way back unless returnToStart) + 3 stops (default 5 s dwell) + transit").isEqualTo(3*30+3*55+15+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);
-   for(long m:ids){var row=media.findById(m).orElseThrow();
-    assertThat(row.getUploadStatus()).isEqualTo("PENDING");assertThat(row.getMediaSource()).isEqualTo("ROBOT_EVENT");
-    assertThat(row.getMissionEvent().getEventType()).isEqualTo("PATROL_ZONE_EVIDENCE");
-    assertThat(row.getMissionEvent().getMissionStep().getMissionStepId()).isEqualTo(gc.getMissionStep().getMissionStepId());}
+   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("3 legs (no way back unless returnToStart) + 3 dwells + transit").isEqualTo(3*30+3*5+15+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);
   });
-  assertThat(Arrays.stream(ids).distinct().count()).isEqualTo(3);
  }
 
- @Test void aPersonAtOneStopIsUploadedWhileThePatrolGoesOnAndTheWorkflowContinues() throws Exception {
-  var id=started(patrol(),personCheck(),alert());var c=command(id);var ids=ids(body(id).path("input"));
-  upload(ids[1]);
-  long alertsBefore=alerts.count();
-  var robotResult=result(id,c,output(true,stop(120,30.5,0,null),stop(130,30.75,1,ids[1]),stop(null,null,null,null)),null);
-  assertThat(receive(robotResult)).contains("ACCEPTED");
-  var patrolStep=step(id,"Tuần tra Zone A");
-  assertThat(patrolStep.status()).isEqualTo("COMPLETED");
-  var out=json.readTree(patrolStep.outputData());
-  assertThat(out.path("person_detected").asBoolean()).isTrue();assertThat(out.path("stops").get(1).path("media_id").asLong()).isEqualTo(ids[1]);
-  assertThat(uploadStatus(ids[1])).isEqualTo("AVAILABLE");
-  assertThat(uploadStatus(ids[0])).as("nobody at this stop").isEqualTo("FAILED");assertThat(uploadStatus(ids[2])).isEqualTo("FAILED");
-  assertThat(step(id,"Báo có người").status()).isEqualTo("COMPLETED");assertThat(alerts.count()).isEqualTo(alertsBefore+1);
+ @Test void aDwellOnlyResultCompletesTheStep(){
+  var id=started(patrol());var c=command(id);body(id);
+  var empty=stop(null,null,null,null);
+  assertThat(receive(result(id,c,output(false,empty,empty.deepCopy(),empty.deepCopy()),null))).contains("ACCEPTED");
+  assertThat(step(id,"Tuần tra Zone A").status()).isEqualTo("COMPLETED");
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
-  assertThat(receive(robotResult)).as("MQTT redelivery").contains("ACCEPTED");
-  assertThat(alerts.count()).isEqualTo(alertsBefore+1);
  }
 
- @Test void nobodySeenSkipsTheAlert(){
-  var id=started(patrol(),personCheck(),alert());var c=command(id);var ids=ids(body(id).path("input"));
-  receive(result(id,c,output(false,stop(1,20.0,0,null),stop(2,21.0,0,null),stop(3,22.0,0,null)),null));
-  assertThat(step(id,"Báo có người").status()).isEqualTo("SKIPPED");assertThat(missionStatus(id)).isEqualTo("COMPLETED");
-  for(long m:ids)assertThat(uploadStatus(m)).isEqualTo("FAILED");
- }
-
- @Test void aPatrolResultMustMatchItsCommandAndTheStoredImages() throws Exception {
-  var id=started(patrol());var c=command(id);var ids=ids(body(id).path("input"));
+ @Test void aPatrolResultMustMatchItsCommand(){
+  var id=started(patrol());var c=command(id);body(id);
   var bad=List.of(
-   output(true,stop(1,null,0,null),stop(1,null,1,ids[1]),stop(1,null,0,null)),                 // image not uploaded yet
-   output(true,stop(1,null,1,ids[0]),stop(1,null,0,null)),                                     // one stop per waypoint
+   output(true,stop(1,null,1,null),stop(1,null,0,null)),                                       // one stop per waypoint
    output(false,stop(1,null,0,null),stop(1,null,1,null),stop(1,null,0,null)),                  // person_detected must match the stops
-   output(false,stop(1,null,0,ids[0]),stop(1,null,0,null),stop(1,null,0,null)),                // an image only where a person was seen
+   output(true,stop(1,null,0,null),stop(1,null,1,999L),stop(1,null,0,null)),                   // no image was reserved
    output(false,stop(1,null,0,null),stop(1,null,0,null),stop(1,null,0,null)).put("extra",1),
    json.createObjectNode().put("action","MOVE_TO_POINT"));                                     // another action's output
   for(var out:bad)assertThatThrownBy(()->receive(result(id,c,out,null))).as(out.toString()).isInstanceOf(ApiException.class);
-  upload(ids[1]);
-  assertThatThrownBy(()->receive(result(id,c,output(true,stop(1,null,0,null),stop(1,null,0,null),stop(1,null,1,ids[1])),null)))
-   .as("an image from another stop").isInstanceOf(ApiException.class);
   assertThat(missionStatus(id)).isEqualTo("RUNNING");
-  receive(result(id,c,output(true,stop(1,null,0,null),stop(1,null,1,ids[1]),stop(1,null,0,null)),null));
+  receive(result(id,c,output(false,stop(null,null,null,null),stop(null,null,null,null),stop(null,null,null,null)),null));
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
  }
 
- @Test void aFailedPatrolKeepsTheImagesAlreadyUploaded() throws Exception {
-  var id=started(patrol());var c=command(id);var ids=ids(body(id).path("input"));
-  upload(ids[0]);
+ @Test void aFailedPatrolFailsTheMission(){
+  var id=started(patrol());var c=command(id);body(id);
   receive(result(id,c,null,"NAV2_EXECUTION_FAILED"));
   assertThat(missionStatus(id)).isEqualTo("FAILED");
-  assertThat(uploadStatus(ids[0])).isEqualTo("AVAILABLE");assertThat(uploadStatus(ids[1])).isEqualTo("FAILED");assertThat(uploadStatus(ids[2])).isEqualTo("FAILED");
- }
-
- @Test void aFailedPatrolDoesNotReviveDeletedOrMissingEvidence(){
-  var id=started(patrol());var c=command(id);var ids=ids(body(id).path("input"));
-  new TransactionTemplate(manager).executeWithoutResult(tx->{
-   media.findById(ids[0]).orElseThrow().setUploadStatus("DELETED");
-   media.findById(ids[1]).orElseThrow().setUploadStatus("MISSING");
-  });
-  receive(result(id,c,null,"NAV2_EXECUTION_FAILED"));
-  assertThat(uploadStatus(ids[0])).isEqualTo("DELETED");
-  assertThat(uploadStatus(ids[1])).isEqualTo("MISSING");
-  assertThat(uploadStatus(ids[2])).isEqualTo("FAILED");
  }
 
  @Test void startRefusesUnusableZonesAndTheOldPatternConfig(){
@@ -283,12 +246,12 @@ class MissionPatrolZoneIntegrationTest {
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","dwellSeconds",0))),"WORKFLOW_STATIC_CONFIG_INVALID");
  }
 
- @Test void dwellSecondsIsHowLongTheRobotWatchesAtEachStop(){
+ @Test void dwellSecondsIsHowLongTheRobotStandsAtEachStop(){
   var id=started(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","dwellSeconds",12)));var c=command(id);
-  assertThat(body(id).path("input").path("person").path("timeout_seconds").asInt()).isEqualTo(12);
+  assertThat(body(id).path("input").path("dwell_seconds").asInt()).isEqualTo(12);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var gc=commands.findById(c.getCommandId()).orElseThrow();
-   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).isEqualTo(3*30+3*(5+12+2+3+40)+15+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);
+   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).isEqualTo(3*30+3*12+15+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);
   });
  }
 
@@ -304,7 +267,7 @@ class MissionPatrolZoneIntegrationTest {
   var message=json.readTree(p.payload());
   assertThat(p.payload().getBytes(java.nio.charset.StandardCharsets.UTF_8).length).isLessThanOrEqualTo(4096);
   int batch=message.path("commands").size();
-  assertThat(batch).as("the steps that do not fit follow once these have reported").isBetween(1,3);
+  assertThat(batch).as("the steps that do not fit follow once these have reported").isBetween(1,4);
   assertThat(commands.forMission(id)).hasSize(batch);
  }
 
@@ -316,13 +279,12 @@ class MissionPatrolZoneIntegrationTest {
   });
   var id=started(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_BIG")));var c=command(id);var body=body(id);
   assertThat(body.toString().getBytes().length).isLessThanOrEqualTo(4096);
-  var ids=ids(body.path("input"));assertThat(body.path("input").path("sensors")).hasSize(4);
+  assertThat(body.path("input").path("waypoints")).hasSize(16);
   var stops=new ObjectNode[16];
   for(int i=0;i<16;i++){stops[i]=stop(65535,-12.34,1000,null).put("humidity",100.0).put("air_quality_raw",65535);}
   var full=result(id,c,output(true,stops),null);
   assertThat(full.toString().getBytes().length).as("worst-case 16-stop result").isLessThanOrEqualTo(4096);
   assertThat(receive(full)).contains("ACCEPTED");
-  assertThat(ids).hasSize(16);
   new TransactionTemplate(manager).executeWithoutResult(tx->endpoint(maps.findById(map).orElseThrow(),"EP_BIG_16","15.5","15.5","0","ACTIVE",
    zones.findByMapMapIdAndZoneKey(map,"ZONE_BIG").orElseThrow(),17));
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_BIG"))),"PATROL_ZONE_TOO_MANY_ENDPOINTS");
