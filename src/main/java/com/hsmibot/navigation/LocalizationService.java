@@ -60,6 +60,11 @@ public class LocalizationService {
   access.owner(accountId,houseId);robot(houseId,robotId);modes.requireNavigation(robotId);
   return send(houseId,robotId,"CONFIRM_LOCALIZATION",json.createObjectNode());
  }
+ /** The Robot matches its current scan against its registered map and seeds AMCL there; never START or READY. */
+ @Transactional(readOnly=true) public LocalizationRequestView autoLocalize(Long accountId,Long houseId,Long robotId){
+  access.owner(accountId,houseId);robot(houseId,robotId);modes.requireNavigation(robotId);
+  return send(houseId,robotId,"AUTO_LOCALIZE",json.createObjectNode());
+ }
  @Transactional(readOnly=true) public LocalizationRequestView get(Long accountId,Long houseId,Long robotId,String requestId){
   access.member(accountId,houseId);robot(houseId,robotId);
   Entry e;synchronized(requests){e=requests.get(requestId);}

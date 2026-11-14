@@ -66,6 +66,17 @@ class LocalizationServiceTest {
   assertThat(Duration.between(Instant.parse(n.path("sentAt").asText()),Instant.parse(n.path("expiresAt").asText()))).isEqualTo(Duration.ofSeconds(10));
   assertThat(view.status()).isEqualTo("SENT");assertThat(view.code()).isNull();
  }
+ @Test void autoLocalizePublishesAnEmptyParamsOperationAndRecordsItsAck(){
+  var view=service.autoLocalize(ACCOUNT,HOUSE,ROBOT);
+  var sent=ArgumentCaptor.forClass(String.class);
+  verify(wire).publish(eq(settings.operations()),sent.capture(),eq(10L));
+  var n=json.readTree(sent.getValue());
+  assertThat(n.path("operation").asText()).isEqualTo("AUTO_LOCALIZE");
+  assertThat(n.path("params").isObject()&&n.path("params").isEmpty()).isTrue();
+  service.acceptAck(ack(view.requestId(),"AUTO_LOCALIZE",false,"AUTO_LOCALIZE_AMBIGUOUS"),false,1);
+  var done=service.get(ACCOUNT,HOUSE,ROBOT,view.requestId());
+  assertThat(done.status()).isEqualTo("REJECTED");assertThat(done.code()).isEqualTo("AUTO_LOCALIZE_AMBIGUOUS");
+ }
  @Test void acceptedAndRejectedAcksUpdateTheRequestAndPublishRealtime(){
   var a=confirm();var b=confirm();
   service.acceptAck(ack(a,"CONFIRM_LOCALIZATION",true,"LOCALIZATION_CONFIRMED"),false,1);

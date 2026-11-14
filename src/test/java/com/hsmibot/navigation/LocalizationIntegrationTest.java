@@ -124,6 +124,12 @@ class LocalizationIntegrationTest {
   mvc.perform(post(base()+"/confirm").with(jwt().jwt(j->j.subject(member.toString())))).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HOUSE_OWNER_REQUIRED"));
   pose(member,body(1.2,-0.4)).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HOUSE_OWNER_REQUIRED"));
  }
+ @Test void autoLocalizeIsOwnerOnly() throws Exception{
+  mvc.perform(post(base()+"/auto").with(jwt().jwt(j->j.subject(owner.toString())))).andExpect(status().isAccepted())
+   .andExpect(jsonPath("$.data.operation").value("AUTO_LOCALIZE")).andExpect(jsonPath("$.data.status").value("SENT"));
+  assertThat(json.readTree(published()).path("params").isEmpty()).isTrue();
+  mvc.perform(post(base()+"/auto").with(jwt().jwt(j->j.subject(member.toString())))).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HOUSE_OWNER_REQUIRED"));
+ }
  @Test void mapBoundsAndKeepOutAreCheckedLikeADirectGoal() throws Exception{
   pose(owner,body(2.5,2.5)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("GOAL_IN_KEEP_OUT_ZONE"));
   pose(owner,body(-1,0)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("COORDINATE_OUT_OF_BOUNDS"));
@@ -174,6 +180,7 @@ class LocalizationIntegrationTest {
   var base="/api/houses/{houseId}/robots/{robotId}/localization";var paths=api.path("paths");
   assertThat(paths.path(base+"/initial-pose").path("post").path("operationId").asText()).isEqualTo("setRobotInitialPose");
   assertThat(paths.path(base+"/confirm").path("post").path("operationId").asText()).isEqualTo("confirmRobotLocalization");
+  assertThat(paths.path(base+"/auto").path("post").path("operationId").asText()).isEqualTo("autoLocalizeRobot");
   assertThat(paths.path(base+"/requests/{requestId}").path("get").path("operationId").asText()).isEqualTo("getRobotLocalizationRequest");
   assertThat(paths.path(base+"/initial-pose").path("post").path("responses").has("202")).isTrue();
   assertThat(api.path("components").path("schemas").path("RobotStatus").path("properties").has("localization")).isTrue();
