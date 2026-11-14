@@ -292,6 +292,22 @@ class MissionPatrolZoneIntegrationTest {
   });
  }
 
+ @Test void everyWorkflowMessageStaysUnderTheBrokerLimit(){
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   var m=maps.findById(map).orElseThrow();
+   var big=zone(m,"ZONE_BIG","[{\"x\":10,\"y\":10},{\"x\":19,\"y\":10},{\"x\":19,\"y\":19},{\"x\":10,\"y\":19}]");
+   for(int i=0;i<16;i++)endpoint(m,"EP_BIG_"+i,"1"+(i%8)+".123456789","1"+(i/8)+".987654321","-3.1","ACTIVE",big,i+1);
+  });
+  // Whole-house patrol: several PATROL_ZONE steps are far above 4096 bytes together.
+  var id=started(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_BIG")),patrol(),patrol(),patrol());
+  var p=mqtt.prepare(id);assertThat(p).isNotNull();
+  var message=json.readTree(p.payload());
+  assertThat(p.payload().getBytes(java.nio.charset.StandardCharsets.UTF_8).length).isLessThanOrEqualTo(4096);
+  int batch=message.path("commands").size();
+  assertThat(batch).as("the steps that do not fit follow once these have reported").isBetween(1,3);
+  assertThat(commands.forMission(id)).hasSize(batch);
+ }
+
  @Test void theLargestZoneStillFitsTheMqttEnvelope(){
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var m=maps.findById(map).orElseThrow();
