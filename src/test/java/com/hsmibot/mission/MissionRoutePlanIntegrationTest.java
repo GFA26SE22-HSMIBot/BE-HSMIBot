@@ -217,7 +217,7 @@ class MissionRoutePlanIntegrationTest {
   var input=published(id).get(0).path("input");
   assertThat(input.path("return_to_start").asBoolean()).isTrue();assertThat(input.path("waypoints")).hasSize(4);
   new TransactionTemplate(manager).executeWithoutResult(tx->{var c=commands.forMission(id).getFirst();
-   assertThat(java.time.Duration.between(c.getCreatedAt(),c.getExpiresAt()).toSeconds()).isEqualTo(5*30+4*55+15);});
+   assertThat(java.time.Duration.between(c.getCreatedAt(),c.getExpiresAt()).toSeconds()).isEqualTo(5*30+4*55+15+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);});
  }
 
  @Test void aRevisitedEndpointIsAWarningNotAnError(){

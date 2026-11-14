@@ -235,7 +235,7 @@ class MissionPersonEvidenceIntegrationTest {
   assertThat(in.path("timeout_seconds").asInt()).isEqualTo(15);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var gc=commands.findById(c.getCommandId()).orElseThrow();
-   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("person wait + capture + upload + transit").isEqualTo(15+17+4+40);
+   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("person wait + capture + upload + transit").isEqualTo(15+17+4+40+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);
    for(long m:ids){var row=media.findById(m).orElseThrow();
     assertThat(row.getUploadStatus()).isEqualTo("PENDING");assertThat(row.getMissionEvent().getEventType()).isEqualTo("PERSON_EVIDENCE_CAPTURED");
     assertThat(row.getMissionEvent().getMissionStep().getMissionStepId()).isEqualTo(gc.getMissionStep().getMissionStepId());}

@@ -179,7 +179,7 @@ class MissionNavigationIntegrationTest {
   var c=command(id);
   assertThat(json.readTree(c.getPayload()).path("timeout_seconds").asInt()).isEqualTo(600);
   // The ACK deadline is the delivery window only and never grows with the execution deadline.
-  assertThat(c.getExpiresAt()).isEqualTo(c.getCreatedAt().plusSeconds(60));
+  assertThat(c.getExpiresAt()).isEqualTo(c.getCreatedAt().plusSeconds(60+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS));
  }
  @Test void navigationRejectsSixHundredAndOneSeconds(){
   stepTimeout(601);
