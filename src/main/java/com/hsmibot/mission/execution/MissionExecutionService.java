@@ -47,7 +47,9 @@ public class MissionExecutionService {
  private final com.hsmibot.mission.route.MissionRoutePlanner routes;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry;
  /** Robot limits for one WORKFLOW message (full_protocol): 32 commands, 32768 bytes; headroom for the envelope. */
- static final int WORKFLOW_MAX_COMMANDS=32, WORKFLOW_BUDGET_BYTES=30000, COMMAND_ENVELOPE_BYTES=300;
+ /** The broker drops any message above 4096 bytes (message_size_limit, ops/mqtt/broker/mosquitto.conf) and disconnects
+  * the publisher, so one WORKFLOW message (wrapper included) must stay under it; the rest goes in the next batch. */
+ static final int WORKFLOW_MAX_COMMANDS=32, WORKFLOW_WRAPPER_BYTES=120, WORKFLOW_BUDGET_BYTES=4096-WORKFLOW_WRAPPER_BYTES, COMMAND_ENVELOPE_BYTES=300;
  /** A start pose older than this is not trusted for the NO_STOP start check. */
  static final int START_POSE_MAX_AGE_MS=5000;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
@@ -201,7 +203,7 @@ public class MissionExecutionService {
     return false;
    }
    // A full WORKFLOW message ends the batch like a CHECK_IF; the rest is sent once these steps have reported.
-   int size=cmd.payload().length()+COMMAND_ENVELOPE_BYTES;
+   int size=cmd.payload().getBytes(java.nio.charset.StandardCharsets.UTF_8).length+COMMAND_ENVELOPE_BYTES;
    if(!first&&(count>=WORKFLOW_MAX_COMMANDS||bytes+size>WORKFLOW_BUDGET_BYTES))break;
    first=false;offset+=cmd.expirySeconds();count++;bytes+=size;
    var c=new GatewayCommand();c.setRobot(m.getRobot());c.setMissionStep(s);c.setCommandKey("mission-step:"+s.getMissionStepId());
