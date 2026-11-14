@@ -197,11 +197,11 @@ class MissionPatrolZoneIntegrationTest {
   assertThat(in.path("frame_id").asText()).isEqualTo("map");assertThat(in.path("sensors").toString()).isEqualTo("[\"SMOKE\",\"TEMPERATURE\"]");
   assertThat(in.path("return_to_start").asBoolean(true)).as("the next zone follows directly").isFalse();
   assertThat(in.path("speed_zones")).as("the patrol groups are SPEED Zones (a KEEP_OUT Zone refuses its Endpoints)").hasSize(2);
-  assertThat(in.path("person").toString()).isEqualTo("{\"timeout_seconds\":3,\"min_confidence\":0.6,\"max_age_seconds\":2,\"capture_seconds\":3}");
+  assertThat(in.path("person").toString()).isEqualTo("{\"timeout_seconds\":5,\"min_confidence\":0.6,\"max_age_seconds\":2,\"capture_seconds\":3}");
   var ids=ids(in);
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var gc=commands.findById(c.getCommandId()).orElseThrow();
-   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("3 legs (no way back unless returnToStart) + 3 stops + transit").isEqualTo(3*30+3*53+15);
+   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("3 legs (no way back unless returnToStart) + 3 stops (default 5 s dwell) + transit").isEqualTo(3*30+3*55+15);
    for(long m:ids){var row=media.findById(m).orElseThrow();
     assertThat(row.getUploadStatus()).isEqualTo("PENDING");assertThat(row.getMediaSource()).isEqualTo("ROBOT_EVENT");
     assertThat(row.getMissionEvent().getEventType()).isEqualTo("PATROL_ZONE_EVIDENCE");
@@ -279,6 +279,17 @@ class MissionPatrolZoneIntegrationTest {
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","pathPattern","ZIGZAG","coverageRequired",100))),"WORKFLOW_STATIC_CONFIG_INVALID");
   refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","sensors",List.of("SMOKE","SMOKE")))),"WORKFLOW_STATIC_CONFIG_INVALID");
   refused(mission(new Spec("Chặng quá dài","NAVIGATE","PATROL_ZONE",Map.of("schemaVersion",1,"zoneKey","ZONE_A"),121)),"WORKFLOW_STATIC_CONFIG_INVALID");
+  refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","dwellSeconds",31))),"WORKFLOW_STATIC_CONFIG_INVALID");
+  refused(mission(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","dwellSeconds",0))),"WORKFLOW_STATIC_CONFIG_INVALID");
+ }
+
+ @Test void dwellSecondsIsHowLongTheRobotWatchesAtEachStop(){
+  var id=started(patrol(Map.of("schemaVersion",1,"zoneKey","ZONE_A","dwellSeconds",12)));var c=command(id);
+  assertThat(body(id).path("input").path("person").path("timeout_seconds").asInt()).isEqualTo(12);
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   var gc=commands.findById(c.getCommandId()).orElseThrow();
+   assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).isEqualTo(3*30+3*(5+12+2+3+40)+15);
+  });
  }
 
  @Test void theLargestZoneStillFitsTheMqttEnvelope(){

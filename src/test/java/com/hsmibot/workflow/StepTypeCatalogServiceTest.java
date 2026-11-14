@@ -24,7 +24,7 @@ class StepTypeCatalogServiceTest {
             .satisfies(field -> { assertThat(field.minimum()).isEqualTo(0.01); assertThat(field.maximum()).isEqualTo(0.2); });
         var action = patrol.actions().stream().filter(item -> item.action().equals("PATROL_ZONE")).findFirst().orElseThrow();
         assertThat(action.owner()).isEqualTo("ROBOT");
-        assertThat(action.fields()).extracting(field -> field.name()).containsExactly("zoneKey", "maxSpeed", "sensors", "returnToStart");
+        assertThat(action.fields()).extracting(field -> field.name()).containsExactly("zoneKey", "maxSpeed", "sensors", "returnToStart", "dwellSeconds");
         assertThat(action.fields()).anySatisfy(field -> {
             assertThat(field.name()).isEqualTo("sensors");
             assertThat(field.allowedValues()).containsExactly("SMOKE", "TEMPERATURE", "HUMIDITY", "AIR_QUALITY");
