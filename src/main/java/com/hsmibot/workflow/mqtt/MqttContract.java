@@ -26,7 +26,7 @@ public class MqttContract {
     public static final String SHA256 = "[0-9a-f]{64}";
     public static final int MODE_MAPS_MAX = 32;
     public static final double COVARIANCE_MAX = 100;
-    public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION",
+    public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION","AUTO_LOCALIZE",
             "START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP");
     private static final Set<String> OPERATION_ACK = Set.of("schemaVersion","type","robotId","requestId","operation","accepted","status","observedAt");
     public static final String REQUEST_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
