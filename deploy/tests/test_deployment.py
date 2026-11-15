@@ -109,10 +109,10 @@ class FakeDeployment(deploy.Deployment):
     def docker(self, *args, **kwargs):
         self.calls.append(tuple(args))
         op = args[0]
-        if op == "build":
+        if args[:2] == ("buildx", "build"):
             if self.failure == "build":
                 raise deploy.DeployError("fake build failure")
-            return "build pass"
+            return "#8 CACHED\nbuild pass"
         if op == "update":
             self.containers[args[-1]]["HostConfig"]["RestartPolicy"]["Name"] = args[1].split("=", 1)[1]
         elif op == "stop":
@@ -136,6 +136,14 @@ class FakeDeployment(deploy.Deployment):
         elif args[:2] == ("image", "rm"):
             return self.fake_remove(self.images, args[-1], lambda i: len(i["RepoTags"]) > 1 or any(
                 c["Image"] == args[-1] for c in self.containers.values()))
+        elif args[:2] == ("system", "df"):
+            if self.failure == "system_df":
+                raise deploy.DeployError("Command failed: docker exit=1")
+            return "TYPE\tTOTAL\tACTIVE\tSIZE\tRECLAIMABLE\nImages\t4\t2\t900MB\t300MB\nBuild Cache\t12\t0\t1.5GB\t1.5GB\n"
+        elif args[:2] == ("buildx", "prune"):
+            if self.failure == "build_cache":
+                raise deploy.DeployError("Command failed: docker exit=1")
+            return "ID\tRECLAIMABLE\tSIZE\nTotal:\t1.5GB\n"
         elif op == "rename":
             self.containers[args[1]]["Name"] = "/" + args[2]
         elif op == "logs":
@@ -176,7 +184,7 @@ class FakeDeployment(deploy.Deployment):
         result = {**copy.deepcopy(self.runtime), "history": copy.deepcopy(self.history)}
         if self.failure == "race" and self.old_stopped:
             result["pending_commands"] = 1
-        if self.failure == "busy_after_build" and any(call[0] == "build" for call in self.calls):
+        if self.failure == "busy_after_build" and any(call[:2] == ("buildx", "build") for call in self.calls):
             result["active_executions"] = 1
         if self.failure == "busy_at_cutover" and ("flyway", "migrate") in self.calls:
             result["pending_commands"] = 1
@@ -441,8 +449,9 @@ class LifecycleTests(unittest.TestCase):
             r, code, output = self.execute()
         self.assertEqual(code, 0)
         self.assertIn("DEPLOY_PREFLIGHT_ONLY=PASS", output)
-        self.assertEqual([c for c in r.calls if c[0] in ("build", "pg_dump", "stop", "create", "start", "update")]
-                         + [c for c in r.calls if c == ("flyway", "migrate")], [])
+        self.assertEqual([c for c in r.calls
+                          if c[:2] == ("buildx", "build") or c == ("flyway", "migrate")
+                          or c[0] in ("pg_dump", "stop", "create", "start", "update")], [])
         self.assertFalse((self.root / "active.json").exists())
 
     def test_duplicate_commit_does_no_build_backup_migrate_or_cutover(self):
@@ -486,9 +495,13 @@ def image(identifier, *tags, revision=None):
             "Config": {"Labels": {"org.opencontainers.image.revision": revision or tags[0].rpartition(":")[2]}}}
 
 
-class CleanupTests(unittest.TestCase):
-    """Automatic cleanup through the real execute()/cleanup() against the stateful fake Docker."""
+class CleanupHarness:
+    """Shared fixture for the cleanup and retention suites: a stateful fake Docker plus the
+    invariant that no deployment ever issues a broad or forced destructive command."""
     FORBIDDEN = {"prune", "-f", "--force", "-v", "--volumes", "volume", "system"}
+    # The one pruning call the deployment may make. It addresses the BuildKit cache store only,
+    # is bounded by both filters, and runs after DEPLOY_SUCCESS. Every other shape stays banned.
+    CACHE_PRUNE = ("buildx", "prune", "--force", "--filter")
 
     def runner(self, failure=None, compatible=True, **config):
         root = Path(tempfile.mkdtemp(dir=self.tmp.name))
@@ -512,6 +525,13 @@ class CleanupTests(unittest.TestCase):
 
     def assert_safe(self, r):
         for call in r.calls:
+            if tuple(call) == ("system", "df"):
+                continue  # read-only report; it cannot reclaim anything
+            if tuple(call[:4]) == self.CACHE_PRUNE:
+                self.assertEqual(len(call), 6, call)
+                self.assertTrue(call[4].startswith("until="), call)
+                self.assertTrue(call[5].startswith("--max-used-space="), call)
+                continue
             self.assertFalse(self.FORBIDDEN & set(call), call)
 
     def clean_after_success(self, r):
@@ -529,6 +549,9 @@ class CleanupTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+
+class CleanupTests(CleanupHarness, unittest.TestCase):
+    """Automatic cleanup through the real execute()/cleanup() against the stateful fake Docker."""
 
     def test_success_removes_obsolete_generations_and_their_images(self):
         r = self.runner()
@@ -1452,3 +1475,207 @@ class RealPreflightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RetentionReportTests(CleanupHarness, unittest.TestCase):
+    """Build-cache retention and the post-cleanup storage report (deploy/README.md section 8).
+
+    These run through the real execute(), so they also prove the reports are advisory: they
+    cannot turn a successful deployment into a failure, and a failure in one does not
+    suppress the others.
+    """
+
+    def prunes(self, r):
+        return [c for c in r.calls if c[:2] == ("buildx", "prune")]
+
+    def successful(self, r):
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        return output
+
+    # --- build cache -------------------------------------------------------
+    def test_the_cache_is_bounded_by_default_without_any_configuration(self):
+        r = self.runner()
+        self.successful(r)
+        self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter",
+                                           "until=168h", "--max-used-space=4294967296")])
+
+    def test_the_vps_can_switch_the_policy_off(self):
+        r = self.runner(build_cache={"enabled": False})
+        output = self.successful(r)
+        self.assertIn("BE_BUILD_CACHE=SKIPPED reason=disabled", output)
+        self.assertEqual(self.prunes(r), [])
+
+    def test_enabled_policy_prunes_the_cache_once_within_both_bounds(self):
+        r = self.runner(build_cache={"enabled": True, "max_age_hours": 72, "max_used_bytes": 2 * 1024**3})
+        output = self.successful(r)
+        self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter",
+                                           "until=72h", "--max-used-space=2147483648")])
+        self.assertIn("BE_BUILD_CACHE=PASS max_age_hours=72 max_used_bytes=2147483648 reclaimed=1.5GB", output)
+
+    def test_an_unbounded_or_tiny_policy_is_refused_and_prunes_nothing(self):
+        for policy in ({"max_age_hours": 0},
+                       {"max_age_hours": 99999},
+                       {"max_used_bytes": 1024},
+                       {"max_age_hours": "forever"},
+                       {"max_used_bytes": None}):
+            with self.subTest(policy=policy):
+                r = self.runner(build_cache=policy)
+                output = self.successful(r)
+                self.assertIn("BE_BUILD_CACHE_WARNING", output)
+                self.assertEqual(self.prunes(r), [])
+
+    def test_a_cache_prune_failure_leaves_the_deployment_successful(self):
+        r = self.runner(failure="build_cache", build_cache={"enabled": True})
+        output = self.successful(r)
+        self.assertIn("BE_BUILD_CACHE_WARNING", output)
+        # The report after it still runs, so one advisory failure never hides the rest.
+        self.assertIn("BE_RETAINED reason=current", output)
+        self.assertIn("BE_STORAGE_FS which=root", output)
+
+    def test_a_failed_deployment_never_touches_the_build_cache(self):
+        for failure in ("preflight", "build", "backup", "migration"):
+            with self.subTest(failure=failure):
+                r = self.runner(failure=failure, build_cache={"enabled": True})
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = r.execute()
+                self.assert_safe(r)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.prunes(r), [])
+                self.assertNotIn("BE_BUILD_CACHE=PASS", out.getvalue())
+
+    # --- storage report ----------------------------------------------------
+    def test_the_report_names_the_retained_current_and_previous_generation(self):
+        r = self.runner()
+        output = self.successful(r)
+        self.assertIn("BE_RETAINED reason=current container=hsmibot-be", output)
+        self.assertIn("BE_RETAINED reason=previous_rollback", output)
+        self.assertIn("image=sha256:new", output)
+
+    def test_the_report_covers_every_filesystem_the_deployment_uses(self):
+        r = self.runner()
+        output = self.successful(r)
+        for which in ("root", "docker", "state"):
+            self.assertIn("BE_STORAGE_FS which=" + which, output)
+        self.assertIn("free_bytes=", output)
+
+    def test_a_cleanup_failure_still_produces_the_storage_report(self):
+        r = self.runner(failure="cleanup")
+        output = self.successful(r)
+        self.assertIn("BE_CLEANUP_WARNING", output)
+        self.assertIn("BE_RETAINED reason=current", output)
+        self.assertIn("BE_STORAGE_FS which=docker", output)
+
+    def test_reports_never_remove_anything(self):
+        r = self.runner(build_cache={"enabled": True})
+        before = len(self.removals(r))
+        self.successful(r)
+        removals = self.removals(r)
+        # Only cleanup() removes, and only retired generations: g1 and g2 here.
+        self.assertEqual(len(removals) - before, 4, removals)
+        for call in removals:
+            self.assertNotIn("sha256:new", call)
+            self.assertNotIn("sha256:old", call)
+
+    def test_the_report_includes_dockers_own_storage_breakdown(self):
+        r = self.runner()
+        output = self.successful(r)
+        self.assertIn("BE_STORAGE_DOCKER Images 4 2 900MB 300MB", output)
+        self.assertIn("BE_STORAGE_DOCKER Build Cache 12 0 1.5GB 1.5GB", output)
+
+    def test_the_only_system_call_is_the_read_only_report(self):
+        r = self.runner(build_cache={"enabled": True})
+        self.successful(r)
+        self.assertEqual([c for c in r.calls if c and c[0] == "system"], [("system", "df")])
+
+    def test_an_unavailable_storage_report_leaves_the_deployment_successful(self):
+        r = self.runner(failure="system_df")
+        output = self.successful(r)
+        self.assertIn("BE_STORAGE_DOCKER=UNKNOWN", output)
+        self.assertIn("BE_STORAGE_FS which=root", output)
+
+
+class BuildxTests(CleanupHarness, unittest.TestCase):
+    """The build invocation itself: which builder runs, where the image lands, and what it is called."""
+
+    def builds(self, r):
+        return [c for c in r.calls if c[:2] == ("buildx", "build")]
+
+    def test_the_release_is_built_with_buildx_and_loaded_into_the_local_image_store(self):
+        r = self.runner()
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.builds(r), [(
+            "buildx", "build", "--progress", "plain", "--platform", "linux/amd64",
+            "--build-arg", "GIT_SHA=" + SHA, "--tag", r.image, "--load", str(r.release))])
+
+    def test_the_image_tag_stays_the_immutable_commit_tag(self):
+        r = self.runner()
+        self.run_deployment(r)
+        tag = self.builds(r)[0][self.builds(r)[0].index("--tag") + 1]
+        self.assertEqual(tag, "hsmibot-be:" + SHA)
+        self.assertNotIn("latest", tag)
+        # GIT_SHA is what the Dockerfile turns into org.opencontainers.image.revision, the label
+        # cleanup and rollback identify a deployed revision by.
+        self.assertIn("GIT_SHA=" + SHA, self.builds(r)[0])
+
+    def test_the_platform_is_explicit_and_only_a_linux_platform_is_accepted(self):
+        r = self.runner(build_platform="linux/arm64")
+        self.run_deployment(r)
+        self.assertIn("linux/arm64", self.builds(r)[0])
+        for invalid in ("", "windows/amd64", "linux/amd64; rm -rf /", "../../etc"):
+            with self.subTest(platform=invalid):
+                r = self.runner(build_platform=invalid)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = r.execute()
+                self.assertEqual(code, 1)
+                self.assertIn("Invalid build_platform", out.getvalue())
+                self.assertEqual(self.builds(r), [])
+
+    def test_a_build_failure_leaves_the_running_backend_and_skips_every_later_stage(self):
+        r = self.runner(failure="build")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = r.execute()
+        output = out.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("DEPLOY_FAILED stage=build", output)
+        self.assertIn("ROLLBACK=NOT_ATTEMPTED", output)
+        journal = json.loads((r.state_dir / "active.json").read_text())
+        self.assertEqual(journal["outcome"], "failed_before_migration")
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+        self.assertEqual([c for c in r.calls if c[0] == "pg_dump" or c == ("flyway", "migrate")], [])
+        self.assertEqual(self.prunes_of(r), [])
+
+    def prunes_of(self, r):
+        return [c for c in r.calls if c[:2] == ("buildx", "prune")]
+
+    def test_the_build_never_prunes_and_the_prune_never_builds(self):
+        """Ordering invariant: nothing is reclaimed before the image, backup, migration and cutover."""
+        r = self.runner()
+        self.run_deployment(r)
+        order = [c[:2] for c in r.calls if c[:2] in (("buildx", "build"), ("buildx", "prune"))
+                 or c[0] == "pg_dump" or c == ("flyway", "migrate")]
+        self.assertEqual(order[0], ("buildx", "build"))
+        self.assertEqual(order[-1], ("buildx", "prune"))
+        self.assertIn(("pg_dump",), [(c,) for c in [o[0] for o in order]])
+
+    def test_a_digest_pinned_infrastructure_image_is_never_removed(self):
+        """The broker and database images are pinned by digest and carry no deployment labels."""
+        r = self.runner()
+        pinned = "sha256:" + "e" * 64
+        broker = container("broker", "eclipse-mosquitto@" + pinned, labels={})
+        broker["Name"] = "/hsmibot-c6-broker-broker-1"
+        r.containers["broker"] = broker
+        r.images[pinned] = {"Id": pinned, "RepoTags": ["eclipse-mosquitto@" + pinned],
+                            "Config": {"Labels": {}}}
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("broker", r.containers)
+        self.assertIn(pinned, r.images)
+        for call in self.removals(r):
+            self.assertNotIn(pinned, call)
+            self.assertNotIn("broker", call)

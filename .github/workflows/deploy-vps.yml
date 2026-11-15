@@ -14,22 +14,96 @@ permissions:
   contents: read
 
 jobs:
-  checks:
+  # Proof gate. This repository is private on the Free plan, so branch protection cannot
+  # require CI before a merge: something in this workflow must still establish that the
+  # release passed CI. Re-running the whole suite does that but repeats work CI already
+  # finished minutes earlier. Instead this job looks for a successful CI run whose
+  # recorded source tree is byte-identical to the tree about to be deployed. Identical
+  # tree means identical test outcome, so the re-run adds no information. Anything else
+  # -- no such run, a moved base, a manual dispatch, an API failure -- falls through to
+  # the full re-run below. The gate only ever skips work it can prove is redundant.
+  gate:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      retest: ${{ steps.proof.outputs.retest }}
+    steps:
+      - name: Look for CI proof covering this exact tree
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEPLOY_SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          # Fail closed: only an explicit, verified match turns the re-run off.
+          echo 'retest=true' >> "$GITHUB_OUTPUT"
+
+          if [[ -z "$HEAD_SHA" ]]; then
+            echo 'CI_PROOF=ABSENT reason=no_pull_request_head (manual dispatch); CI will re-run.'
+            exit 0
+          fi
+          if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'CI_PROOF=ABSENT reason=malformed_sha; CI will re-run.'
+            exit 0
+          fi
+
+          tree="$(gh api "repos/$REPO/commits/$DEPLOY_SHA" --jq '.commit.tree.sha' 2>/dev/null || true)"
+          if [[ ! "$tree" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'CI_PROOF=ABSENT reason=deploy_tree_unresolved; CI will re-run.'
+            exit 0
+          fi
+          echo "DEPLOY_TREE=$tree sha=$DEPLOY_SHA"
+
+          # Successful CI runs for the merged pull request's head commit.
+          runs="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&status=success&per_page=20" \
+                  --jq '.workflow_runs[].id' 2>/dev/null || true)"
+          if [[ -z "$runs" ]]; then
+            echo "CI_PROOF=ABSENT reason=no_successful_ci_run_for_head head=$HEAD_SHA; CI will re-run."
+            exit 0
+          fi
+
+          for run in $runs; do
+            # CI names the artifact after the tree it tested, so a matching, unexpired
+            # name is the proof. An expired artifact proves nothing and is ignored.
+            if gh api "repos/$REPO/actions/runs/$run/artifacts?per_page=100" \
+                 --jq '.artifacts[] | select(.expired == false) | .name' 2>/dev/null \
+               | grep -qxF "tested-tree-$tree"; then
+              echo "CI_PROOF=PASS run=$run tree=$tree; the deployed tree is byte-identical to the tested tree."
+              echo 'retest=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "CI_PROOF=ABSENT reason=no_run_recorded_this_tree tree=$tree; CI will re-run."
+
+  checks:
+    needs: gate
+    if: needs.gate.outputs.retest == 'true'
     uses: ./.github/workflows/ci.yml
     with:
       revision: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
   rollout-gate:
-    needs: checks
-    if: vars.BE_VPS_DEPLOY_ENABLED != 'true'
+    needs: [gate, checks]
+    if: >-
+      always() && needs.gate.result == 'success'
+      && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
+      && vars.BE_VPS_DEPLOY_ENABLED != 'true'
     runs-on: ubuntu-latest
     steps:
       - run: echo 'DEPLOY_NOT_RUN rollout gate closed; production is untouched. See deploy/README.md.'
 
   deploy:
-    needs: checks
-    if: vars.BE_VPS_DEPLOY_ENABLED == 'true'
+    needs: [gate, checks]
+    if: >-
+      always() && needs.gate.result == 'success'
+      && (needs.checks.result == 'success' || needs.checks.result == 'skipped')
+      && vars.BE_VPS_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

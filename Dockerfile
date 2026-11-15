@@ -3,10 +3,16 @@ FROM eclipse-temurin:21-jdk-jammy AS build
 WORKDIR /workspace
 COPY .mvn .mvn
 COPY mvnw pom.xml ./
+
+# Resolve dependencies in their own layer. Docker reuses it on every deployment
+# whose pom.xml is unchanged, so a source-only release no longer re-downloads the
+# whole Maven repository on the VPS.
+RUN chmod +x mvnw \
+    && ./mvnw -B -ntp -DskipTests dependency:go-offline
+
 COPY src src
 
-RUN chmod +x mvnw \
-    && ./mvnw -B -DskipTests package
+RUN ./mvnw -B -ntp -DskipTests package
 
 FROM eclipse-temurin:21-jre-jammy
 

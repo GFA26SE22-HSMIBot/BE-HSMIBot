@@ -52,4 +52,22 @@ jobs:
       - name: Build and test
         run: |
           chmod +x mvnw
-          ./mvnw -B test
+          ./mvnw -B -ntp test
+
+      # Records the exact source tree these tests passed on. Deploy skips re-testing
+      # only when the tree it is about to ship is byte-identical to this one.
+      - name: Record the tested source tree
+        run: |
+          set -euo pipefail
+          tree="$(git rev-parse HEAD^{tree})"
+          echo "$tree" > tested-tree.txt
+          echo "TESTED_TREE=$tree" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-tree-${{ env.TESTED_TREE }}
+          path: tested-tree.txt
+          retention-days: 5
+          if-no-files-found: error
+          # A re-run of the deployment workflow re-runs this job in the same run,
+          # where an existing artifact of the same name would otherwise conflict.
+          overwrite: true

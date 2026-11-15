@@ -4,14 +4,20 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 
 ## 1. GitHub Actions
 
-- `ci.yml`: chạy trên mọi PR vào `main`; deploy cũng gọi lại workflow này trên đúng merge commit.
-  - Job `deploy-scripts`: `bash -n`, `shellcheck`, `deploy/tests/deploy-scripts-test.sh`, `deploy/tests/test_deployment.py`.
-  - Job `backend`: `./mvnw -B test`.
+- `ci.yml`: chạy trên mọi PR vào `main`; deploy gọi lại workflow này **chỉ khi** không chứng minh được CI đã chạy trên đúng cây nguồn sắp deploy.
+  - Job `deploy-scripts`: `bash -n`, `shellcheck`, `deploy/tests/deploy-scripts-test.sh`, `deploy/tests/test_*.py`.
+  - Job `backend`: `./mvnw -B -ntp test`, sau đó upload artifact `tested-tree-<tree sha>` ghi lại chính cây nguồn (`git rev-parse HEAD^{tree}`) mà test đã pass. Artifact giữ 5 ngày.
   - Test không bao giờ đọc `.env`, xem `NoDotenvConfigDataLocationResolver` và `classpathDependencyExcludes` trong `pom.xml`.
 - `deploy-vps.yml`: chạy khi PR được merge vào `main` hoặc khi chạy tay (`workflow_dispatch`). Không bao giờ có hai lần deploy song song (`concurrency: deploy-be-production`).
-  1. Job `checks` chạy lại toàn bộ CI.
+  1. Job `gate`: tìm một CI run **thành công** trên head commit của PR đã có artifact `tested-tree-<tree của merge commit>`. Trùng tree nghĩa là cây nguồn sắp deploy giống từng byte cây đã test, nên kết quả test là như nhau và không cần chạy lại.
+     - In `CI_PROOF=PASS` → bỏ job `checks`.
+     - In `CI_PROOF=ABSENT` → chạy lại toàn bộ CI. Gate **fail closed**: chạy tay, base đã dịch chuyển, không có run thành công, artifact hết hạn, hoặc GitHub API lỗi đều dẫn tới chạy lại.
+     - Repository này là private trên Free plan nên không bật được branch protection; `gate` + `checks` là bảo đảm duy nhất rằng bản deploy đã qua test. Không được xoá hai job này.
+     - Logic của gate được test offline trong `deploy/tests/test_deploy_gate.py` (trích đúng đoạn shell từ YAML, nên YAML và test không thể lệch nhau).
   2. Nếu repository variable `BE_VPS_DEPLOY_ENABLED` khác `true` (mặc định): job `rollout-gate` in `DEPLOY_NOT_RUN`, production không bị động tới.
   3. Nếu bằng `true`: SSH vào VPS. Chỉ chấp nhận commit thuộc `origin/main`, lấy `deploy/` của đúng commit đó bằng `git archive` rồi chạy `deploy-vps.sh` → `deploy_backend.py`.
+  - `rollout-gate` và `deploy` chỉ chạy khi `gate` thành công **và** `checks` ở trạng thái `success` hoặc `skipped`. `checks` thất bại luôn chặn deploy.
+- Docker image vẫn được build trên VPS (không có container registry). `Dockerfile` tách việc tải dependency (`dependency:go-offline`) thành layer riêng trước `COPY src`, nên release chỉ đổi source sẽ dùng lại layer dependency đã cache thay vì tải lại toàn bộ Maven repository.
 
 ## 2. Các bước của `deploy_backend.py`
 
@@ -222,3 +228,75 @@ cat /var/lib/hsmibot-deploy/active.json   # previous_id = điểm rollback, cand
 
 - Đặt `"cleanup_enabled": false` trong `/etc/hsmibot/deploy.json`. Lần deploy sau in `BE_CLEANUP=SKIPPED reason=disabled` và không xóa gì.
 - Bật lại: đặt `true` hoặc xóa key. Mọi giá trị khác `true` đều được coi là tắt.
+
+## 9. Build cache và báo cáo dung lượng
+
+Sau `BE_CLEANUP`, deploy chạy thêm ba bước **advisory**: giới hạn build cache, liệt kê bản được giữ, báo cáo dung lượng. Chúng độc lập nhau và độc lập với cleanup — một bước lỗi chỉ in `*_WARNING` rồi tiếp tục bước sau. Deploy vẫn `DEPLOY_SUCCESS` (exit 0), không rollback, không xóa thêm gì.
+
+**Build cache (`BE_BUILD_CACHE`).**
+
+- Lệnh duy nhất: `docker buildx prune --force --filter until=<giờ>h --max-used-space=<bytes>`. Lệnh này **chỉ** tác động tới BuildKit cache store; nó không thể chạm tới image, container, volume hay file backup, bất kể filter là gì. `--force` chỉ để trả lời prompt xác nhận, không phải để ép xóa.
+- **Vì sao `--max-used-space` chứ không phải `--keep-storage`.** Buildx 0.30+ (VPS) không còn `--keep-storage`: CLI in `keep-storage flag has been changed to reserved-space`. Ba flag dung lượng có ngữ nghĩa **khác nhau**, đã kiểm chứng bằng `docker buildx prune --help`:
+
+  | Flag | Ý nghĩa | Dùng ở đây |
+  |---|---|---|
+  | `--max-used-space` | Mức cache **tối đa** được phép giữ lại | **Có** — đây là trần cần thiết |
+  | `--reserved-space` | Mức cache **luôn** được giữ (sàn). Đây mới là tên mới của `--keep-storage` | Không — sàn không chặn được tăng trưởng |
+  | `--min-free-space` | Dung lượng trống mục tiêu **sau** khi prune | Không |
+
+  Đổi `--keep-storage` thành `--max-used-space` **không** phải đổi tên: đó là đổi ngữ nghĩa từ sàn sang trần.
+- Luôn áp **cả hai** giới hạn. Mặc định `max_age_hours: 168` (7 ngày) và `max_used_bytes: 4294967296` (4 GiB): giữ cache đủ để tái dùng layer dependency (xem mục 1), nhưng không để nó phình vô hạn.
+- Cấu hình trong `/etc/hsmibot/deploy.json`:
+  ```json
+  "build_cache": {"enabled": true, "max_age_hours": 168, "max_used_bytes": 4294967296}
+  ```
+  Bỏ key đi thì mặc định như trên. `"enabled": false` để tắt (in `BE_BUILD_CACHE=SKIPPED reason=disabled`). Giá trị ngoài khoảng cho phép (`max_age_hours` không thuộc 1–8760, hoặc `max_used_bytes` < 512 MiB) bị **từ chối**: in `BE_BUILD_CACHE_WARNING` và **không** prune, thay vì prune với giới hạn vô nghĩa.
+- Chú ý: Backend và Frontend dùng **chung một Docker daemon**, nên chung một cache store. Cả hai repo áp cùng một policy mặc định nên kết quả không phụ thuộc repo nào deploy trước.
+- Thứ tự bắt buộc: prune chạy **sau** build, backup, migration và cutover. Có test cưỡng chế (`test_the_build_never_prunes_and_the_prune_never_builds`).
+
+**Bản được giữ (`BE_RETAINED`).** In Current và Previous theo container, tag và image ID kèm kích thước image:
+
+```
+BE_RETAINED reason=current container=hsmibot-be tag=hsmibot-be:<sha> image=sha256:... image_size=420.0MiB
+BE_RETAINED reason=previous_rollback container=hsmibot-be.previous-<UTC> tag=... image=... image_size=...
+```
+
+**Dung lượng (`BE_STORAGE_*`).**
+
+- `BE_STORAGE_DOCKER <dòng>`: nguyên văn `docker system df`. Đây là lệnh **chỉ đọc** — nó báo cáo và không thu hồi gì, và là lệnh `system` duy nhất mà deploy được phép gọi. Dòng `Build Cache` ở đây là cơ sở để điều chỉnh `keep_bytes`.
+- `BE_STORAGE_FS which=root|docker|state`: tổng/đã dùng/còn trống của từng filesystem (`/`, Docker root, state dir), tương đương `df -h /`. Nếu nhiều mục trùng filesystem, dòng sau ghi chú rõ.
+
+**Ngưỡng dung lượng trước khi deploy.** Preflight (chỉ đọc, chạy trước build/backup/migration) yêu cầu Docker root **và** state dir mỗi nơi còn ít nhất `minimum_free_bytes` (mặc định 2 GiB), nếu không thì `DEPLOY_PREFLIGHT=FAIL` và không có gì bị thay đổi. Deploy **không bao giờ** xóa image rollback để lấy chỗ: thiếu chỗ là dừng, không phải dọn thêm.
+
+## 10. Lệnh build: Buildx tường minh
+
+**Trước:**
+
+```sh
+docker --host unix:///var/run/docker.sock build \
+  --build-arg GIT_SHA=<sha> --tag hsmibot-be:<sha> <release>
+```
+
+`docker build` chọn builder theo mặc định của CLI và daemon, nên **builder nào chạy là thuộc tính của host, không phải của script này**. Log production ngày 2026-11-15 in `Step 1/16` / `Successfully built` — tức classic builder — trên một host nay đã có Buildx.
+
+**Sau:**
+
+```sh
+docker --host unix:///var/run/docker.sock buildx build \
+  --progress plain \
+  --platform linux/amd64 \
+  --build-arg GIT_SHA=<sha> \
+  --tag hsmibot-be:<sha> \
+  --load \
+  <release>
+```
+
+- `buildx build`: builder không còn phụ thuộc mặc định của host.
+- `--load`: nạp image vào local image store. Mọi bước sau (`inspect`, `create`, health, cleanup, rollback) đều cần image ở đó; với driver khác `docker` thì không có `--load` là image sẽ bị bỏ đi sau khi build.
+- `--platform linux/amd64`: cấu hình qua `build_platform`; chỉ nhận platform `linux/*`.
+- `--progress plain`: log xác định, giữ được dòng `CACHED` để kiểm chứng cache reuse.
+- **Không đổi:** tag bất biến `hsmibot-be:<sha>`, build-arg `GIT_SHA` (nguồn của label `org.opencontainers.image.revision` mà cleanup và rollback dùng để nhận diện revision), trần 30 phút, và không cần registry.
+
+**Cache strategy của Dockerfile.** Thứ tự layer: `.mvn` + `mvnw` + `pom.xml` → `dependency:go-offline` → `COPY src` → `package` → runtime stage. Thay đổi chỉ ở source **không** làm mất layer dependency.
+
+Đã cân nhắc và **không** dùng `RUN --mount=type=cache,target=/root/.m2`: layer dependency đã đạt đúng tính chất mà yêu cầu cần, trong khi cache mount sẽ (a) khiến Dockerfile không build được bằng classic builder, (b) là BuildKit cache nên vẫn bị `buildx prune` thu hồi, (c) thêm phức tạp mà lợi ích chỉ xuất hiện khi `pom.xml` đổi. Nếu sau này `pom.xml` đổi thường xuyên thì mới nên xem lại.

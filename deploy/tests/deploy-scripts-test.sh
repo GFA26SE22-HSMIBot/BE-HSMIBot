@@ -157,8 +157,11 @@ file_lacks "workflow: deploy has no push trigger (no duplicate deploy)" "$DEPLOY
 # shellcheck disable=SC2016 # literal text searched in the workflow, not expanded here
 file_has "workflow: deploy runs the exact release script" "$DEPLOY_YML" 'DEPLOY_GIT_SHA="$target"'
 file_has "workflow: first rollout is explicitly gated" "$DEPLOY_YML" "BE_VPS_DEPLOY_ENABLED"
-file_has "workflow: deployment requires offline checks" "$DEPLOY_YML" "needs: checks"
-file_has "workflow: CI builds and tests pull requests" "$CI_YML" "./mvnw -B test"
+file_has "workflow: deployment requires the proof gate and offline checks" "$DEPLOY_YML" "needs: [gate, checks]"
+file_has "workflow: deployment refuses a failed re-run" "$DEPLOY_YML" "(needs.checks.result == 'success' || needs.checks.result == 'skipped')"
+file_has "workflow: the proof gate fails closed" "$DEPLOY_YML" "echo 'retest=true' >> \"\$GITHUB_OUTPUT\""
+file_has "workflow: CI builds and tests pull requests" "$CI_YML" "./mvnw -B -ntp test"
+file_has "workflow: CI records the tree it tested" "$CI_YML" "tested-tree-\${{ env.TESTED_TREE }}"
 file_lacks "workflow: CI never runs on merge/close" "$CI_YML" "closed"
 file_lacks "workflow: CI uses no deployment secrets" "$CI_YML" "secrets."
 

@@ -9,6 +9,8 @@
   "media_storage_host_root": "/var/lib/hsmibot/media",
   "backup_keep": 7,
   "cleanup_enabled": true,
+  "build_cache": {"enabled": true, "max_age_hours": 168, "max_used_bytes": 4294967296},
+  "build_platform": "linux/amd64",
   "container": "hsmibot-be",
   "image": "hsmibot-be",
   "http_url": "http://127.0.0.1:8080/actuator/health/readiness",

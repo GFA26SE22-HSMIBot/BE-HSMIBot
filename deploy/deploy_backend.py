@@ -42,6 +42,17 @@ def require(condition, message):
         raise DeployError(message)
 
 
+def human(value):
+    """Byte count as `df -h` would print it. Reporting only; nothing branches on this."""
+    if type(value) is not int or value < 0:
+        return "unknown"
+    size = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return ("%d%s" if unit == "B" else "%.1f%s") % (size, unit)
+        size /= 1024
+
+
 def version(value):
     require(bool(re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value)), "Invalid migration version")
     return tuple(int(n) for n in value.split("."))
@@ -778,6 +789,91 @@ COMMIT;"""
         self.log("BE_CLEANUP_STORAGE after_free_bytes=" + str(after) + " reclaimed_bytes=" + str(max(0, after - before)))
         self.log("BE_CLEANUP=PASS removed_containers=" + str(removed) + " removed_images=" + str(removed_images))
 
+    def build(self):
+        """Build the release image with Buildx explicitly.
+
+        `docker build` picks its builder from CLI and daemon defaults, so which builder ran was a
+        property of the host rather than of this script: production logs from 2026-11-15 show
+        classic-builder output on a host that now ships Buildx. Naming `buildx build` makes the
+        builder, the platform and the destination of the image deterministic. `--load` puts the
+        result in the local image store, which every later step (inspect, run, cleanup) depends on,
+        and is what a non-`docker` driver would otherwise skip. The immutable `<image>:<sha>` tag,
+        the GIT_SHA build argument behind the revision label, and the 30 minute ceiling are
+        unchanged, so the image this produces is the same artifact as before."""
+        platform = self.c.get("build_platform", "linux/amd64")
+        require(bool(re.fullmatch(r"linux/[a-z0-9]+(?:/v[0-9]+)?", platform)), "Invalid build_platform")
+        return self.docker("buildx", "build",
+                           "--progress", "plain",
+                           "--platform", platform,
+                           "--build-arg", "GIT_SHA=" + self.sha,
+                           "--tag", self.image,
+                           "--load",
+                           str(self.release), timeout=1800)
+
+    def filesystems(self):
+        """Free space per filesystem this deployment uses, the `df -h /` of the report,
+        plus Docker's own storage breakdown. `system df` is read-only: it reports and
+        reclaims nothing, and it is the only `system` call this deployment may make."""
+        try:
+            for line in self.docker("system", "df").splitlines():
+                if line.strip():
+                    self.log("BE_STORAGE_DOCKER " + " ".join(line.split()))
+        except DeployError as exc:
+            self.log("BE_STORAGE_DOCKER=UNKNOWN reason=" + str(exc))
+        seen = []
+        for label, path in (("root", "/"), ("docker", self.docker_root), ("state", self.state_dir)):
+            try:
+                usage = shutil.disk_usage(path)
+            except OSError as exc:
+                self.log("BE_STORAGE_FS=UNKNOWN which=" + label + " reason=" + str(exc))
+                continue
+            key = (usage.total, usage.free)
+            self.log("BE_STORAGE_FS which=" + label + " path=" + str(path)
+                     + " total=" + human(usage.total) + " used=" + human(usage.total - usage.free)
+                     + " free=" + human(usage.free) + " free_bytes=" + str(usage.free)
+                     + (" (same filesystem as an earlier line)" if key in seen else ""))
+            seen.append(key)
+
+    def retained(self):
+        """Name the Current and Previous generation the VPS keeps, by container and image identity."""
+        for reason, identifier in (("current", self.new_id), ("previous_rollback", self.old["Id"] if self.old else None)):
+            if not identifier:
+                self.log("BE_RETAINED=NONE reason=" + reason)
+                continue
+            try:
+                container = self.inspect(identifier)
+                size = json.loads(self.docker("image", "inspect", container["Image"]))[0].get("Size")
+            except (DeployError, ValueError, KeyError, IndexError) as exc:
+                self.log("BE_RETAINED=UNKNOWN reason=" + reason + " detail=" + str(exc))
+                continue
+            self.log("BE_RETAINED reason=" + reason + " container=" + container["Name"].lstrip("/")
+                     + " tag=" + str(container["Config"].get("Image"))
+                     + " image=" + str(container["Image"])
+                     + " image_size=" + (human(size) if type(size) is int else "unknown"))
+
+    def build_cache(self):
+        """Bounded build-cache retention, so the shared BuildKit cache store cannot grow without
+        limit. Cache only: `builder prune` addresses the build cache and can never reach an image,
+        container, volume or backup, whatever the filters. Both bounds are always applied, and the
+        VPS configuration can widen, narrow or disable them (see deploy/README.md)."""
+        policy = self.c.get("build_cache") or {}
+        if policy.get("enabled") is False:
+            self.log("BE_BUILD_CACHE=SKIPPED reason=disabled")
+            return
+        hours, cap = policy.get("max_age_hours", 168), policy.get("max_used_bytes", 4 * 1024**3)
+        require(type(hours) is int and 1 <= hours <= 8760, "build_cache.max_age_hours out of range")
+        require(type(cap) is int and cap >= 512 * 1024**2, "build_cache.max_used_bytes must allow at least 512 MiB")
+        # `--max-used-space` caps how much cache may remain. It is NOT the renamed `--keep-storage`:
+        # Buildx renamed that one to `--reserved-space`, which is a floor to keep rather than a
+        # ceiling to enforce, so it would never bound growth. `--force` only answers the
+        # confirmation prompt. Both bounds are always passed, and `buildx prune` reaches the build
+        # cache alone -- no image, container, volume or backup, whatever the arguments.
+        output = self.docker("buildx", "prune", "--force",
+                             "--filter", "until=" + str(hours) + "h", "--max-used-space=" + str(cap))
+        reclaimed = re.search(r"(?im)^Total:\s*(.+)$", output)
+        self.log("BE_BUILD_CACHE=PASS max_age_hours=" + str(hours) + " max_used_bytes=" + str(cap)
+                 + " reclaimed=" + (reclaimed.group(1).strip() if reclaimed else "unreported"))
+
     def execute(self):
         try:
             self.preflight()
@@ -792,7 +888,7 @@ COMMIT;"""
                 self.log("BE_CLEANUP=SKIPPED reason=already_current")
                 return 0
             self.stage = "build"
-            self.log(self.docker("build", "--build-arg", "GIT_SHA=" + self.sha, "--tag", self.image, str(self.release), timeout=1800))
+            self.log(self.build())
             self.stage = "backup"
             self.backup()
             self.migrate()
@@ -830,10 +926,14 @@ COMMIT;"""
             self.save(outcome)
             return 1
         # Outside the deployment's try block: a cleanup failure can never reach the rollback above.
-        try:
-            self.cleanup()
-        except Exception as exc:
-            self.log("BE_CLEANUP_WARNING reason=" + str(exc) + "; deployment stays successful, remaining objects kept")
+        # Each step below is independent and advisory: the deployment has already succeeded, so a
+        # failure here is reported and nothing is retried, rolled back or removed.
+        for step, warning in ((self.cleanup, "BE_CLEANUP_WARNING"), (self.build_cache, "BE_BUILD_CACHE_WARNING"),
+                              (self.retained, "BE_RETAINED_WARNING"), (self.filesystems, "BE_STORAGE_FS_WARNING")):
+            try:
+                step()
+            except Exception as exc:
+                self.log(warning + " reason=" + str(exc) + "; deployment stays successful, remaining objects kept")
         return 0
 
 
