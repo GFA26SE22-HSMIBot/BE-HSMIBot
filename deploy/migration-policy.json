@@ -98,5 +98,11 @@
     "backward_compatible": true,
     "compatible_from": ["63", "64"],
     "reason": "Adds only the nullable mission.route_plan jsonb. Older images do not map the column and keep inserting Missions with null; existing columns, constraints and writes are unchanged."
+  },
+  "V66__map_2d_blueprint.sql": {
+    "sha256": "fa690a32eee84a564810019b598c6dcd7a41a2e1dbc099a9787db09c707729a9",
+    "backward_compatible": true,
+    "compatible_from": ["63", "64", "65"],
+    "reason": "Adds only the nullable map.blueprint_data column and the new map_blueprint_version table. Older images do not access the new table or column and keep reading and writing map rows with null blueprint_data; existing columns, constraints and writes are unchanged."
   }
 }

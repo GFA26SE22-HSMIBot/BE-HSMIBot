@@ -128,7 +128,15 @@ public class SecurityConfig {
                 }))
             .addFilterBefore(new BrowserAuthFilter(properties, json), BearerTokenAuthenticationFilter.class)
             .addFilterAfter(new AccountEligibilityFilter(accounts, json), BearerTokenAuthenticationFilter.class)
-            .headers(headers -> headers.cacheControl(cache -> {}));
+            .headers(headers -> headers.cacheControl(cache -> {})
+                .withObjectPostProcessor(new org.springframework.security.config.ObjectPostProcessor<org.springframework.security.web.header.HeaderWriterFilter>() {
+                    @Override
+                    public <O extends org.springframework.security.web.header.HeaderWriterFilter> O postProcess(O filter) {
+                        // Write security headers on the servlet request thread before async StreamingResponseBody touches Tomcat MimeHeaders.
+                        filter.setShouldWriteHeadersEagerly(true);
+                        return filter;
+                    }
+                }));
         return http.build();
     }
 

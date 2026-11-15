@@ -151,5 +151,46 @@ public final class MappingDtos {
    @Schema(description="Mô tả") String description,@Schema(description="ID điểm theo thứ tự") List<Long> endpointIds) {}
  @Schema(name="MappingDeleteResult")
  public record Deleted(@Schema(description="ID đã xóa") Long id) {}
+
+ @Schema(name="SaveBlueprintRequest")
+ public record SaveBlueprintRequest(
+   @Schema(description="Nội dung JSON bản vẽ 2D chuẩn 1:1 theo map SLAM",requiredMode=Schema.RequiredMode.REQUIRED)
+   @jakarta.validation.constraints.NotBlank(message="Nội dung bản vẽ không được để trống.")
+   @jakarta.validation.constraints.Size(max=2000000,message="Nội dung bản vẽ vượt quá giới hạn 2 MB.")
+   String blueprintJson,
+   @Schema(description="Trạng thái lưu: APPLIED (áp dụng ngay) hoặc DRAFT (lưu nháp); mặc định APPLIED",allowableValues={"APPLIED","DRAFT"},example="APPLIED")
+   String status,
+   @Schema(description="Tiêu đề hoặc ghi chú phiên bản (tùy chọn, tối đa 120 ký tự)",example="Mặt bằng tầng 1 hoàn chỉnh")
+   @jakarta.validation.constraints.Size(max=120,message="Tiêu đề phiên bản tối đa 120 ký tự.")
+   String title
+ ) {
+  public SaveBlueprintRequest{status=trim(status);title=trim(title);}
+ }
+
+ @Schema(name="BlueprintView")
+ public record BlueprintView(
+   @Schema(description="ID bản đồ SLAM",example="102") Long mapId,
+   @Schema(description="ID House sở hữu bản đồ",example="10") Long houseId,
+   @Schema(description="JSON bản vẽ 2D đang áp dụng (null nếu chưa áp dụng)") String blueprintJson,
+   @Schema(description="JSON bản vẽ 2D mới nhất trong trình chỉnh sửa (kể cả nháp)") String draftBlueprintJson,
+   @Schema(description="Trạng thái bản mới nhất: APPLIED hoặc DRAFT",example="APPLIED") String draftStatus,
+   @Schema(description="ID phiên bản đang áp dụng",example="15") Long appliedVersionId,
+   @Schema(description="ID phiên bản mới nhất",example="16") Long latestVersionId,
+   @Schema(description="Thời điểm cập nhật gần nhất (UTC)") java.time.Instant updatedAt
+ ) {}
+
+ @Schema(name="BlueprintVersionView")
+ public record BlueprintVersionView(
+   @Schema(description="ID phiên bản bản vẽ",example="16") Long versionId,
+   @Schema(description="ID bản đồ SLAM",example="102") Long mapId,
+   @Schema(description="Số thứ tự phiên bản tăng dần theo từng bản đồ",example="3") int versionNo,
+   @Schema(description="Trạng thái phiên bản: APPLIED hoặc DRAFT",example="APPLIED") String status,
+   @Schema(description="Tiêu đề hoặc ghi chú phiên bản") String title,
+   @Schema(description="JSON bản vẽ 2D của phiên bản này") String blueprintJson,
+   @Schema(description="ID tài khoản đã lưu") Long createdByAccountId,
+   @Schema(description="Thời điểm lưu (UTC)") java.time.Instant createdAt,
+   @Schema(description="Có đang là bản vẽ áp dụng hiện tại không") boolean currentApplied
+ ) {}
+
  private static String trim(String s){return s==null?null:s.strip();}
 }
