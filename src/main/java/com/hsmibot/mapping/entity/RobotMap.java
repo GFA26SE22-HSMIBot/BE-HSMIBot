@@ -95,4 +95,8 @@ public class RobotMap extends AuditableEntity {
     /** SHA-256 (lowercase hex) of the stored PGM; the identity the Robot verifies on APPLY_MAP. Null until known. */
     @Column(name="image_sha256", length=64)
     private String imageSha256;
+
+    /** Applied 2D architectural floorplan blueprint JSON aligned 1:1 with the SLAM raster. */
+    @Column(name="blueprint_data", columnDefinition="text")
+    private String blueprintData;
 }
