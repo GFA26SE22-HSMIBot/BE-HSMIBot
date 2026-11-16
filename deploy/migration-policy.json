@@ -104,5 +104,11 @@
     "backward_compatible": true,
     "compatible_from": ["63", "64", "65"],
     "reason": "Adds only the nullable map.blueprint_data column and the new map_blueprint_version table. Older images do not access the new table or column and keep reading and writing map rows with null blueprint_data; existing columns, constraints and writes are unchanged."
+  },
+  "V67__live_recognition_and_visitors.sql": {
+    "sha256": "71d27594f7f1370f45a021137d8f9bacb0182b8ddb3eddb78485e9840880b0d1",
+    "backward_compatible": true,
+    "compatible_from": ["63", "64", "65", "66"],
+    "reason": "Adds only face_visitor, face_visitor_embedding and live_recognition_event tables. Older images do not read or write them; existing face_profile/face_image/face_embedding columns and FACE-04 Mission analysis are unchanged."
   }
 }

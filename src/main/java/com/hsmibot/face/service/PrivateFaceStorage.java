@@ -16,7 +16,8 @@ import static com.hsmibot.house.service.HouseAccess.error;
 @Component
 public class PrivateFaceStorage {
  public static final long MAX_BYTES=5_242_880;
- private static final String KEY_PATTERN="(?:house-[1-9][0-9]{0,18}_member-[1-9][0-9]{0,18}_profile-[1-9][0-9]{0,18}_)?[a-f0-9-]{36}\\.(jpg|png)";
+ // Member enrollment, visitor enrollment, or live-recognition evidence JPEGs.
+ private static final String KEY_PATTERN="(?:house-[1-9][0-9]{0,18}_(?:member-[1-9][0-9]{0,18}_profile-[1-9][0-9]{0,18}|visitor|live)_)?[a-f0-9-]{36}\\.(jpg|png)";
  private final Path root;
  public PrivateFaceStorage(@Value("${app.face.storage-root:./var/private-faces}") String directory) {
    root=Path.of(directory).toAbsolutePath().normalize();
@@ -76,6 +77,16 @@ public class PrivateFaceStorage {
    if(houseId==null||houseId<=0||memberId==null||memberId<=0||profileId==null||profileId<=0)
      throw new IllegalArgumentException("Positive ownership IDs required");
    return writeNamed(image,"house-"+houseId+"_member-"+memberId+"_profile-"+profileId+"_");
+ }
+ /** Visitor enrollment photo for one House. */
+ public String writeVisitor(Prepared image, Long houseId) {
+   if (houseId == null || houseId <= 0) throw new IllegalArgumentException("Positive house ID required");
+   return writeNamed(image, "house-" + houseId + "_visitor_");
+ }
+ /** Live-stream recognition evidence JPEG for one House. */
+ public String writeLiveEvidence(Prepared image, Long houseId) {
+   if (houseId == null || houseId <= 0) throw new IllegalArgumentException("Positive house ID required");
+   return writeNamed(image, "house-" + houseId + "_live_");
  }
  private String writeNamed(Prepared image,String prefix) {
    String key=prefix+UUID.randomUUID()+(image.contentType().equals("image/png")?".png":".jpg");

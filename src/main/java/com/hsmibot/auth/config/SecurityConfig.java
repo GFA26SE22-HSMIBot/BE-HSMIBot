@@ -101,6 +101,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/alerts", "/api/alerts/**", "/api/notifications", "/api/media/**", "/api/mission-events/**").authenticated()
                 .requestMatchers("/api/admin/**", "/api/auth/reauthenticate", "/api/workflow-library", "/api/workflow-library/**").authenticated()
                 .requestMatchers("/api/houses", "/api/houses/**").authenticated()
+                // live-recognition + visitors are under /api/houses/** (JWT); gateway worker uses /api/gateway/**
                 .requestMatchers("/api/workflows/*/runs", "/api/workflow-runs/**").authenticated()
                 .requestMatchers("/api/maps/**").authenticated()
                 .requestMatchers("/api/missions/**").authenticated()
