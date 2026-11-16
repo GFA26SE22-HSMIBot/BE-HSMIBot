@@ -101,6 +101,12 @@ public class HouseRealtimePublisher {
         afterCommit(() -> send(houseId, StompDestinations.MEMBERS, eventType, null, null, data));
     }
 
+    /** Live MJPEG face recognition overlay; never a Mission Event. */
+    public void recognition(Long houseId, Long robotId, String eventType, Map<String, Object> data) {
+        if (houseId == null) return;
+        afterCommit(() -> send(houseId, StompDestinations.RECOGNITION, eventType, null, robotId, data));
+    }
+
     private void send(Long houseId, String channel, String eventType, Long missionId, Long robotId, Map<String, Object> data) {
         messaging.convertAndSend(StompDestinations.topic(houseId, channel),
                 new RealtimeEvent(UUID.randomUUID().toString(), eventType, Instant.now(), houseId, missionId, robotId, data));
