@@ -1,12 +1,18 @@
 package com.hsmibot.face.live.api;
 
+import com.hsmibot.common.api.ApiError;
 import com.hsmibot.common.api.ApiResponse;
 import com.hsmibot.face.live.LiveRecognitionIngestService;
 import com.hsmibot.face.live.dto.LiveRecognitionDtos.*;
 import com.hsmibot.workflow.service.GatewayCredentials;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
-import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
@@ -16,7 +22,15 @@ import java.time.Instant;
 @RestController
 @RequestMapping("/api/gateway/robots/{robotId}/live-recognition")
 @Tag(name = "Live Recognition Gateway", description = "AI-service-HSMIBot trên VPS: gallery embeddings + ingest kết quả live. Tách biệt FACE-04 Mission.")
-@SecurityRequirement(name = "robotGatewayKey")
+@SecurityRequirements
+@ApiResponses({
+        @ApiResponse(responseCode = "401", description = "GATEWAY_UNAUTHORIZED",
+                content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                        examples = @ExampleObject(value = "{\"code\":\"GATEWAY_UNAUTHORIZED\",\"message\":\"Robot Gateway credential không hợp lệ.\",\"fieldErrors\":{}}"))),
+        @ApiResponse(responseCode = "404", description = "ROBOT_NOT_FOUND",
+                content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                        examples = @ExampleObject(value = "{\"code\":\"ROBOT_NOT_FOUND\",\"message\":\"Robot not found.\",\"fieldErrors\":{}}")))
+})
 public class LiveRecognitionGatewayController {
     private final LiveRecognitionIngestService service;
     private final GatewayCredentials credentials;
@@ -27,9 +41,12 @@ public class LiveRecognitionGatewayController {
     }
 
     @Operation(operationId = "getLiveRecognitionGallery", summary = "Gallery embeddings cho AI Worker")
+    @ApiResponse(responseCode = "200", description = "MEMBER + ACTIVE VISITOR embeddings",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = GalleryWorkerEnvelope.class),
+                    examples = @ExampleObject(value = "{\"data\":{\"version\":\"abc\",\"modelFingerprint\":\"fp\",\"entries\":[]}}")))
     @GetMapping(value = "/gallery", produces = "application/json")
     public ApiResponse<GalleryWorkerResponse> gallery(
-            @PathVariable Long robotId,
+            @Parameter(description = "Provisioned Robot ID", required = true, example = "9") @PathVariable Long robotId,
             @Parameter(description = "Gateway shared secret", required = true)
             @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key) {
         credentials.validateKey(key);
@@ -37,9 +54,12 @@ public class LiveRecognitionGatewayController {
     }
 
     @Operation(operationId = "ingestLiveRecognitionEvent", summary = "Nhận kết quả nhận diện + ảnh chứng cứ")
+    @ApiResponse(responseCode = "200", description = "Ingested or duplicate",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = IngestEnvelope.class),
+                    examples = @ExampleObject(value = "{\"data\":{\"eventId\":1,\"duplicate\":false,\"status\":\"KNOWN\",\"alertId\":null}}")))
     @PostMapping(value = "/events", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = "application/json")
     public ApiResponse<IngestResponse> ingest(
-            @PathVariable Long robotId,
+            @Parameter(description = "Provisioned Robot ID", required = true, example = "9") @PathVariable Long robotId,
             @Parameter(description = "Gateway shared secret", required = true)
             @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key,
             @RequestPart("eventKey") String eventKey,
@@ -59,6 +79,12 @@ public class LiveRecognitionGatewayController {
                 parseLong(subjectId), displayName, parseDouble(similarity), parseDouble(margin),
                 bboxJson, modelFingerprint, parseInstant(capturedAt), evidence));
     }
+
+    @Schema(name = "LiveGalleryWorkerEnvelope")
+    public record GalleryWorkerEnvelope(GalleryWorkerResponse data) {}
+
+    @Schema(name = "LiveRecognitionIngestEnvelope")
+    public record IngestEnvelope(IngestResponse data) {}
 
     private static Long parseLong(String v) {
         if (v == null || v.isBlank()) return null;
