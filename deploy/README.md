@@ -6,7 +6,13 @@ Luồng: Preflight → Build → Backup PostgreSQL → Flyway validate/migrate �
 
 - `ci.yml`: chạy trên mọi PR vào `main`; deploy gọi lại workflow này **chỉ khi** không chứng minh được CI đã chạy trên đúng cây nguồn sắp deploy.
   - Job `deploy-scripts`: `bash -n`, `shellcheck`, `deploy/tests/deploy-scripts-test.sh`, `deploy/tests/test_*.py`.
-  - Job `backend`: `./mvnw -B -ntp test`, sau đó upload artifact `tested-tree-<tree sha>` ghi lại chính cây nguồn (`git rev-parse HEAD^{tree}`) mà test đã pass. Artifact giữ 5 ngày.
+  - Job `backend`: `./mvnw -B -ntp test` (toàn bộ suite trên H2/in-memory).
+  - Job `backend-postgres`: **Tier 1** — 9 class integration test của Flyway migration (34 test) chạy trên một PostgreSQL ephemeral (service container `postgres:16-alpine`, database `flyway_full_test`, cổng `127.0.0.1:55440`). H2 **không thể** xác thực các migration này, mà `deploy_backend.py` lại chạy `flyway migrate` thật lên production, nên đây là tier bảo vệ đúng bước rủi ro nhất của một deployment.
+    - `deploy/check-ci-database-env.py` chạy **trước** test và từ chối job nếu bất kỳ `*_TEST_URL` không trỏ tới host loopback / đúng cổng / đúng database, hoặc nếu môi trường có bất kỳ biến database production nào. Cần cả hai: 16 class `PG_AUTH_*` fallback sang biến production khi biến riêng của chúng không được set, và JUnit gate của chúng chỉ là `matches = ".+"` — URL không rỗng **không** chứng minh được nó trỏ đi đâu. Có unit test riêng trong `deploy/tests/test_ci_database_env.py`.
+    - Mật khẩu của service container là literal trong workflow, **không** đưa vào GitHub Secrets: nó không phải secret, và đưa vào secrets sẽ làm mờ ranh giới với credential production mà job này không bao giờ được thấy.
+    - Bước cuối assert `tests > 0` và `skipped == 0` từ surefire report. Không có bước này, một biến gate không được set sẽ khiến JUnit skip toàn bộ trong im lặng và job vẫn **xanh** — đã kiểm chứng: chạy đúng lệnh Tier 1 mà không có DB cho `Tests run: 34, Skipped: 34, BUILD SUCCESS`.
+    - **Chưa chạy ở đâu cả:** Tier 2 (3 class concurrency), Tier 3 (16 class `PG_AUTH_TEST_URL` + `IndependentCapturePostgresIntegrationTest`), các test ext4/ENOSPC, `P03_LONG_LOCK_TIMEOUT` và `ROBOT_AGENT_SOURCE`. Artifact `tested-tree` **không** chứng nhận gì về chúng.
+  - Job `tested-tree`: `needs: [deploy-scripts, backend, backend-postgres]`. Chỉ job này upload artifact `tested-tree-<tree sha>` ghi lại cây nguồn (`git rev-parse HEAD^{tree}`) mà test đã pass; artifact giữ 5 ngày. Vì nó phụ thuộc **mọi** job required, một cây không bao giờ được chứng nhận "đã test" khi một tier required thất bại hoặc bị skip. Nếu thêm tier required mới thì **phải** thêm vào `needs` ở đây, nếu không cổng deploy sẽ coi cây là đã test dù tier đó chưa chạy — có assertion cưỡng chế trong `deploy-scripts-test.sh`.
   - Test không bao giờ đọc `.env`, xem `NoDotenvConfigDataLocationResolver` và `classpathDependencyExcludes` trong `pom.xml`.
 - `deploy-vps.yml`: chạy khi PR được merge vào `main` hoặc khi chạy tay (`workflow_dispatch`). Không bao giờ có hai lần deploy song song (`concurrency: deploy-be-production`).
   1. Job `gate`: tìm một CI run **thành công** trên head commit của PR đã có artifact `tested-tree-<tree của merge commit>`. Trùng tree nghĩa là cây nguồn sắp deploy giống từng byte cây đã test, nên kết quả test là như nhau và không cần chạy lại.
@@ -247,7 +253,24 @@ Sau `BE_CLEANUP`, deploy chạy thêm ba bước **advisory**: giới hạn buil
   - Cache của ta được tái dùng ở *mọi* lần deploy, nên `lastUsedAt` luôn mới hơn 168h ⇒ không record nào là ứng viên ⇒ trần không bao giờ được thi hành và cache phình vô hạn.
 
   Khi truyền trần **một mình** (`KeepDuration == 0`), BuildKit vào chế độ thu hồi dung lượng: `sortDeleteRecords` xếp theo `lastUsedAt` tăng dần cộng `usageCount` tăng dần và xóa **một record mỗi lượt** cho tới khi store dưới trần — tức LRU thật. Layer dependency Maven được mọi build tái dùng nên vừa mới nhất vừa dùng nhiều nhất, do đó bị xóa **sau cùng**: trần có hiệu lực mà không phá cache hữu ích nhất.
-- Lượt tuổi chạy trước vì nó rẻ: dọn phần thực sự cũ trước có thể đã đưa store xuống dưới trần, để lượt LRU ít việc hơn. Log in riêng từng lượt: `reclaimed_by_age=` và `reclaimed_by_ceiling=`.
+- Lượt tuổi chạy trước vì nó rẻ: dọn phần thực sự cũ trước có thể đã đưa store xuống dưới trần, để lượt LRU ít việc hơn.
+- **Mỗi lượt báo cáo và thất bại độc lập.** Mỗi lượt in một dòng riêng kèm exit status và số byte thu hồi:
+  ```
+  BE_BUILD_CACHE_PASS pass=age     status=PASS exit=0       reclaimed=1.5GB reclaimed_bytes=1500000000
+  BE_BUILD_CACHE_PASS pass=ceiling status=PASS exit=0       reclaimed=0B    reclaimed_bytes=0
+  BE_BUILD_CACHE_WARNING pass=age  status=FAIL exit=nonzero reclaimed_bytes=0 reason=...
+  BE_BUILD_CACHE=PASS|PARTIAL|FAIL max_age_hours=168 max_used_bytes=8589934592 age=PASS ceiling=PASS
+  ```
+  Một lượt lỗi **không** ngăn lượt còn lại chạy và không che kết quả của nó: `PARTIAL` nghĩa là một lượt PASS một lượt FAIL. `reclaimed_bytes` suy ra từ dòng `Total:` của buildx — Docker làm tròn một chữ số thập phân trước khi in, nên đây là giá trị đã làm tròn, không phải byte chính xác; không logic nào rẽ nhánh theo nó. Không parse được thì in `unreported`, không bịa số.
+- **Lock dùng chung với Frontend (`BUILDKIT_LOCK`).** BE giữ `<state_dir>/deploy.lock`, FE giữ `/var/lock/hsmibot-frontend-deploy.lock` — **hai lock rời nhau**, nên trước đây không gì ngăn hai repo cùng build và cùng prune một cache store. Nay cả hai lấy thêm `/var/lock/hsmibot-buildkit.lock` (đổi bằng `buildkit_lock_path`) quanh đúng hai cửa sổ chạm BuildKit:
+
+  | Giai đoạn | Chờ | Khi lock đang bị giữ (BUSY) | Khi không mở được file lock (UNAVAILABLE) |
+  |---|---|---|---|
+  | `build` | 900 s | **Vẫn build** — build chậm còn hơn deployment bị từ chối | **Vẫn build** |
+  | `cache` (prune) | 60 s | **Bỏ prune**, lần deploy sau áp lại đúng giới hạn | **Vẫn prune** |
+
+  Lock **không bao giờ** làm một deployment thất bại. BUSY và UNAVAILABLE **không** được xử lý giống nhau: BUSY là bằng chứng rằng repo kia đang trong cửa sổ build/prune của nó, còn UNAVAILABLE chỉ nghĩa là không mở được file lock (`/var/lock` thiếu hoặc không ghi được) — không nói gì về concurrency. Coi UNAVAILABLE như BUSY sẽ **âm thầm tắt việc chặn cache** trên host đó, đúng thứ giới hạn này tồn tại để ngăn.
+- Về mức độ nghiêm trọng: BuildKit tự giữ store nhất quán và **không bao giờ** prune một record mà build đang chạy đang giữ (`len(cr.refs) == 0` trong `pruneOnce`), nên concurrency **không thể** làm hỏng image hay cache entry. Rủi ro thật là (a) prune của repo này xoá cache repo kia sắp tái dùng → build chậm, và (b) hai build Maven cùng lúc trên host 3 core / 4 GB RAM. Lock giải quyết cả hai; nó là biện pháp về hiệu năng và tài nguyên, không phải về tính đúng đắn.
 - **Vì sao `--max-used-space` chứ không phải `--keep-storage`.** Buildx 0.30+ (VPS) không còn `--keep-storage`: CLI in `keep-storage flag has been changed to reserved-space`. Ba flag dung lượng có ngữ nghĩa **khác nhau**, đã kiểm chứng bằng `docker buildx prune --help`:
 
   | Flag | Ý nghĩa | Dùng ở đây |

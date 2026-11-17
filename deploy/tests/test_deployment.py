@@ -58,7 +58,11 @@ class FakeDeployment(deploy.Deployment):
         env_path.write_text("MAIL_PASSWORD=" + SECRET + "\n")
         env_path.chmod(0o600)
         c = {"state_dir": str(root), "backup_dir": str(root / "backups"), "env_file": str(env_path),
-             "backup_keep": 2, "allowed_config_sync_requests": [], "stability_seconds": 0}
+             "backup_keep": 2, "allowed_config_sync_requests": [], "stability_seconds": 0,
+             # Host-wide BuildKit lock, kept inside the fixture so the suite never touches
+             # /var/lock and never serialises against a real deployment.
+             "buildkit_lock_path": str(root / "buildkit.lock"),
+             "buildkit_lock_build_seconds": 0, "buildkit_lock_cache_seconds": 0}
         super().__init__(c, SHA)
         self.calls = []
         self.failure = failure
@@ -142,6 +146,11 @@ class FakeDeployment(deploy.Deployment):
             return "TYPE\tTOTAL\tACTIVE\tSIZE\tRECLAIMABLE\nImages\t4\t2\t900MB\t300MB\nBuild Cache\t12\t0\t1.5GB\t1.5GB\n"
         elif args[:2] == ("buildx", "prune"):
             if self.failure == "build_cache":
+                raise deploy.DeployError("Command failed: docker exit=1")
+            # Only the age pass fails, to prove the two passes succeed and fail independently.
+            if self.failure == "build_cache_age" and "--filter" in args:
+                raise deploy.DeployError("Command failed: docker exit=1")
+            if self.failure == "build_cache_ceiling" and any(a.startswith("--max-used-space=") for a in args):
                 raise deploy.DeployError("Command failed: docker exit=1")
             return "ID\tRECLAIMABLE\tSIZE\nTotal:\t1.5GB\n"
         elif op == "rename":
@@ -1516,9 +1525,11 @@ class RetentionReportTests(CleanupHarness, unittest.TestCase):
     # --- build cache -------------------------------------------------------
     def test_the_cache_is_bounded_by_default_without_any_configuration(self):
         r = self.runner()
-        self.successful(r)
+        self.output = self.successful(r)
         self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter", "until=168h"),
                                           ("buildx", "prune", "--force", "--max-used-space=8589934592")])
+        self.assertIn("BE_BUILD_CACHE=PASS max_age_hours=168 max_used_bytes=8589934592"
+                      " age=PASS ceiling=PASS", self.output)
 
     def test_the_vps_can_switch_the_policy_off(self):
         r = self.runner(build_cache={"enabled": False})
@@ -1539,8 +1550,12 @@ class RetentionReportTests(CleanupHarness, unittest.TestCase):
             self.assertNotIn("--all", call)
             self.assertNotIn("-a", call)
             self.assertEqual(len([a for a in call if a.startswith("--max-used-space=") or a == "--filter"]), 1, call)
+        # Each pass reports its own status and its own reclaimed bytes.
+        for name in ("age", "ceiling"):
+            self.assertIn("BE_BUILD_CACHE_PASS pass=" + name + " status=PASS exit=0"
+                          " reclaimed=1.5GB reclaimed_bytes=1500000000", output)
         self.assertIn("BE_BUILD_CACHE=PASS max_age_hours=72 max_used_bytes=2147483648"
-                      " reclaimed_by_age=1.5GB reclaimed_by_ceiling=1.5GB", output)
+                      " age=PASS ceiling=PASS", output)
 
     def test_the_age_pass_runs_before_the_ceiling_pass(self):
         """Cheap first: evicting what is genuinely stale may already bring the store under the
@@ -1794,3 +1809,109 @@ class RebuiltImageTests(CleanupHarness, unittest.TestCase):
         self.assertIn(("start", r.old["Id"]), rollback_calls)
         self.assertEqual([c for c in rollback_calls if c[:2] == ("image", "inspect")], [])
         self.assertTrue(r.containers[r.old["Id"]]["State"]["Running"])
+
+
+class BuildKitLockTests(CleanupHarness, unittest.TestCase):
+    """The host-wide lock guarding the shared BuildKit store.
+
+    Backend and Frontend hold separate deployment locks, so before this lock existed they could
+    build and prune the same cache store at once. The lock must never be able to refuse a
+    deployment, which is what every case here is really checking."""
+
+    def held_elsewhere(self, r):
+        """Another deployment (in practice the Frontend) holding the shared lock right now."""
+        other = open(r.c["buildkit_lock_path"], "a")
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(other.close)
+        return other
+
+    def test_a_busy_lock_never_stops_the_build_or_the_deployment(self):
+        """A slower build beats a refused deployment, and BuildKit is safe under concurrency: the
+        lock exists to keep two Maven builds off three cores, not to guarantee correctness."""
+        r = self.runner()
+        self.held_elsewhere(r)
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        self.assertIn("BUILDKIT_LOCK=BUSY stage=build", output)
+        self.assertEqual(len([c for c in r.calls if c[:2] == ("buildx", "build")]), 1)
+
+    def test_a_busy_lock_skips_the_prune_rather_than_evicting_a_running_build_s_cache(self):
+        r = self.runner()
+        self.held_elsewhere(r)
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("BUILDKIT_LOCK=BUSY stage=cache", output)
+        self.assertIn("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_busy", output)
+        self.assertEqual([c for c in r.calls if c[:2] == ("buildx", "prune")], [])
+
+    def test_an_unopenable_lock_file_still_bounds_the_cache(self):
+        """UNAVAILABLE is not evidence of concurrency. Treating it like BUSY would silently stop
+        bounding the cache on any host with an unwritable /var/lock, which is what the bound exists
+        to prevent."""
+        r = self.runner(buildkit_lock_path=str(Path(self.tmp.name) / "no-such-dir" / "l.lock"))
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("BUILDKIT_LOCK=UNAVAILABLE stage=cache", output)
+        self.assertIn("BE_BUILD_CACHE=PASS", output)
+        self.assertEqual(len([c for c in r.calls if c[:2] == ("buildx", "prune")]), 2)
+
+    def test_the_lock_is_released_after_the_build_so_the_prune_can_take_it(self):
+        r = self.runner()
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertEqual([line.split()[0] for line in output.splitlines() if "BUILDKIT_LOCK=" in line],
+                         ["BUILDKIT_LOCK=HELD", "BUILDKIT_LOCK=HELD"])
+        # Nothing is still holding it once the deployment is done.
+        probe = open(r.c["buildkit_lock_path"], "a")
+        self.addCleanup(probe.close)
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_build_failure_releases_the_lock(self):
+        r = self.runner(failure="build")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(r.execute(), 1)
+        probe = open(r.c["buildkit_lock_path"], "a")
+        self.addCleanup(probe.close)
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class CachePassReportingTests(CleanupHarness, unittest.TestCase):
+    """Each prune pass reports its own status and reclaimed bytes, and fails on its own."""
+
+    def successful(self, r):
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        return output
+
+    def test_one_failing_pass_never_hides_the_other_s_result(self):
+        for failing, surviving in (("age", "ceiling"), ("ceiling", "age")):
+            with self.subTest(failing=failing):
+                r = self.runner(failure="build_cache_" + failing)
+                output = self.successful(r)
+                self.assertIn("BE_BUILD_CACHE_WARNING pass=" + failing + " status=FAIL exit=nonzero"
+                              " reclaimed_bytes=0", output)
+                self.assertIn("BE_BUILD_CACHE_PASS pass=" + surviving + " status=PASS exit=0"
+                              " reclaimed=1.5GB reclaimed_bytes=1500000000", output)
+                self.assertIn("BE_BUILD_CACHE=PARTIAL", output)
+                # The surviving pass really ran: both bounds were attempted.
+                self.assertEqual(len([c for c in r.calls if c[:2] == ("buildx", "prune")]), 2)
+
+    def test_both_passes_failing_is_reported_as_a_failure_not_a_pass(self):
+        r = self.runner(failure="build_cache")
+        output = self.successful(r)
+        self.assertIn("BE_BUILD_CACHE=FAIL", output)
+        self.assertNotIn("BE_BUILD_CACHE=PASS", output)
+        # Still advisory: the later reports run and the deployment stays successful.
+        self.assertIn("BE_RETAINED reason=current", output)
+
+    def test_sizes_docker_may_print_are_converted_to_bytes_and_bad_ones_are_not_invented(self):
+        for text, expected in (("1.5GB", 1500000000), ("0B", 0), ("512MB", 512000000),
+                               ("1.5GiB", 1610612736), ("2kB", 2000), ("1TB", 1000**4)):
+            with self.subTest(text=text):
+                self.assertEqual(deploy.size_bytes(text), expected)
+        for text in ("unreported", "", None, "lots", "1.5", "GB", "1.5 ZB"):
+            with self.subTest(text=text):
+                self.assertIsNone(deploy.size_bytes(text))

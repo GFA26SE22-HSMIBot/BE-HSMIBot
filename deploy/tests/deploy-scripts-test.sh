@@ -165,5 +165,19 @@ file_has "workflow: CI records the tree it tested" "$CI_YML" "tested-tree-\${{ e
 file_lacks "workflow: CI never runs on merge/close" "$CI_YML" "closed"
 file_lacks "workflow: CI uses no deployment secrets" "$CI_YML" "secrets."
 
+# The artifact is what the deployment gate trusts, so it must be unreachable until every required
+# job has passed. If this assertion ever has to be relaxed, the gate stops meaning anything.
+file_has "workflow: the tested-tree artifact needs every required job" "$CI_YML" \
+  "needs: [deploy-scripts, backend, backend-postgres]"
+file_has "workflow: Tier 1 runs the migration classes" "$CI_YML" \
+  "-Dtest=IsolatedPostgresSchemaValidationTest,"
+file_has "workflow: Tier 1 refuses a non-loopback database" "$CI_YML" \
+  "deploy/check-ci-database-env.py 55440 flyway_full_test"
+file_has "workflow: Tier 1 refuses to pass while skipping" "$CI_YML" \
+  "a required tier must not skip"
+# The sixteen PG_AUTH_* classes fall back to SUPABASE_DB_USERNAME/PASSWORD when their own
+# variables are unset, so no SUPABASE_ variable may exist anywhere in this workflow.
+file_lacks "workflow: CI never mentions a production database variable" "$CI_YML" "SUPABASE_DB"
+
 echo "passed=$passed failed=$failed"
 [[ "$failed" == 0 ]]

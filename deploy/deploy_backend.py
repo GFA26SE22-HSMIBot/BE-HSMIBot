@@ -42,6 +42,60 @@ def require(condition, message):
         raise DeployError(message)
 
 
+BUILDKIT_LOCK_PATH = "/var/lock/hsmibot-buildkit.lock"
+# Docker prints sizes in decimal units; accept the binary spellings too in case a client differs.
+SIZE_UNITS = {"b": 1, "kb": 1000, "mb": 1000**2, "gb": 1000**3, "tb": 1000**4,
+              "kib": 1024, "mib": 1024**2, "gib": 1024**3, "tib": 1024**4}
+
+
+def size_bytes(text):
+    """`1.5GB` back to a byte count, or None when the text is not a size.
+
+    Docker rounds to one decimal before printing, so this recovers the rounded figure rather than
+    the exact byte count. Reporting only; nothing branches on the result."""
+    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgGtT]i?[bB]|[bB])\s*", text or "")
+    return int(float(match.group(1)) * SIZE_UNITS[match.group(2).lower()]) if match else None
+
+
+def buildkit_lock(path, seconds, log, stage):
+    """Take the host-wide lock guarding the shared BuildKit store, or report why not.
+
+    Backend and Frontend hold *separate* deployment locks (`<state_dir>/deploy.lock` here,
+    `/var/lock/hsmibot-frontend-deploy.lock` there), so nothing stopped them from building and
+    pruning the same BuildKit cache store at the same time. BuildKit keeps that store consistent
+    itself and never prunes a record an in-flight build holds, so concurrency cannot corrupt an
+    image or a cache entry; what it can do is evict cache the other build was about to reuse, and
+    run two Maven builds at once on a three-core host with 4 GB of RAM. This lock serialises those
+    two windows across the repositories.
+
+    It can never fail a deployment. Returns `(handle, status)`, where status is HELD, BUSY or
+    UNAVAILABLE, and the caller decides. Closing the handle releases the lock.
+
+    BUSY and UNAVAILABLE mean different things and callers must not treat them alike. BUSY is
+    positive evidence that the other repository is inside its own build or prune window.
+    UNAVAILABLE means the lock file could not be opened at all -- an unwritable or missing
+    /var/lock -- which is no evidence about concurrency, so treating it as BUSY would silently
+    disable cache bounding on such a host and let the store grow without limit."""
+    try:
+        handle = open(path, "a")
+    except OSError as exc:
+        log("BUILDKIT_LOCK=UNAVAILABLE stage=" + stage + " path=" + str(path) + " reason=" + str(exc))
+        return None, "UNAVAILABLE"
+    deadline = time.monotonic() + max(0, seconds)
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            log("BUILDKIT_LOCK=HELD stage=" + stage + " path=" + str(path))
+            return handle, "HELD"
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                log("BUILDKIT_LOCK=BUSY stage=" + stage + " path=" + str(path)
+                    + " waited_seconds=" + str(int(max(0, seconds))))
+                return None, "BUSY"
+            time.sleep(1)
+
+
 def human(value):
     """Byte count as `df -h` would print it. Reporting only; nothing branches on this."""
     if type(value) is not int or value < 0:
@@ -802,13 +856,25 @@ COMMIT;"""
         unchanged, so the image this produces is the same artifact as before."""
         platform = self.c.get("build_platform", "linux/amd64")
         require(bool(re.fullmatch(r"linux/[a-z0-9]+(?:/v[0-9]+)?", platform)), "Invalid build_platform")
-        return self.docker("buildx", "build",
-                           "--progress", "plain",
-                           "--platform", platform,
-                           "--build-arg", "GIT_SHA=" + self.sha,
-                           "--tag", self.image,
-                           "--load",
-                           str(self.release), timeout=1800)
+        # Serialised against a Frontend deployment building through the same daemon. A busy or
+        # unavailable lock does not stop the build: a slower build is strictly better than a
+        # refused deployment, and BuildKit is safe under concurrency anyway -- the lock is there to
+        # keep two Maven builds off three cores and to stop one side evicting the other's cache.
+        # The command below is unchanged by the lock, so the 2026-11-16 VPS validation still covers
+        # exactly this invocation.
+        handle, _ = buildkit_lock(self.c.get("buildkit_lock_path", BUILDKIT_LOCK_PATH),
+                                  self.c.get("buildkit_lock_build_seconds", 900), self.log, "build")
+        try:
+            return self.docker("buildx", "build",
+                               "--progress", "plain",
+                               "--platform", platform,
+                               "--build-arg", "GIT_SHA=" + self.sha,
+                               "--tag", self.image,
+                               "--load",
+                               str(self.release), timeout=1800)
+        finally:
+            if handle is not None:
+                handle.close()
 
     def filesystems(self):
         """Free space per filesystem this deployment uses, the `df -h /` of the report,
@@ -876,15 +942,45 @@ COMMIT;"""
         hours, cap = policy.get("max_age_hours", 168), policy.get("max_used_bytes", 8 * 1024**3)
         require(type(hours) is int and 1 <= hours <= 8760, "build_cache.max_age_hours out of range")
         require(type(cap) is int and cap >= 512 * 1024**2, "build_cache.max_used_bytes must allow at least 512 MiB")
+        # Never prune while the other repository builds through the same store: that is exactly the
+        # window where a prune would evict cache a running build is about to reuse. Pruning is
+        # advisory, so a busy lock simply skips it until the next deployment.
+        handle, status = buildkit_lock(self.c.get("buildkit_lock_path", BUILDKIT_LOCK_PATH),
+                                       self.c.get("buildkit_lock_cache_seconds", 60), self.log, "cache")
+        if status == "BUSY":
+            self.log("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_busy;"
+                     " nothing pruned, the next deployment applies the same bounds")
+            return
         # `--max-used-space` is the ceiling allowed to remain. It is NOT the renamed `--keep-storage`:
         # Buildx renamed that one to `--reserved-space`, a floor to keep rather than a ceiling to
         # enforce, so it would never bound growth. `--force` only answers the confirmation prompt.
-        reclaimed = []
-        for bound in (("--filter", "until=" + str(hours) + "h"), ("--max-used-space=" + str(cap),)):
-            total = re.search(r"(?im)^Total:\s*(.+)$", self.docker("buildx", "prune", "--force", *bound))
-            reclaimed.append(total.group(1).strip() if total else "unreported")
-        self.log("BE_BUILD_CACHE=PASS max_age_hours=" + str(hours) + " max_used_bytes=" + str(cap)
-                 + " reclaimed_by_age=" + reclaimed[0] + " reclaimed_by_ceiling=" + reclaimed[1])
+        # Each pass is reported and fails on its own, so one failure never hides the other's result.
+        outcomes = []
+        try:
+            for name, bound in (("age", ("--filter", "until=" + str(hours) + "h")),
+                                ("ceiling", ("--max-used-space=" + str(cap),))):
+                try:
+                    output = self.docker("buildx", "prune", "--force", *bound)
+                except DeployError as exc:
+                    outcomes.append(name + "=FAIL")
+                    self.log("BE_BUILD_CACHE_WARNING pass=" + name + " status=FAIL exit=nonzero"
+                             + " reclaimed_bytes=0 reason=" + str(exc)
+                             + "; the other pass still runs and the deployment stays successful")
+                    continue
+                total = re.search(r"(?im)^Total:\s*(.+)$", output or "")
+                text = total.group(1).strip() if total else "unreported"
+                size = size_bytes(text)
+                outcomes.append(name + "=PASS")
+                self.log("BE_BUILD_CACHE_PASS pass=" + name + " status=PASS exit=0"
+                         + " reclaimed=" + text
+                         + " reclaimed_bytes=" + (str(size) if size is not None else "unreported"))
+        finally:
+            if handle is not None:
+                handle.close()
+        statuses = [outcome.rpartition("=")[2] for outcome in outcomes]
+        overall = "PASS" if statuses == ["PASS", "PASS"] else ("FAIL" if "PASS" not in statuses else "PARTIAL")
+        self.log("BE_BUILD_CACHE=" + overall + " max_age_hours=" + str(hours)
+                 + " max_used_bytes=" + str(cap) + " " + " ".join(outcomes))
 
     def execute(self):
         try:
