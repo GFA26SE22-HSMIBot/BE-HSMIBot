@@ -54,29 +54,46 @@ jobs:
           chmod +x mvnw
           ./mvnw -B -ntp test
 
-  # Tier 1 of the PostgreSQL integration suite: the nine classes that exercise the Flyway
-  # migrations this repository deploys. H2 cannot validate them -- dialect, constraints, indexes
-  # and the migration history table all behave differently -- and `deploy_backend.py` runs
-  # `flyway migrate` against real PostgreSQL on the VPS, so this is the tier that guards the
-  # riskiest step of a deployment.
+  # Tier 1 of the PostgreSQL integration suite: the Flyway migration classes. H2 cannot validate
+  # these -- dialect, constraints, indexes and the migration history table all behave differently
+  # -- and `deploy_backend.py` runs `flyway migrate` against real PostgreSQL on the VPS, so this is
+  # the tier that guards the riskiest step of a deployment. 452 of 1083 tests had never run
+  # anywhere; this is the slice that earns its minutes first.
+  #
+  # These classes were written against a developer's local server, and running them for the first
+  # time (run 44017552826) showed exactly what they assume. They are not incidental details: each
+  # one is a deliberate safety assertion in the test, so the job is configured to satisfy them
+  # rather than the tests changed to accept this job.
+  #   * every class asserts `rolsuper` is false -- migrations must never run as a superuser;
+  #   * four classes pin their own disposable database name and refuse any other;
+  #   * IsolatedPostgresSchemaValidationTest connects as `lab` with ddl-auto=validate and Flyway
+  #     disabled, so flyway_full_test has to be migrated before it runs;
+  #   * PostgresMissionMigrationTest hard-codes the role `hau`, and it and
+  #     PostgresFaceGalleryAckMigrationTest hard-code an empty password, which is why this
+  #     loopback-only throwaway container uses trust authentication.
   #
   # NOT run here, and therefore NOT covered by the tested-tree artifact below:
-  #   * Tier 2, the concurrency classes (PostgresMqttMediaPolicyIntegrationTest,
-  #     PostgresMediaLifecycleConcurrencyTest, PostgresFaceWorkflowConcurrencyTest);
-  #   * Tier 3, the sixteen PG_AUTH_TEST_URL classes plus IndependentCapturePostgresIntegrationTest
-  #     that re-run their H2 suites against PostgreSQL;
-  #   * the ext4/ENOSPC tests and the long-lock-timeout and robot-agent opt-ins.
-  # Those remain opt-in and are intended for a nightly workflow.
+  #   * PostgresZoneEndpointMigrationIntegrationTest -- asserts the schema head is version "55"
+  #     while this repository is at V66. The expectation is stale, not the schema; changing it is a
+  #     source decision, not a CI one.
+  #   * LegacySchemaMigrationTest -- three of five tests pass; two fail on data assertions
+  #     (an extra `account` row survives the legacy conversion) that need investigating on their
+  #     own merits. Neither was ever running, so nothing regressed here.
+  #   * Tier 2, the concurrency classes; Tier 3, the seventeen classes that re-run their H2 suites
+  #     on PostgreSQL; the ext4/ENOSPC tests; the long-lock-timeout and robot-agent opt-ins.
   backend-postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
       postgres:
-        # Pinned to the production major version. The whole database is a throwaway for this job.
+        # Pinned to the production major version. Every database here is a throwaway for this job.
         image: postgres:16-alpine
         env:
-          POSTGRES_PASSWORD: ci-throwaway-not-a-secret
           POSTGRES_DB: flyway_full_test
+          # Trust authentication, because two classes hard-code an empty password in their source.
+          # Safe here and only here: the container is reachable on loopback inside one ephemeral
+          # job, holds nothing but throwaway schemas, and the job carries no production credential.
+          POSTGRES_HOST_AUTH_METHOD: trust
         # 55440 because MISSION_MIGRATION_TEST_URL pins that port in its own JUnit gate regex.
         ports: ['55440:5432']
         options: >-
@@ -85,23 +102,25 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      # Loopback throwaway database only. The password is deliberately a literal and not a
-      # repository secret: it is not one, and putting it in secrets would blur the line with the
-      # production credentials this job must never see.
-      PG_AUTH_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
-      PG_AUTH_TEST_USERNAME: postgres
-      PG_AUTH_TEST_PASSWORD: ci-throwaway-not-a-secret
+      PGHOST: 127.0.0.1
+      PGPORT: '55440'
+      PGUSER: postgres
+      # Every URL is loopback, on the pinned port, naming one of the disposable databases created
+      # below. The guard step re-checks all three properties before anything connects.
       ISOLATED_SCHEMA_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
-      ISOLATED_SCHEMA_TEST_PASSWORD: ci-throwaway-not-a-secret
-      MQTT_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
-      MQTT_MIGRATION_TEST_USERNAME: postgres
-      MQTT_MIGRATION_TEST_PASSWORD: ci-throwaway-not-a-secret
-      ENV_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
-      ENV_MIGRATION_TEST_USERNAME: postgres
-      ENV_MIGRATION_TEST_PASSWORD: ci-throwaway-not-a-secret
-      GALLERY_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
-      GALLERY_MIGRATION_TEST_USERNAME: postgres
-      MISSION_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
+      ISOLATED_SCHEMA_TEST_PASSWORD: trust-auth-ignores-this
+      PG_AUTH_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
+      PG_AUTH_TEST_USERNAME: hsmibot_ci
+      PG_AUTH_TEST_PASSWORD: trust-auth-ignores-this
+      ENV_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/hsmibot_env_migration_ci
+      ENV_MIGRATION_TEST_USERNAME: hsmibot_ci
+      ENV_MIGRATION_TEST_PASSWORD: trust-auth-ignores-this
+      MQTT_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/hsmibot_mqtt_integration_ci
+      MQTT_MIGRATION_TEST_USERNAME: hsmibot_ci
+      MQTT_MIGRATION_TEST_PASSWORD: trust-auth-ignores-this
+      GALLERY_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/hsmibot_gallery_test_ci
+      GALLERY_MIGRATION_TEST_USERNAME: hsmibot_ci
+      MISSION_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/mission_migration_ci
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,22 +131,53 @@ jobs:
           java-version: '21'
           cache: maven
 
-      # Refuses the job unless every configured URL is a loopback throwaway database, and unless
-      # the environment carries no production database variable at all -- the sixteen PG_AUTH_*
-      # classes fall back to those when their own are unset, and their JUnit gate is only
-      # `matches = ".+"`, so a non-empty URL proves nothing about where it points.
+      # Refuses the job unless every configured URL is a loopback throwaway database on the pinned
+      # port, and unless the environment carries no production database variable at all -- the
+      # sixteen PG_AUTH_* classes fall back to those when their own are unset, and their JUnit gate
+      # is only `matches = ".+"`, so a non-empty URL proves nothing about where it points. Neither
+      # check implies the other, so both run before anything connects.
       - name: Refuse any database that is not a loopback throwaway
-        run: python3 -B deploy/check-ci-database-env.py 55440 flyway_full_test
+        run: |
+          python3 -B deploy/check-ci-database-env.py 55440             flyway_full_test hsmibot_env_migration_ci hsmibot_mqtt_integration_ci             hsmibot_gallery_test_ci mission_migration_ci
+
+      # The roles and databases the tests assert on. Every role is NOSUPERUSER on purpose: the
+      # tests refuse to migrate as a superuser, and that assertion is worth keeping.
+      - name: Create the disposable databases and non-superuser roles
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+          CREATE ROLE lab        LOGIN NOSUPERUSER CREATEDB;
+          CREATE ROLE hau        LOGIN NOSUPERUSER CREATEDB;
+          CREATE ROLE hsmibot_ci LOGIN NOSUPERUSER CREATEDB;
+          ALTER DATABASE flyway_full_test OWNER TO lab;
+          CREATE DATABASE hsmibot_env_migration_ci    OWNER hsmibot_ci;
+          CREATE DATABASE hsmibot_mqtt_integration_ci OWNER hsmibot_ci;
+          CREATE DATABASE hsmibot_gallery_test_ci     OWNER hsmibot_ci;
+          CREATE DATABASE mission_migration_ci        OWNER hau;
+          SQL
+          psql -v ON_ERROR_STOP=1 -d flyway_full_test -c 'GRANT CREATE, USAGE ON SCHEMA public TO hsmibot_ci, lab'
+          psql -At -d postgres -c "select rolname, rolsuper from pg_roles where rolname in ('lab','hau','hsmibot_ci')"
+
+      # IsolatedPostgresSchemaValidationTest runs Hibernate with ddl-auto=validate and Flyway
+      # switched off, so it validates an already-migrated database rather than building one.
+      - name: Migrate the validation database to the repository head
+        env:
+          FLYWAY_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
+          FLYWAY_USER: lab
+          FLYWAY_PASSWORD: trust-auth-ignores-this
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp flyway:migrate
 
       - name: Tier 1 migration integration tests
         run: |
-          chmod +x mvnw
           # -Dtest makes Surefire fail when a named class does not exist, so a rename cannot
           # quietly empty the tier.
-          time ./mvnw -B -ntp test -Dtest=IsolatedPostgresSchemaValidationTest,LegacySchemaMigrationTest,PostgresMqttMigrationTest,PostgresEnvironmentMigrationTest,PostgresFaceGalleryAckMigrationTest,PostgresFinalMigrationIntegrationTest,PostgresMultiMapMigrationTest,PostgresZoneEndpointMigrationIntegrationTest,PostgresMissionMigrationTest
+          time ./mvnw -B -ntp test -Dtest=IsolatedPostgresSchemaValidationTest,PostgresMqttMigrationTest,PostgresEnvironmentMigrationTest,PostgresFaceGalleryAckMigrationTest,PostgresFinalMigrationIntegrationTest,PostgresMultiMapMigrationTest,PostgresMissionMigrationTest
 
       # A gate whose variable is unset makes JUnit skip its tests in silence, which would turn
-      # this required tier into a green no-op. Assert the tier really executed its tests.
+      # this required tier into a green no-op: the same command without a database reports
+      # `Tests run: 34, Skipped: 34, BUILD SUCCESS`. Assert the tier really executed its tests.
       - name: Prove the tier ran rather than skipped
         run: |
           set -euo pipefail

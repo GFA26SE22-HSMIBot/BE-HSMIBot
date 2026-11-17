@@ -31,7 +31,7 @@ URL_VARIABLES = ("PG_AUTH_TEST_URL", "ISOLATED_SCHEMA_TEST_URL", "CAPTURE_PG_TES
 JDBC = re.compile(r"^jdbc:postgresql://(?P<host>\[[^]]+\]|[^/:]+)(?::(?P<port>[0-9]+))?/(?P<database>[^?]+)")
 
 
-def problems(environment, port, database):
+def problems(environment, port, databases):
     """Every reason this environment must not run database tests, in reporting order."""
     found = []
     for name in sorted(environment):
@@ -52,25 +52,29 @@ def problems(environment, port, database):
                          + " (allowed: " + ", ".join(LOOPBACK) + ")")
         if match.group("port") != port:
             found.append(name + " port " + str(match.group("port")) + " is not " + port)
-        if match.group("database") != database:
-            found.append(name + " database " + match.group("database") + " is not " + database)
+        if match.group("database") not in databases:
+            found.append(name + " database " + match.group("database") + " is not one of "
+                         + ", ".join(databases))
     return found
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     port = argv[0] if argv else "55440"
-    database = argv[1] if len(argv) > 1 else "flyway_full_test"
+    # Each gated class pins its own disposable database name in its own assertions, so the tier
+    # needs several. They are listed explicitly rather than pattern-matched: an allowlist of exact
+    # names cannot be widened by accident.
+    databases = tuple(argv[1:]) or ("flyway_full_test",)
     if not any(os.environ.get(name) for name in URL_VARIABLES):
         print("CI_DB_ENV=FAIL reason=no database gate is configured;"
               " the tier would report success while skipping every test", flush=True)
         return 1
-    found = problems(os.environ, port, database)
+    found = problems(os.environ, port, databases)
     for problem in found:
         print("CI_DB_ENV=FAIL reason=" + problem, flush=True)
     if found:
         return 1
-    print("CI_DB_ENV=PASS loopback port=" + port + " database=" + database, flush=True)
+    print("CI_DB_ENV=PASS loopback port=" + port + " databases=" + ",".join(databases), flush=True)
     return 0
 
 

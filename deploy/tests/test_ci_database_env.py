@@ -51,7 +51,21 @@ class LoopbackAllowlistTests(unittest.TestCase):
         self.assertIn("port 5432 is not 55440", output)
         code, output = run({"PG_AUTH_TEST_URL": "jdbc:postgresql://127.0.0.1:55440/postgres"})
         self.assertEqual(code, 1)
-        self.assertIn("database postgres is not flyway_full_test", output)
+        self.assertIn("database postgres is not one of flyway_full_test", output)
+
+    def test_only_the_named_disposable_databases_are_allowed(self):
+        """Each gated class pins its own database name, so the tier needs several -- but the list is
+        exact names, never a pattern that could widen by accident."""
+        out = io.StringIO()
+        allowed = ("flyway_full_test", "hsmibot_env_migration_ci")
+        with patch.dict(os.environ, {"PG_AUTH_TEST_URL": "jdbc:postgresql://127.0.0.1:55440/hsmibot_env_migration_ci"},
+                        clear=True), contextlib.redirect_stdout(out):
+            self.assertEqual(guard.main(["55440", *allowed]), 0, out.getvalue())
+        out = io.StringIO()
+        with patch.dict(os.environ, {"PG_AUTH_TEST_URL": "jdbc:postgresql://127.0.0.1:55440/hsmibot_env_migration_evil"},
+                        clear=True), contextlib.redirect_stdout(out):
+            self.assertEqual(guard.main(["55440", *allowed]), 1)
+        self.assertIn("is not one of", out.getvalue())
 
     def test_a_url_that_is_not_jdbc_postgresql_is_refused(self):
         for url in ("postgres://127.0.0.1:55440/flyway_full_test", "jdbc:h2:mem:test", "yes"):

@@ -172,7 +172,12 @@ file_has "workflow: the tested-tree artifact needs every required job" "$CI_YML"
 file_has "workflow: Tier 1 runs the migration classes" "$CI_YML" \
   "-Dtest=IsolatedPostgresSchemaValidationTest,"
 file_has "workflow: Tier 1 refuses a non-loopback database" "$CI_YML" \
-  "deploy/check-ci-database-env.py 55440 flyway_full_test"
+  "deploy/check-ci-database-env.py 55440"
+# The guard is only as good as the allowlist it is handed, so the names travel with the assertion.
+file_has "workflow: Tier 1 names its disposable databases explicitly" "$CI_YML" \
+  "flyway_full_test hsmibot_env_migration_ci hsmibot_mqtt_integration_ci"
+# Every role the tier creates must be NOSUPERUSER: the tests assert it, and that is the point.
+file_lacks "workflow: Tier 1 creates no superuser role" "$CI_YML" "LOGIN SUPERUSER"
 file_has "workflow: Tier 1 refuses to pass while skipping" "$CI_YML" \
   "a required tier must not skip"
 # The sixteen PG_AUTH_* classes fall back to SUPABASE_DB_USERNAME/PASSWORD when their own
