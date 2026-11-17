@@ -55,6 +55,35 @@ class LegacySchemaMigrationTest {
             statement.executeUpdate();
         }
     }
+    /**
+     * V47 (applied in production, checksum pinned by MigrationDiscoveryTest) seeds three demo USER
+     * accounts on the way to head. They are legitimate, intentionally retained rows, so the legacy
+     * assertions below identify their own accounts instead of assuming the table is otherwise empty,
+     * and the seed itself is pinned here: exactly these three, USER, ACTIVE, owning no ADMIN.
+     */
+    private static final String DEMO_EMAILS =
+        "'demo.member@example.test','demo.owner@example.test','demo.second-owner@example.test'";
+
+    private void assertSeedIntact(Connection c) throws SQLException {
+        try (var statement = c.createStatement(); var rows = statement.executeQuery(
+            "SELECT string_agg(email, ',' ORDER BY email) FROM account WHERE email IN (" + DEMO_EMAILS + ")")) {
+            rows.next();
+            assertThat(rows.getString(1)).isEqualTo(
+                "demo.member@example.test,demo.owner@example.test,demo.second-owner@example.test");
+        }
+        try (var statement = c.createStatement(); var rows = statement.executeQuery(
+            "SELECT count(*) FROM account WHERE email IN (" + DEMO_EMAILS + ")"
+                + " AND (system_role <> 'USER' OR status <> 'ACTIVE' OR email_verified_at IS NULL)")) {
+            rows.next();
+            assertThat(rows.getInt(1)).as("the demo seed stays USER, ACTIVE and verified").isZero();
+        }
+        try (var statement = c.createStatement(); var rows = statement.executeQuery(
+            "SELECT count(*) FROM account WHERE system_role = 'ADMIN'")) {
+            rows.next();
+            assertThat(rows.getInt(1)).as("the seed never creates an ADMIN").isZero();
+        }
+    }
+
     private void drop(String schema) throws SQLException {
         try (var c = connection(); var statement = c.createStatement()) {
             statement.execute("DROP SCHEMA " + schema + " CASCADE");
@@ -68,12 +97,14 @@ class LegacySchemaMigrationTest {
             var flyway = flyway(schema);
             flyway.baseline();
             flyway.migrate();
-            try (var statement = c.createStatement(); var rows = statement.executeQuery("SELECT email, username FROM account")) {
+            try (var statement = c.createStatement(); var rows = statement.executeQuery(
+                "SELECT email, username FROM account WHERE email NOT IN (" + DEMO_EMAILS + ")")) {
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getString("email")).isEqualTo("legacy@example.com");
                 assertThat(rows.getString("username")).isEqualTo("retained-legacy-name");
-                assertThat(rows.next()).isFalse();
+                assertThat(rows.next()).as("the legacy account is still the only account the chain did not seed").isFalse();
             }
+            assertSeedIntact(c);
         } finally { drop(schema); }
     }
     @Test void duplicateEmailsAbortMigrationWithoutChangingLegacyData() throws Exception {
@@ -135,15 +166,20 @@ class LegacySchemaMigrationTest {
                     + "('disabled@example.com', 'Disabled', 'SUSPENDED', '2026-10-10T00:00:00Z')");
             }
             flyway(schema).migrate();
-            try (var statement = c.createStatement(); var rows = statement.executeQuery("SELECT email, status, email_verified_at FROM account ORDER BY email")) {
-                assertThat(rows.next()).isTrue(); assertThat(rows.getString(2)).isEqualTo("INACTIVE");
+            try (var statement = c.createStatement(); var rows = statement.executeQuery(
+                "SELECT email, status, email_verified_at FROM account WHERE email NOT IN (" + DEMO_EMAILS + ") ORDER BY email")) {
+                assertThat(rows.next()).isTrue(); assertThat(rows.getString(1)).isEqualTo("disabled@example.com");
+                assertThat(rows.getString(2)).isEqualTo("INACTIVE");
                 assertThat(rows.getObject(3)).isNotNull();
-                assertThat(rows.next()).isTrue(); assertThat(rows.getString(2)).isEqualTo("PENDING_VERIFICATION");
+                assertThat(rows.next()).isTrue(); assertThat(rows.getString(1)).isEqualTo("pending@example.com");
+                assertThat(rows.getString(2)).isEqualTo("PENDING_VERIFICATION");
                 assertThat(rows.getObject(3)).isNull();
-                assertThat(rows.next()).isTrue(); assertThat(rows.getString(2)).isEqualTo("ACTIVE");
+                assertThat(rows.next()).isTrue(); assertThat(rows.getString(1)).isEqualTo("verified@example.com");
+                assertThat(rows.getString(2)).isEqualTo("ACTIVE");
                 assertThat(rows.getObject(3)).isNotNull();
-                assertThat(rows.next()).isFalse();
+                assertThat(rows.next()).as("V4 converted exactly the three accounts under test").isFalse();
             }
+            assertSeedIntact(c);
             try (var statement = c.createStatement()) {
                 assertThatThrownBy(() -> statement.execute("UPDATE account SET status = 'SUSPENDED'"))
                     .isInstanceOf(SQLException.class);

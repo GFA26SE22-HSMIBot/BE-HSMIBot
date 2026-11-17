@@ -29,9 +29,14 @@ class PostgresMissionMigrationTest {
     assertThatThrownBy(next::migrate).hasMessageContaining("V40 requires");
     s.execute("UPDATE mission SET status='CANCELLED'");next.migrate();next.validate();
     try(var rs=s.executeQuery("SELECT count(*) FROM information_schema.tables WHERE table_schema='"+schema+"' AND table_name IN ('workflow_run','task_run','step_run','workflow_definition','house_workflow_binding','ownership_request','web_push_subscription','map_storage_cleanup')")){rs.next();assertThat(rs.getInt(1)).isZero();}
-    try(var rs=s.executeQuery("SELECT count(*) FROM mission")){rs.next();assertThat(rs.getInt(1)).isEqualTo(1);}
-    try(var rs=s.executeQuery("SELECT count(*) FROM information_schema.tables WHERE table_schema='"+schema+"_legacy_v39'")){rs.next();assertThat(rs.getInt(1)).isEqualTo(21);}
-    try(var rs=s.executeQuery("SELECT count(*) FROM \""+schema+"_legacy_v39\".workflow_definition WHERE definition_key='legacy-template'")){rs.next();assertThat(rs.getInt(1)).isEqualTo(1);}
+    // The cancelled legacy Mission survives V40; V47 then seeds exactly one demo Mission on the way
+    // to head. Naming both is stricter than counting: a lost or duplicated row still fails here.
+    try(var rs=s.executeQuery("SELECT string_agg(mission_name,',' ORDER BY mission_name) FROM mission")){rs.next();assertThat(rs.getString(1)).isEqualTo("Demo Patrol - Map Pending,legacy");}
+    try(var rs=s.executeQuery("SELECT count(*) FROM mission WHERE mission_name='legacy' AND status='CANCELLED'")){rs.next();assertThat(rs.getInt(1)).isEqualTo(1);}
+    // The archive schema is created by V45 (the repair series renumbered the former V39), so the
+    // name follows the migration that actually makes it. The finally block drops this same schema.
+    try(var rs=s.executeQuery("SELECT count(*) FROM information_schema.tables WHERE table_schema='"+schema+"_legacy_v45'")){rs.next();assertThat(rs.getInt(1)).isEqualTo(21);}
+    try(var rs=s.executeQuery("SELECT count(*) FROM \""+schema+"_legacy_v45\".workflow_definition WHERE definition_key='legacy-template'")){rs.next();assertThat(rs.getInt(1)).isEqualTo(1);}
     s.execute("INSERT INTO workflow(house_id,workflow_key,version_no,workflow_name,status,workflow_type,variable_contract,is_template) SELECT house_id,gen_random_uuid(),1,'Fixture workflow','ACTIVE','PATROL','{}'::jsonb,false FROM house LIMIT 1");
     String admission="INSERT INTO mission(robot_id,requested_by,workflow_id,execution_snapshot,mission_name,status) SELECT r.robot_id,h.owner_account_id,w.workflow_id,'{\"workflow\":{}}'::jsonb,'new mission','QUEUED' FROM robot r JOIN house h ON h.house_id=r.house_id JOIN workflow w ON w.house_id=h.house_id LIMIT 1";
     s.execute(admission);
@@ -51,7 +56,7 @@ class PostgresMissionMigrationTest {
    }
   }finally{
    try(var c=DriverManager.getConnection(url,user,"");var s=c.createStatement()){
-    s.execute("DROP SCHEMA IF EXISTS \""+schema+"_legacy_v39\" CASCADE");s.execute("DROP SCHEMA IF EXISTS \""+schema+"\" CASCADE");
+    s.execute("DROP SCHEMA IF EXISTS \""+schema+"_legacy_v45\" CASCADE");s.execute("DROP SCHEMA IF EXISTS \""+schema+"\" CASCADE");
    }
   }
  }
