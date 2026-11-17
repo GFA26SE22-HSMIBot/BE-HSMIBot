@@ -1,5 +1,6 @@
 package com.hsmibot.face.service;
 
+import com.hsmibot.common.api.ApiException;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.multipart.MultipartFile;
@@ -40,7 +41,8 @@ public class PrivateFaceStorage {
        var reader=readers.next();
        try {
          String format=reader.getFormatName().toLowerCase(Locale.ROOT);
-         if(!Set.of("jpeg","jpg","png").contains(format)) throw error(415,"UNSUPPORTED_IMAGE_TYPE","Chỉ nhận JPEG hoặc PNG.");
+         if(!Set.of("jpeg","jpg","png").contains(format))
+           throw error(415,"UNSUPPORTED_IMAGE_TYPE","Chỉ nhận JPEG hoặc PNG.");
          reader.setInput(input,true,true);
          int width=reader.getWidth(0),height=reader.getHeight(0);
          if(width<=0||height<=0||(long)width*height>25_000_000)
@@ -56,7 +58,11 @@ public class PrivateFaceStorage {
          return new Prepared(output.toByteArray(),"image/"+encoding,width,height);
        } finally {reader.dispose();}
      }
-   } catch(IOException|IllegalArgumentException invalid) {throw error(400,"INVALID_IMAGE","Không giải mã được ảnh hợp lệ.");}
+   } catch(ApiException api) {
+     throw api;
+   } catch(IOException|IllegalArgumentException invalid) {
+     throw error(400,"INVALID_IMAGE","Không giải mã được ảnh hợp lệ.");
+   }
  }
  private void initialize() throws IOException {
    Files.createDirectories(root);
