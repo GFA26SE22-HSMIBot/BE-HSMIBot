@@ -1,5 +1,6 @@
 package com.hsmibot.face.service;
 
+import com.hsmibot.common.api.ApiException;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.multipart.MultipartFile;
@@ -29,52 +30,39 @@ public class PrivateFaceStorage {
  public record Prepared(byte[] bytes,String contentType,int width,int height) {}
  public Prepared prepare(MultipartFile file) {
    if(file==null||file.isEmpty()) throw error(400,"INVALID_IMAGE","Ảnh không được để trống.");
-   // TEMP test: accept larger uploads; skip strict decode rejection (pass through when needed).
-   long limit = Math.max(MAX_BYTES, 20_000_000L);
-   if(file.getSize()>limit) throw error(413,"FILE_TOO_LARGE","Ảnh quá lớn.");
+   if(file.getSize()>MAX_BYTES) throw error(413,"FILE_TOO_LARGE","Ảnh tối đa 5.242.880 byte.");
    try {
      byte[] source;
-     try(var stream=file.getInputStream()) {source=stream.readNBytes((int)limit+1);}
-     if(source.length>limit) throw error(413,"FILE_TOO_LARGE","Ảnh quá lớn.");
+     try(var stream=file.getInputStream()) {source=stream.readNBytes((int)MAX_BYTES+1);}
+     if(source.length>MAX_BYTES) throw error(413,"FILE_TOO_LARGE","Ảnh quá lớn.");
      try(var input=ImageIO.createImageInputStream(new ByteArrayInputStream(source))) {
        var readers=ImageIO.getImageReaders(input);
-       if(!readers.hasNext()) {
-         // TEMP: keep bytes so AI can still try / store for recognition E2E.
-         return new Prepared(source, guessContentType(source, file), 1, 1);
-       }
+       if(!readers.hasNext()) throw error(415,"UNSUPPORTED_IMAGE_TYPE","Chỉ nhận nội dung JPEG hoặc PNG.");
        var reader=readers.next();
        try {
          String format=reader.getFormatName().toLowerCase(Locale.ROOT);
+         if(!Set.of("jpeg","jpg","png").contains(format))
+           throw error(415,"UNSUPPORTED_IMAGE_TYPE","Chỉ nhận JPEG hoặc PNG.");
          reader.setInput(input,true,true);
-         int width=Math.max(1, reader.getWidth(0)), height=Math.max(1, reader.getHeight(0));
+         int width=reader.getWidth(0),height=reader.getHeight(0);
+         if(width<=0||height<=0||(long)width*height>25_000_000)
+           throw error(400,"INVALID_IMAGE","Ảnh không vượt quá 25 triệu pixel.");
          var decoded=reader.read(0);
-         boolean png = format.contains("png");
-         var normalized=new BufferedImage(width,height,png?BufferedImage.TYPE_INT_ARGB:BufferedImage.TYPE_INT_RGB);
+         var normalized=new BufferedImage(width,height,format.equals("png")?BufferedImage.TYPE_INT_ARGB:BufferedImage.TYPE_INT_RGB);
          var graphics=normalized.createGraphics();
          try {graphics.drawImage(decoded,0,0,null);} finally {graphics.dispose();}
          var output=new ByteArrayOutputStream();
-         String encoding=png?"png":"jpeg";
-         if(!ImageIO.write(normalized,encoding,output)) return new Prepared(source, guessContentType(source, file), width, height);
-         byte[] out = output.toByteArray();
-         if(out.length > limit) return new Prepared(source, guessContentType(source, file), width, height);
-         return new Prepared(out,"image/"+encoding,width,height);
+         String encoding=format.equals("png")?"png":"jpeg";
+         if(!ImageIO.write(normalized,encoding,output)) throw new IOException("No image writer");
+         if(output.size()>MAX_BYTES) throw error(413,"FILE_TOO_LARGE","Ảnh sau chuẩn hóa quá lớn.");
+         return new Prepared(output.toByteArray(),"image/"+encoding,width,height);
        } finally {reader.dispose();}
      }
-   } catch(Exception invalid) {
-     try {
-       byte[] source = file.getBytes();
-       return new Prepared(source, guessContentType(source, file), 1, 1);
-     } catch (IOException io) {
-       throw error(400,"INVALID_IMAGE","Không giải mã được ảnh hợp lệ.");
-     }
+   } catch(ApiException api) {
+     throw api;
+   } catch(IOException|IllegalArgumentException invalid) {
+     throw error(400,"INVALID_IMAGE","Không giải mã được ảnh hợp lệ.");
    }
- }
- private static String guessContentType(byte[] source, MultipartFile file) {
-   if (source != null && source.length >= 8 && source[0]==(byte)0x89 && source[1]==0x50) return "image/png";
-   if (source != null && source.length >= 2 && (source[0]&0xFF)==0xFF && (source[1]&0xFF)==0xD8) return "image/jpeg";
-   String declared = file.getContentType();
-   if (declared != null && !declared.isBlank()) return declared;
-   return "image/jpeg";
  }
  private void initialize() throws IOException {
    Files.createDirectories(root);
