@@ -72,22 +72,25 @@ jobs:
   #     PostgresFaceGalleryAckMigrationTest hard-code an empty password, which is why this
   #     loopback-only throwaway container uses trust authentication.
   #
-  # Required here: the four classes that pass, 21 tests. Running the nine for the first time
-  # (runs 44017552826 and 44018510467) found pre-existing defects in five of them. Each is a source
-  # decision rather than CI configuration, so each is named here with its reason instead of being
-  # quietly dropped -- and none of them was ever running, so nothing regressed. They are NOT
-  # covered by the tested-tree artifact below:
-  #   * PostgresMqttMigrationTest (4) -- `Integer.parseInt` on a migration filename version, so
-  #     V17.1__repair_media_alert_link.sql makes it throw NumberFormatException: "17.1". The test
-  #     assumes integer-only migration versions; the repository has had a dotted one for a while.
-  #   * PostgresZoneEndpointMigrationIntegrationTest (1) -- asserts the schema head is version "55"
-  #     while this repository is at V66. The expectation is stale, not the schema.
-  #   * LegacySchemaMigrationTest (5, three passing) -- two fail on data assertions: an extra
-  #     `account` row survives the legacy conversion. Worth investigating on its own merits, since
-  #     it may be the migration rather than the test.
-  #   * PostgresEnvironmentMigrationTest (2, one passing) -- one assertion fails at :132.
-  #   * PostgresMissionMigrationTest (1) -- assertion fails at :32.
-  # Also NOT run: Tier 2, the concurrency classes; Tier 3, the seventeen classes that re-run their
+  # All nine classes, 34 tests, required. Running them for the first time (runs 44017552826 and
+  # 44018510467) found pre-existing defects in five; every one was a test pinned to a snapshot of a
+  # migration chain that has since moved, not a defect in the migrations themselves. Each was fixed
+  # at its root rather than excluded, and no assertion was dropped or loosened:
+  #   * PostgresMqttMigrationTest -- read migration filenames as Flyway versions, so V17.1 no longer
+  #     throws NumberFormatException; referenced the core workflow seed at V44, where the repair
+  #     series moved it from V39; pinned the V39-era fixture at V44, the last version where the
+  #     workflow runtime still exists; and asserted the V17.1 repair instead of the breakage it cured.
+  #   * PostgresZoneEndpointMigrationIntegrationTest, PostgresEnvironmentMigrationTest -- asserted the
+  #     chain head as a literal ("55", "59"). They now assert the repository's actual head, so the
+  #     V51-V55 and V59 contracts are checked against the schema as it ships today.
+  #   * LegacySchemaMigrationTest, PostgresMissionMigrationTest -- assumed account and mission were
+  #     otherwise empty, which stopped being true when V47 began seeding demo data. They now name the
+  #     rows they own and additionally pin the V47 seed itself, which is stricter than counting rows.
+  #     The retained rows were verified to be the intended seed: three USER accounts, no ADMIN, no
+  #     orphan or duplicate. PostgresMissionMigrationTest also named the V45 archive schema by its
+  #     pre-renumbering name, so it asserted against a schema that never existed and leaked the real
+  #     one on every run.
+  # NOT run here: Tier 2, the concurrency classes; Tier 3, the seventeen classes that re-run their
   # H2 suites on PostgreSQL; the ext4/ENOSPC tests; the long-lock-timeout and robot-agent opt-ins.
   backend-postgres:
     runs-on: ubuntu-latest
@@ -183,25 +186,53 @@ jobs:
       - name: Tier 1 migration integration tests
         run: |
           # -Dtest makes Surefire fail when a named class does not exist, so a rename cannot
-          # quietly empty the tier.
-          time ./mvnw -B -ntp test -Dtest=IsolatedPostgresSchemaValidationTest,PostgresFaceGalleryAckMigrationTest,PostgresFinalMigrationIntegrationTest,PostgresMultiMapMigrationTest
+          # quietly empty the tier. The manifest step below checks what actually ran.
+          rm -rf target/surefire-reports
+          time ./mvnw -B -ntp test -Dtest=IsolatedPostgresSchemaValidationTest,PostgresFaceGalleryAckMigrationTest,PostgresFinalMigrationIntegrationTest,PostgresMultiMapMigrationTest,PostgresMqttMigrationTest,PostgresZoneEndpointMigrationIntegrationTest,LegacySchemaMigrationTest,PostgresEnvironmentMigrationTest,PostgresMissionMigrationTest
 
-      # A gate whose variable is unset makes JUnit skip its tests in silence, which would turn
-      # this required tier into a green no-op: the same command without a database reports
-      # `Tests run: 34, Skipped: 34, BUILD SUCCESS`. Assert the tier really executed its tests.
-      - name: Prove the tier ran rather than skipped
+      # A gate whose variable is unset makes JUnit skip its tests in silence, which would turn this
+      # required tier into a green no-op: the same command without a database reports
+      # `Tests run: 34, Skipped: 34, BUILD SUCCESS`. A count alone would not catch a class that
+      # vanished either, so the manifest below names every class and the tests it must contribute.
+      # Adding a test to one of these classes is meant to fail here until the number is updated.
+      - name: Prove every Tier 1 class ran, with nothing skipped
         run: |
           set -euo pipefail
           python3 - <<'CHECK'
           import glob, sys, xml.etree.ElementTree as ET
-          total = skipped = 0
+          MANIFEST = {
+              "IsolatedPostgresSchemaValidationTest": 16,
+              "LegacySchemaMigrationTest": 5,
+              "PostgresMqttMigrationTest": 4,
+              "PostgresEnvironmentMigrationTest": 2,
+              "PostgresFaceGalleryAckMigrationTest": 2,
+              "PostgresFinalMigrationIntegrationTest": 2,
+              "PostgresMissionMigrationTest": 1,
+              "PostgresMultiMapMigrationTest": 1,
+              "PostgresZoneEndpointMigrationIntegrationTest": 1,
+          }
+          seen, problems = {}, []
           for path in glob.glob("target/surefire-reports/TEST-*.xml"):
               suite = ET.parse(path).getroot()
-              total += int(suite.get("tests", 0))
-              skipped += int(suite.get("skipped", 0))
-          print("TIER1 tests=%d skipped=%d" % (total, skipped))
-          if total == 0 or skipped:
-              sys.exit("TIER1=FAIL a required tier must not skip: tests=%d skipped=%d" % (total, skipped))
+              name = suite.get("name", "").split(".")[-1]
+              seen[name] = int(suite.get("tests", 0))
+              for attribute in ("skipped", "failures", "errors"):
+                  if int(suite.get(attribute, 0)):
+                      problems.append("%s reported %s=%s" % (name, attribute, suite.get(attribute)))
+          for name, expected in sorted(MANIFEST.items()):
+              actual = seen.get(name)
+              if actual is None:
+                  problems.append("%s did not run at all" % name)
+              elif actual != expected:
+                  problems.append("%s ran %d tests, the manifest says %d" % (name, actual, expected))
+          for name in sorted(set(seen) - set(MANIFEST)):
+              problems.append("%s ran but is not in the manifest" % name)
+          print("TIER1 classes=%d/%d tests=%d/%d"
+                % (len(set(seen) & set(MANIFEST)), len(MANIFEST), sum(seen.values()), sum(MANIFEST.values())))
+          for name in sorted(MANIFEST):
+              print("  %-46s %s" % (name, seen.get(name, "MISSING")))
+          if problems:
+              sys.exit("TIER1=FAIL\n  " + "\n  ".join(problems))
           CHECK
 
   # The artifact the deployment gate trusts. It is produced only once every required job above has

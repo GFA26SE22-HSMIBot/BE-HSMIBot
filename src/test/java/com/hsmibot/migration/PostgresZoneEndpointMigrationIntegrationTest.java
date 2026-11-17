@@ -1,6 +1,7 @@
 package com.hsmibot.migration;
 
 import com.hsmibot.support.PostgresMigrationCompatibility;
+import com.hsmibot.support.RepositoryMigrations;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -26,7 +27,9 @@ class PostgresZoneEndpointMigrationIntegrationTest {
                         .locations("filesystem:src/main/resources/db/migration").cleanDisabled(true).baselineOnMigrate(false).load();
                 flyway.migrate();
                 assertThat(flyway.validateWithResult().validationSuccessful).isTrue();
-                assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("55");
+                // The chain must reach the repository head, not the head of the day this was written:
+                // the V51-V55 constraints below are then checked against the schema as it ships today.
+                assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo(RepositoryMigrations.head());
                 s.execute("SET search_path TO \"" + schema + "\"");
 
                 String living = "(SELECT zone_id FROM zone WHERE zone_key='LIVING_ROOM')";

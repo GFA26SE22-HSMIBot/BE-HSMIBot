@@ -1,6 +1,7 @@
 package com.hsmibot.migration;
 
 import com.hsmibot.support.PostgresMigrationCompatibility;
+import com.hsmibot.support.RepositoryMigrations;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -51,6 +52,12 @@ class PostgresEnvironmentMigrationTest {
         PostgresMigrationCompatibility.prepare(url(), user(), password(), schema);
         flyway(schema, target).migrate();
         return schema;
+    }
+
+    private static long scalarVersionApplied(String schema) throws Exception {
+        try (var c = connect(); var s = c.createStatement()) {
+            return scalar(s, "SELECT count(*) FROM " + schema + ".flyway_schema_history WHERE version='59' AND success");
+        }
     }
 
     private static long scalar(Statement s, String sql) throws SQLException {
@@ -129,7 +136,10 @@ class PostgresEnvironmentMigrationTest {
     void aCleanChainReachesV59WithColumnTypesMatchingTheEntityMapping() throws Exception {
         String schema = schemaAt(null);
         assertThat(flyway(schema, null).validateWithResult().validationSuccessful).isTrue();
-        assertThat(flyway(schema, null).info().current().getVersion().getVersion()).isEqualTo("59");
+        // The clean chain has to reach the repository head; the V59 column contract below is then
+        // verified on the schema as later migrations leave it, which is the stronger statement.
+        assertThat(flyway(schema, null).info().current().getVersion().getVersion()).isEqualTo(RepositoryMigrations.head());
+        assertThat(scalarVersionApplied(schema)).as("V59 itself is part of that chain").isEqualTo(1);
 
         try (var c = connect(); var s = c.createStatement()) {
             // BigDecimal columns.

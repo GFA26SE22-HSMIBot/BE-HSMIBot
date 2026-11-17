@@ -171,9 +171,20 @@ file_has "workflow: the tested-tree artifact needs every required job" "$CI_YML"
   "needs: [deploy-scripts, backend, backend-postgres]"
 file_has "workflow: Tier 1 runs the migration classes" "$CI_YML" \
   "-Dtest=IsolatedPostgresSchemaValidationTest,PostgresFaceGalleryAckMigrationTest,"
-# The tier may only shrink deliberately: every class left out is named with its reason above it.
-file_has "workflow: Tier 1 records why a class is left out" "$CI_YML" \
-  "NumberFormatException"
+# All nine classes are required. Each name is asserted separately so that dropping one from the
+# command is a failure here rather than a quietly smaller tier.
+for tier1_class in PostgresMqttMigrationTest PostgresZoneEndpointMigrationIntegrationTest \
+                   LegacySchemaMigrationTest PostgresEnvironmentMigrationTest \
+                   PostgresMissionMigrationTest PostgresFinalMigrationIntegrationTest \
+                   PostgresMultiMapMigrationTest; do
+  file_has "workflow: Tier 1 includes $tier1_class" "$CI_YML" "$tier1_class"
+done
+# The manifest is what makes the tier countable: a class that vanishes, or one that grows a test
+# nobody declared, has to fail rather than pass quietly.
+file_has "workflow: Tier 1 pins a class-level manifest" "$CI_YML" \
+  "MANIFEST = {"
+file_has "workflow: Tier 1 fails on a class that did not run" "$CI_YML" \
+  "did not run at all"
 file_has "workflow: Tier 1 refuses a non-loopback database" "$CI_YML" \
   "deploy/check-ci-database-env.py 55440"
 # The guard is only as good as the allowlist it is handed, so the names travel with the assertion.
@@ -182,7 +193,7 @@ file_has "workflow: Tier 1 names its disposable databases explicitly" "$CI_YML" 
 # Every role the tier creates must be NOSUPERUSER: the tests assert it, and that is the point.
 file_lacks "workflow: Tier 1 creates no superuser role" "$CI_YML" "LOGIN SUPERUSER"
 file_has "workflow: Tier 1 refuses to pass while skipping" "$CI_YML" \
-  "a required tier must not skip"
+  "reported %s=%s"
 # The sixteen PG_AUTH_* classes fall back to SUPABASE_DB_USERNAME/PASSWORD when their own
 # variables are unset, so no SUPABASE_ variable may exist anywhere in this workflow.
 file_lacks "workflow: CI never mentions a production database variable" "$CI_YML" "SUPABASE_DB"
