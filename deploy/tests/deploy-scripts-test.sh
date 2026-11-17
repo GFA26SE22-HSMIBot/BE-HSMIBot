@@ -170,7 +170,10 @@ file_lacks "workflow: CI uses no deployment secrets" "$CI_YML" "secrets."
 file_has "workflow: the tested-tree artifact needs every required job" "$CI_YML" \
   "needs: [deploy-scripts, backend, backend-postgres]"
 file_has "workflow: Tier 1 runs the migration classes" "$CI_YML" \
-  "-Dtest=IsolatedPostgresSchemaValidationTest,"
+  "-Dtest=IsolatedPostgresSchemaValidationTest,PostgresFaceGalleryAckMigrationTest,"
+# The tier may only shrink deliberately: every class left out is named with its reason above it.
+file_has "workflow: Tier 1 records why a class is left out" "$CI_YML" \
+  "NumberFormatException"
 file_has "workflow: Tier 1 refuses a non-loopback database" "$CI_YML" \
   "deploy/check-ci-database-env.py 55440"
 # The guard is only as good as the allowlist it is handed, so the names travel with the assertion.
