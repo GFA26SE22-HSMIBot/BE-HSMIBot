@@ -68,14 +68,19 @@ def buildkit_lock(path, seconds, log, stage):
     run two Maven builds at once on a three-core host with 4 GB of RAM. This lock serialises those
     two windows across the repositories.
 
-    It can never fail a deployment. Returns `(handle, status)`, where status is HELD, BUSY or
-    UNAVAILABLE, and the caller decides. Closing the handle releases the lock.
+    Returns `(handle, status)`, where status is HELD, BUSY or UNAVAILABLE, and the caller decides.
+    Closing the handle releases the lock. This function itself never raises for a lock it cannot
+    take; refusing is the caller's decision, taken differently at each of the two call sites.
 
-    BUSY and UNAVAILABLE mean different things and callers must not treat them alike. BUSY is
-    positive evidence that the other repository is inside its own build or prune window.
+    The build refuses on either failure. BUSY means the other repository is building right now, and
+    building anyway after waiting out the timeout would defeat the serialisation entirely;
     UNAVAILABLE means the lock file could not be opened at all -- an unwritable or missing
-    /var/lock -- which is no evidence about concurrency, so treating it as BUSY would silently
-    disable cache bounding on such a host and let the store grow without limit."""
+    /var/lock -- so this host cannot serialise, which is the one case where proceeding is blind.
+    Refusing costs nothing there: the build is the last step before anything is mutated.
+
+    The prune gives way on either failure instead, because by then the deployment has already
+    succeeded and passed its health checks, and pruning late is harmless. An unavailable lock
+    cannot leave the cache permanently unbounded, because a build on such a host never ran."""
     try:
         handle = open(path, "a")
     except OSError as exc:
@@ -856,14 +861,18 @@ COMMIT;"""
         unchanged, so the image this produces is the same artifact as before."""
         platform = self.c.get("build_platform", "linux/amd64")
         require(bool(re.fullmatch(r"linux/[a-z0-9]+(?:/v[0-9]+)?", platform)), "Invalid build_platform")
-        # Serialised against a Frontend deployment building through the same daemon. A busy or
-        # unavailable lock does not stop the build: a slower build is strictly better than a
-        # refused deployment, and BuildKit is safe under concurrency anyway -- the lock is there to
-        # keep two Maven builds off three cores and to stop one side evicting the other's cache.
+        # Serialised against a Frontend deployment building through the same daemon. The build does
+        # not start without the lock: neither a busy lock (the other repository is building) nor an
+        # unavailable one (no lock file, so no serialisation at all) may be bypassed silently. This
+        # is the last point where refusing costs nothing -- nothing has been built, backed up,
+        # migrated or restarted yet -- so the deployment stops here rather than running unserialised.
         # The command below is unchanged by the lock, so the 2026-11-16 VPS validation still covers
         # exactly this invocation.
-        handle, _ = buildkit_lock(self.c.get("buildkit_lock_path", BUILDKIT_LOCK_PATH),
-                                  self.c.get("buildkit_lock_build_seconds", 900), self.log, "build")
+        handle, status = buildkit_lock(self.c.get("buildkit_lock_path", BUILDKIT_LOCK_PATH),
+                                       self.c.get("buildkit_lock_build_seconds", 900), self.log, "build")
+        require(handle is not None,
+                "BUILDKIT_LOCK=" + str(status) + " stage=build; refusing to build without the shared"
+                " BuildKit lock. Nothing was built, backed up, migrated or restarted.")
         try:
             return self.docker("buildx", "build",
                                "--progress", "plain",
@@ -873,8 +882,8 @@ COMMIT;"""
                                "--load",
                                str(self.release), timeout=1800)
         finally:
-            if handle is not None:
-                handle.close()
+            handle.close()
+            self.log("BUILDKIT_LOCK=RELEASED stage=build")
 
     def filesystems(self):
         """Free space per filesystem this deployment uses, the `df -h /` of the report,
@@ -944,12 +953,15 @@ COMMIT;"""
         require(type(cap) is int and cap >= 512 * 1024**2, "build_cache.max_used_bytes must allow at least 512 MiB")
         # Never prune while the other repository builds through the same store: that is exactly the
         # window where a prune would evict cache a running build is about to reuse. Pruning is
-        # advisory, so a busy lock simply skips it until the next deployment.
+        # advisory and the deployment has already succeeded by now, so a lock that cannot be held --
+        # busy or unavailable -- skips the prune with a warning instead of failing anything. The
+        # build already refused to run unserialised, so an unavailable lock cannot reach this far
+        # and leave the cache permanently unbounded.
         handle, status = buildkit_lock(self.c.get("buildkit_lock_path", BUILDKIT_LOCK_PATH),
                                        self.c.get("buildkit_lock_cache_seconds", 60), self.log, "cache")
-        if status == "BUSY":
-            self.log("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_busy;"
-                     " nothing pruned, the next deployment applies the same bounds")
+        if handle is None:
+            self.log("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_" + str(status).lower()
+                     + "; nothing pruned, the next deployment applies the same bounds")
             return
         # `--max-used-space` is the ceiling allowed to remain. It is NOT the renamed `--keep-storage`:
         # Buildx renamed that one to `--reserved-space`, a floor to keep rather than a ceiling to
@@ -975,8 +987,8 @@ COMMIT;"""
                          + " reclaimed=" + text
                          + " reclaimed_bytes=" + (str(size) if size is not None else "unreported"))
         finally:
-            if handle is not None:
-                handle.close()
+            handle.close()
+            self.log("BUILDKIT_LOCK=RELEASED stage=cache")
         statuses = [outcome.rpartition("=")[2] for outcome in outcomes]
         overall = "PASS" if statuses == ["PASS", "PASS"] else ("FAIL" if "PASS" not in statuses else "PARTIAL")
         self.log("BE_BUILD_CACHE=" + overall + " max_age_hours=" + str(hours)

@@ -1814,9 +1814,9 @@ class RebuiltImageTests(CleanupHarness, unittest.TestCase):
 class BuildKitLockTests(CleanupHarness, unittest.TestCase):
     """The host-wide lock guarding the shared BuildKit store.
 
-    Backend and Frontend hold separate deployment locks, so before this lock existed they could
-    build and prune the same cache store at once. The lock must never be able to refuse a
-    deployment, which is what every case here is really checking."""
+    Backend and Frontend hold separate deployment locks, so without this one they could build and
+    prune the same cache store at once. The build refuses to run unserialised; the prune, which only
+    ever runs after a deployment has already succeeded, gives way instead."""
 
     def held_elsewhere(self, r):
         """Another deployment (in practice the Frontend) holding the shared lock right now."""
@@ -1825,44 +1825,77 @@ class BuildKitLockTests(CleanupHarness, unittest.TestCase):
         self.addCleanup(other.close)
         return other
 
-    def test_a_busy_lock_never_stops_the_build_or_the_deployment(self):
-        """A slower build beats a refused deployment, and BuildKit is safe under concurrency: the
-        lock exists to keep two Maven builds off three cores, not to guarantee correctness."""
+    def assert_nothing_was_mutated(self, r, output):
+        """The build is the last point where refusing is free. Prove it really was free."""
+        self.assertEqual([c for c in r.calls if c[:2] == ("buildx", "build")], [])
+        self.assertNotIn("DEPLOY_SUCCESS", output)
+        self.assertNotIn("FLYWAY", output)
+        self.assertFalse(any(c[0] in ("run", "start", "stop", "rm") for c in r.calls), r.calls)
+
+    def refused(self, r):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = r.execute()
+        self.assert_safe(r)
+        return code, out.getvalue()
+
+    def test_a_busy_lock_refuses_the_build_before_anything_is_mutated(self):
+        """The Frontend is building through the same daemon. Waiting out the timeout and then
+        building anyway would defeat the serialisation the lock exists to provide."""
         r = self.runner()
         self.held_elsewhere(r)
+        code, output = self.refused(r)
+        self.assertEqual(code, 1, output)
+        self.assertIn("BUILDKIT_LOCK=BUSY stage=build", output)
+        self.assertIn("refusing to build without the shared BuildKit lock", output)
+        self.assert_nothing_was_mutated(r, output)
+
+    def test_an_unavailable_lock_refuses_the_build_rather_than_bypassing_serialisation(self):
+        """An unopenable lock file is not evidence that nothing else is building -- it is evidence
+        that this host cannot serialise at all, which is the one case where proceeding is blind."""
+        r = self.runner(buildkit_lock_path=str(Path(self.tmp.name) / "no-such-dir" / "l.lock"))
+        code, output = self.refused(r)
+        self.assertEqual(code, 1, output)
+        self.assertIn("BUILDKIT_LOCK=UNAVAILABLE stage=build", output)
+        self.assert_nothing_was_mutated(r, output)
+
+    def test_a_lock_taken_before_the_prune_skips_it_without_failing_the_deployment(self):
+        """By prune time the deployment has already succeeded and been health checked, so the prune
+        gives way: evicting cache a running build is about to reuse is worse than pruning later."""
+        r = self.runner()
+        build = r.build
+
+        def build_then_let_the_frontend_take_the_lock():
+            result = build()
+            self.held_elsewhere(r)
+            return result
+
+        r.build = build_then_let_the_frontend_take_the_lock
         code, output = self.run_deployment(r)
         self.assertEqual(code, 0, output)
         self.assertIn("DEPLOY_SUCCESS", output)
-        self.assertIn("BUILDKIT_LOCK=BUSY stage=build", output)
-        self.assertEqual(len([c for c in r.calls if c[:2] == ("buildx", "build")]), 1)
-
-    def test_a_busy_lock_skips_the_prune_rather_than_evicting_a_running_build_s_cache(self):
-        r = self.runner()
-        self.held_elsewhere(r)
-        code, output = self.run_deployment(r)
-        self.assertEqual(code, 0, output)
         self.assertIn("BUILDKIT_LOCK=BUSY stage=cache", output)
         self.assertIn("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_busy", output)
         self.assertEqual([c for c in r.calls if c[:2] == ("buildx", "prune")], [])
 
-    def test_an_unopenable_lock_file_still_bounds_the_cache(self):
-        """UNAVAILABLE is not evidence of concurrency. Treating it like BUSY would silently stop
-        bounding the cache on any host with an unwritable /var/lock, which is what the bound exists
-        to prevent."""
+    def test_an_unavailable_lock_skips_the_prune_with_a_warning(self):
+        """build_cache on its own, because the build refuses this case before the prune is reached."""
         r = self.runner(buildkit_lock_path=str(Path(self.tmp.name) / "no-such-dir" / "l.lock"))
-        code, output = self.run_deployment(r)
-        self.assertEqual(code, 0, output)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r.build_cache()
+        output = out.getvalue()
         self.assertIn("BUILDKIT_LOCK=UNAVAILABLE stage=cache", output)
-        self.assertIn("BE_BUILD_CACHE=PASS", output)
-        self.assertEqual(len([c for c in r.calls if c[:2] == ("buildx", "prune")]), 2)
+        self.assertIn("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_unavailable", output)
+        self.assertEqual([c for c in r.calls if c[:2] == ("buildx", "prune")], [])
 
     def test_the_lock_is_released_after_the_build_so_the_prune_can_take_it(self):
         r = self.runner()
         code, output = self.run_deployment(r)
         self.assertEqual(code, 0, output)
         self.assertEqual([line.split()[0] for line in output.splitlines() if "BUILDKIT_LOCK=" in line],
-                         ["BUILDKIT_LOCK=HELD", "BUILDKIT_LOCK=HELD"])
-        # Nothing is still holding it once the deployment is done.
+                         ["BUILDKIT_LOCK=HELD", "BUILDKIT_LOCK=RELEASED",
+                          "BUILDKIT_LOCK=HELD", "BUILDKIT_LOCK=RELEASED"])
         probe = open(r.c["buildkit_lock_path"], "a")
         self.addCleanup(probe.close)
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1872,9 +1905,38 @@ class BuildKitLockTests(CleanupHarness, unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(r.execute(), 1)
+        self.assertIn("BUILDKIT_LOCK=RELEASED stage=build", out.getvalue())
         probe = open(r.c["buildkit_lock_path"], "a")
         self.addCleanup(probe.close)
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_backend_and_frontend_contend_for_one_file_across_processes(self):
+        """The serialisation is only real if both repositories name the same file and if the lock
+        holds across processes, not just across threads. A separate process takes it here, exactly
+        as the Frontend's `flock` on the same path would."""
+        self.assertEqual(deploy.BUILDKIT_LOCK_PATH, "/var/lock/hsmibot-buildkit.lock")
+        frontend = (Path(__file__).resolve().parents[3] / "FE-Web-HSMIBot"
+                    / "deploy" / "deploy-hsmibot-frontend")
+        if frontend.exists():
+            self.assertIn("/var/lock/hsmibot-buildkit.lock", frontend.read_text(),
+                          "the Frontend must contend for the same file or neither side is serialised")
+
+        # A separate process, taking the lock the same way the Frontend's `flock` does.
+        taker = ("import fcntl, sys\n"
+                 "handle = open(sys.argv[1], 'a')\n"
+                 "try:\n"
+                 "    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                 "except BlockingIOError:\n"
+                 "    sys.exit(3)\n")
+        r = self.runner()
+        path = r.c["buildkit_lock_path"]
+        handle, status = deploy.buildkit_lock(path, 0, lambda line: None, "build")
+        self.assertEqual(status, "HELD")
+        self.assertEqual(subprocess.run([sys.executable, "-c", taker, path]).returncode, 3,
+                         "another process took a lock this deployment holds")
+        handle.close()
+        self.assertEqual(subprocess.run([sys.executable, "-c", taker, path]).returncode, 0,
+                         "the lock was not released")
 
 
 class CachePassReportingTests(CleanupHarness, unittest.TestCase):
