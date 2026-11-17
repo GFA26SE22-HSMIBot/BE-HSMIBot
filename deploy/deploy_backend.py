@@ -853,26 +853,38 @@ COMMIT;"""
 
     def build_cache(self):
         """Bounded build-cache retention, so the shared BuildKit cache store cannot grow without
-        limit. Cache only: `builder prune` addresses the build cache and can never reach an image,
-        container, volume or backup, whatever the filters. Both bounds are always applied, and the
-        VPS configuration can widen, narrow or disable them (see deploy/README.md)."""
+        limit. Cache only: `buildx prune` addresses the build cache and can never reach an image,
+        container, volume or backup, whatever the arguments.
+
+        The two bounds are applied as two separate calls, because combining them into one disables
+        the ceiling. Buildx lifts `until=<h>h` out of the filter set into BuildKit's KeepDuration,
+        and BuildKit's pruner only considers a record for deletion when its last-used time is older
+        than that cut-off; it then stops as soon as a pass frees nothing, however far over the
+        ceiling the store still is. A cache reused by every deployment is never that old, so a
+        single call carrying both bounds can never enforce the ceiling. Passing the ceiling alone
+        puts BuildKit in its space-reclaiming mode instead, deleting least-recently-used records one
+        at a time until the store fits -- which evicts the dependency layer last, since every build
+        reuses it and it is therefore both the most recently used and the most used record.
+
+        The ceiling is a budget for the whole BuildKit store on the host, not for this repository:
+        the Frontend deployment builds through the same daemon and the same default builder, so it
+        prunes the same cache. The two ceilings have to agree; see deploy/README.md section 9."""
         policy = self.c.get("build_cache") or {}
         if policy.get("enabled") is False:
             self.log("BE_BUILD_CACHE=SKIPPED reason=disabled")
             return
-        hours, cap = policy.get("max_age_hours", 168), policy.get("max_used_bytes", 4 * 1024**3)
+        hours, cap = policy.get("max_age_hours", 168), policy.get("max_used_bytes", 8 * 1024**3)
         require(type(hours) is int and 1 <= hours <= 8760, "build_cache.max_age_hours out of range")
         require(type(cap) is int and cap >= 512 * 1024**2, "build_cache.max_used_bytes must allow at least 512 MiB")
-        # `--max-used-space` caps how much cache may remain. It is NOT the renamed `--keep-storage`:
-        # Buildx renamed that one to `--reserved-space`, which is a floor to keep rather than a
-        # ceiling to enforce, so it would never bound growth. `--force` only answers the
-        # confirmation prompt. Both bounds are always passed, and `buildx prune` reaches the build
-        # cache alone -- no image, container, volume or backup, whatever the arguments.
-        output = self.docker("buildx", "prune", "--force",
-                             "--filter", "until=" + str(hours) + "h", "--max-used-space=" + str(cap))
-        reclaimed = re.search(r"(?im)^Total:\s*(.+)$", output)
+        # `--max-used-space` is the ceiling allowed to remain. It is NOT the renamed `--keep-storage`:
+        # Buildx renamed that one to `--reserved-space`, a floor to keep rather than a ceiling to
+        # enforce, so it would never bound growth. `--force` only answers the confirmation prompt.
+        reclaimed = []
+        for bound in (("--filter", "until=" + str(hours) + "h"), ("--max-used-space=" + str(cap),)):
+            total = re.search(r"(?im)^Total:\s*(.+)$", self.docker("buildx", "prune", "--force", *bound))
+            reclaimed.append(total.group(1).strip() if total else "unreported")
         self.log("BE_BUILD_CACHE=PASS max_age_hours=" + str(hours) + " max_used_bytes=" + str(cap)
-                 + " reclaimed=" + (reclaimed.group(1).strip() if reclaimed else "unreported"))
+                 + " reclaimed_by_age=" + reclaimed[0] + " reclaimed_by_ceiling=" + reclaimed[1])
 
     def execute(self):
         try:

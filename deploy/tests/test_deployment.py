@@ -499,9 +499,13 @@ class CleanupHarness:
     """Shared fixture for the cleanup and retention suites: a stateful fake Docker plus the
     invariant that no deployment ever issues a broad or forced destructive command."""
     FORBIDDEN = {"prune", "-f", "--force", "-v", "--volumes", "volume", "system"}
-    # The one pruning call the deployment may make. It addresses the BuildKit cache store only,
-    # is bounded by both filters, and runs after DEPLOY_SUCCESS. Every other shape stays banned.
-    CACHE_PRUNE = ("buildx", "prune", "--force", "--filter")
+    # The only pruning calls the deployment may make: `buildx prune` against the BuildKit cache
+    # store, carrying exactly one of the two bounds and nothing else, after DEPLOY_SUCCESS. Each
+    # bound is a separate call because a single call carrying both cannot enforce the ceiling.
+    # Anything else -- a third argument, `--all`, an unbounded prune, a non-numeric bound -- stays
+    # banned by FORBIDDEN, which contains both "prune" and "--force".
+    CACHE_PRUNE = ("buildx", "prune", "--force")
+    CACHE_BOUNDS = (r"--filter\x00until=[0-9]+h", r"--max-used-space=[0-9]+")
 
     def runner(self, failure=None, compatible=True, **config):
         root = Path(tempfile.mkdtemp(dir=self.tmp.name))
@@ -527,10 +531,9 @@ class CleanupHarness:
         for call in r.calls:
             if tuple(call) == ("system", "df"):
                 continue  # read-only report; it cannot reclaim anything
-            if tuple(call[:4]) == self.CACHE_PRUNE:
-                self.assertEqual(len(call), 6, call)
-                self.assertTrue(call[4].startswith("until="), call)
-                self.assertTrue(call[5].startswith("--max-used-space="), call)
+            if tuple(call[:3]) == self.CACHE_PRUNE:
+                bound = "\x00".join(call[3:])
+                self.assertTrue(any(re.fullmatch(shape, bound) for shape in self.CACHE_BOUNDS), call)
                 continue
             self.assertFalse(self.FORBIDDEN & set(call), call)
 
@@ -1185,6 +1188,9 @@ class PreflightHarness(deploy.Deployment):
         self.containers, self.history, self.runtime, self.calls = containers, history, runtime, []
         self.pin_text = PIN_FILE.read_text()  # the tracked release pin unless a test replaces it
         self.files, self.policy, self.http_ok = ("V1__base.sql", "V53__endpoint_zone_order.sql"), {}, True
+        # Where `<image>:<sha>` resolves. None means the running Backend's own image, which is the
+        # normal case; a test sets it to model a tag re-pointed by a rebuild of the same commit.
+        self.tag_image_id = None
 
     def docker(self, *args, **kwargs):
         self.calls.append(args)
@@ -1194,7 +1200,7 @@ class PreflightHarness(deploy.Deployment):
             return "\n".join(c["Id"] for c in self.containers.values() if c["State"]["Running"])
         if args[:2] == ("image", "inspect"):
             current = next(c for c in self.containers.values() if c["Name"] == "/hsmibot-be")
-            return json.dumps([{"Id": current["Image"], "Config": IMAGE_CONFIG}])
+            return json.dumps([{"Id": self.tag_image_id or current["Image"], "Config": IMAGE_CONFIG}])
         raise AssertionError("preflight must not change Docker state: " + " ".join(args))
 
     def inspect(self, name):
@@ -1263,6 +1269,7 @@ class RealPreflightTests(unittest.TestCase):
         self.runtime = {"active_executions": 0, "pending_commands": 0, "enabled_schedules": 0,
                         "awaiting_analysis": 0, "sync_requests": []}
         self.files, self.policy, self.http_ok = ("V1__base.sql", "V53__endpoint_zone_order.sql"), {}, True
+        self.tag_image_id = None
 
     def deployed_current(self):
         current = container("current", "hsmibot-be:" + SHA,
@@ -1286,6 +1293,7 @@ class RealPreflightTests(unittest.TestCase):
         Path(self.config["state_dir"]).mkdir(exist_ok=True)
         r = PreflightHarness(self.config, self.containers, self.history, self.runtime)
         r.pin_text, r.files, r.policy, r.http_ok = self.pin_text, self.files, self.policy, self.http_ok
+        r.tag_image_id = self.tag_image_id
         out = io.StringIO()
         with patch.object(deploy.socket, "gethostname", return_value="vps-test"), \
                 patch.object(deploy.shutil, "which", return_value="/usr/bin/tool"), \
@@ -1350,6 +1358,17 @@ class RealPreflightTests(unittest.TestCase):
                 r = self.preflight()
                 self.assertFalse(r.already_current)
                 self.assertNotIn(SECRET, r.output)
+
+    def test_a_rebuilt_tag_resolving_elsewhere_is_not_already_current(self):
+        """BuildKit re-exports the image on every build, so rebuilding one commit produces a new
+        image ID under the same `<image>:<sha>` tag. If a build landed without a cutover, that tag
+        resolves to the new ID while the Backend still runs the old one. already_current compares
+        image IDs rather than tags, so it must answer no and let the full deployment run."""
+        self.deployed_current()
+        self.tag_image_id = "sha256:" + "b" * 64
+        r = self.preflight()
+        self.assertFalse(r.already_current)
+        self.assertNotIn(SECRET, r.output)
 
     def test_same_sha_ambiguous_runtime_metadata_fails_closed(self):
         current = self.deployed_current()
@@ -1498,8 +1517,8 @@ class RetentionReportTests(CleanupHarness, unittest.TestCase):
     def test_the_cache_is_bounded_by_default_without_any_configuration(self):
         r = self.runner()
         self.successful(r)
-        self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter",
-                                           "until=168h", "--max-used-space=4294967296")])
+        self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter", "until=168h"),
+                                          ("buildx", "prune", "--force", "--max-used-space=8589934592")])
 
     def test_the_vps_can_switch_the_policy_off(self):
         r = self.runner(build_cache={"enabled": False})
@@ -1507,12 +1526,28 @@ class RetentionReportTests(CleanupHarness, unittest.TestCase):
         self.assertIn("BE_BUILD_CACHE=SKIPPED reason=disabled", output)
         self.assertEqual(self.prunes(r), [])
 
-    def test_enabled_policy_prunes_the_cache_once_within_both_bounds(self):
+    def test_each_bound_is_applied_as_its_own_call_so_the_ceiling_is_enforceable(self):
+        """Buildx turns `until=` into BuildKit's KeepDuration, which restricts *which* records may be
+        deleted. A cache the next deployment reuses is never older than the cut-off, so a single call
+        carrying both bounds would delete nothing and leave the ceiling unenforced however far over
+        it the store is. The ceiling therefore has to travel on its own."""
         r = self.runner(build_cache={"enabled": True, "max_age_hours": 72, "max_used_bytes": 2 * 1024**3})
         output = self.successful(r)
-        self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter",
-                                           "until=72h", "--max-used-space=2147483648")])
-        self.assertIn("BE_BUILD_CACHE=PASS max_age_hours=72 max_used_bytes=2147483648 reclaimed=1.5GB", output)
+        self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter", "until=72h"),
+                                          ("buildx", "prune", "--force", "--max-used-space=2147483648")])
+        for call in self.prunes(r):
+            self.assertNotIn("--all", call)
+            self.assertNotIn("-a", call)
+            self.assertEqual(len([a for a in call if a.startswith("--max-used-space=") or a == "--filter"]), 1, call)
+        self.assertIn("BE_BUILD_CACHE=PASS max_age_hours=72 max_used_bytes=2147483648"
+                      " reclaimed_by_age=1.5GB reclaimed_by_ceiling=1.5GB", output)
+
+    def test_the_age_pass_runs_before_the_ceiling_pass(self):
+        """Cheap first: evicting what is genuinely stale may already bring the store under the
+        ceiling, so the least-recently-used eviction has less to do."""
+        r = self.runner()
+        self.successful(r)
+        self.assertEqual(["--filter" in c for c in self.prunes(r)], [True, False])
 
     def test_an_unbounded_or_tiny_policy_is_refused_and_prunes_nothing(self):
         for policy in ({"max_age_hours": 0},
@@ -1679,3 +1714,83 @@ class BuildxTests(CleanupHarness, unittest.TestCase):
         for call in self.removals(r):
             self.assertNotIn(pinned, call)
             self.assertNotIn("broker", call)
+
+
+class RebuiltImageTests(CleanupHarness, unittest.TestCase):
+    """Rebuilding one commit yields a new image ID under the same tag, which leaves the image the
+    Backend is actually running with no tags at all. Observed on the VPS on 2026-11-16: two builds
+    of the identical source produced different image IDs. Retention, already_current and rollback
+    must all key off identity, never off a tag still resolving to what a container runs."""
+
+    def rebuilt(self, r):
+        """`hsmibot-be:<sha>` and the previous generation's tag re-pointed at fresh rebuilds, so the
+        images the running and rollback containers use keep their IDs but lose their tags."""
+        r.images["sha256:new"]["RepoTags"] = []
+        r.images["sha256:prev"]["RepoTags"] = []
+        r.images["sha256:rebuild-current"] = image("sha256:rebuild-current", r.image, revision=SHA)
+        r.images["sha256:rebuild-prev"] = image("sha256:rebuild-prev", "hsmibot-be:" + REV2, revision=REV2)
+
+    def after_cutover(self, r):
+        r.containers = {"new": container("new", r.image), "prev": generation("prev", "20261102T000000Z", REV2),
+                        "g1": generation("g1", "20261101T000000Z", REV1)}
+        r.images = {"sha256:new": image("sha256:new", r.image, revision=SHA),
+                    "sha256:prev": image("sha256:prev", "hsmibot-be:" + REV2, revision=REV2),
+                    "sha256:g1": image("sha256:g1", "hsmibot-be:" + REV1, revision=REV1)}
+        return r
+
+    def test_an_untagged_image_a_container_still_uses_is_never_removed(self):
+        """The `<none>`-tagged image is the one in production: on the VPS the running broker's image
+        carries no tag. Cleanup must retain by image ID, and never reason from the absent tag."""
+        r = self.after_cutover(self.runner())
+        self.rebuilt(r)
+        output = self.clean_after_success(r)
+        for kept in ("sha256:new", "sha256:prev"):
+            self.assertIn(kept, r.images, output)
+            self.assertNotIn(("image", "rm", kept), r.calls)
+        self.assertEqual(set(r.containers), {"new", "prev"})
+        self.assertIn("BE_CLEANUP=PASS", output)
+
+    def test_the_rebuilt_tags_themselves_are_left_alone(self):
+        """Those rebuilds belong to no retired container, so cleanup has no claim on them. It only
+        removes an image a generation it just retired owned, proven by its revision label."""
+        r = self.after_cutover(self.runner())
+        self.rebuilt(r)
+        self.clean_after_success(r)
+        for untouched in ("sha256:rebuild-current", "sha256:rebuild-prev"):
+            self.assertIn(untouched, r.images)
+        self.assertEqual(self.removals(r), [("rm", "g1"), ("image", "rm", "sha256:g1")])
+
+    def test_a_retired_generation_image_is_removed_on_its_label_not_on_having_a_tag(self):
+        """The obsolete generation's own tag is gone too, so the only evidence left is the ownership
+        chain: a stopped, labelled generation this deployer retired, whose image carries the
+        revision label matching the tag that container ran. That is what authorises the removal --
+        the missing tag neither authorises nor blocks it."""
+        r = self.after_cutover(self.runner())
+        self.rebuilt(r)
+        r.images["sha256:g1"]["RepoTags"] = []
+        self.clean_after_success(r)
+        self.assertNotIn("sha256:g1", r.images)
+        # Same untagged image, wrong revision label: ownership is unproven, so it stays.
+        r = self.after_cutover(self.runner())
+        self.rebuilt(r)
+        r.images["sha256:g1"] = image("sha256:g1", "hsmibot-be:" + REV1, revision="development")
+        r.images["sha256:g1"]["RepoTags"] = []
+        output = self.clean_after_success(r)
+        self.assertIn("sha256:g1", r.images)
+        self.assertIn("retained_image=hsmibot-be:" + REV1 + " reason=unexpected_tags_or_revision", output)
+
+    def test_rollback_restarts_the_previous_container_and_resolves_no_tag(self):
+        """The rollback target is a stopped container, so a re-pointed tag cannot redirect it. The
+        rollback path must never turn a tag into an image ID."""
+        r = self.runner(failure="http")
+        before = len(r.calls)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = r.execute()
+        output = out.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("ROLLBACK=PASS", output)
+        rollback_calls = r.calls[before:]
+        self.assertIn(("start", r.old["Id"]), rollback_calls)
+        self.assertEqual([c for c in rollback_calls if c[:2] == ("image", "inspect")], [])
+        self.assertTrue(r.containers[r.old["Id"]]["State"]["Running"])

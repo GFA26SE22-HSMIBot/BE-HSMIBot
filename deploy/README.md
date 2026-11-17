@@ -235,7 +235,19 @@ Sau `BE_CLEANUP`, deploy chạy thêm ba bước **advisory**: giới hạn buil
 
 **Build cache (`BE_BUILD_CACHE`).**
 
-- Lệnh duy nhất: `docker buildx prune --force --filter until=<giờ>h --max-used-space=<bytes>`. Lệnh này **chỉ** tác động tới BuildKit cache store; nó không thể chạm tới image, container, volume hay file backup, bất kể filter là gì. `--force` chỉ để trả lời prompt xác nhận, không phải để ép xóa.
+- Hai lệnh, mỗi lệnh mang **đúng một** giới hạn, chạy theo thứ tự này:
+  ```
+  docker buildx prune --force --filter until=<giờ>h
+  docker buildx prune --force --max-used-space=<bytes>
+  ```
+  Cả hai **chỉ** tác động tới BuildKit cache store; không thể chạm tới image, container, volume hay file backup, bất kể tham số. `--force` chỉ để trả lời prompt xác nhận, không phải để ép xóa. Không bao giờ dùng `--all`.
+- **Vì sao phải tách thành hai lệnh.** Gộp chúng vào một lệnh làm **vô hiệu hóa trần**. Chuỗi nguyên nhân, đã đọc source:
+  - buildx `commands/prune.go` (v0.30.1) **tách** `until=` ra khỏi filter set và chuyển thành `KeepDuration`, truyền song song với `--max-used-space` qua `client.WithKeepOpt(...)`.
+  - BuildKit `cache/manager.go` (v0.26.2): trong `pruneOnce`, một record **chỉ** được đưa vào danh sách ứng viên xóa nếu `lastUsedAt` **cũ hơn** cut-off của `KeepDuration`. `totalSize` thì tính trên **toàn bộ** store. `prune` dừng ngay khi một lượt không giải phóng được gì, **dù totalSize vẫn trên trần**.
+  - Cache của ta được tái dùng ở *mọi* lần deploy, nên `lastUsedAt` luôn mới hơn 168h ⇒ không record nào là ứng viên ⇒ trần không bao giờ được thi hành và cache phình vô hạn.
+
+  Khi truyền trần **một mình** (`KeepDuration == 0`), BuildKit vào chế độ thu hồi dung lượng: `sortDeleteRecords` xếp theo `lastUsedAt` tăng dần cộng `usageCount` tăng dần và xóa **một record mỗi lượt** cho tới khi store dưới trần — tức LRU thật. Layer dependency Maven được mọi build tái dùng nên vừa mới nhất vừa dùng nhiều nhất, do đó bị xóa **sau cùng**: trần có hiệu lực mà không phá cache hữu ích nhất.
+- Lượt tuổi chạy trước vì nó rẻ: dọn phần thực sự cũ trước có thể đã đưa store xuống dưới trần, để lượt LRU ít việc hơn. Log in riêng từng lượt: `reclaimed_by_age=` và `reclaimed_by_ceiling=`.
 - **Vì sao `--max-used-space` chứ không phải `--keep-storage`.** Buildx 0.30+ (VPS) không còn `--keep-storage`: CLI in `keep-storage flag has been changed to reserved-space`. Ba flag dung lượng có ngữ nghĩa **khác nhau**, đã kiểm chứng bằng `docker buildx prune --help`:
 
   | Flag | Ý nghĩa | Dùng ở đây |
@@ -245,13 +257,13 @@ Sau `BE_CLEANUP`, deploy chạy thêm ba bước **advisory**: giới hạn buil
   | `--min-free-space` | Dung lượng trống mục tiêu **sau** khi prune | Không |
 
   Đổi `--keep-storage` thành `--max-used-space` **không** phải đổi tên: đó là đổi ngữ nghĩa từ sàn sang trần.
-- Luôn áp **cả hai** giới hạn. Mặc định `max_age_hours: 168` (7 ngày) và `max_used_bytes: 4294967296` (4 GiB): giữ cache đủ để tái dùng layer dependency (xem mục 1), nhưng không để nó phình vô hạn.
+- Luôn áp **cả hai** giới hạn. Mặc định `max_age_hours: 168` (7 ngày) và `max_used_bytes: 8589934592` (8 GiB): giữ cache đủ để tái dùng layer dependency (xem mục 1), nhưng không để nó phình vô hạn. Trần 8 GiB chọn theo số đo thật trên VPS ngày 2026-11-16: cache đã ở 3.583 GB với 25 GB trống, nên trần 4 GiB sẽ kích hoạt thu hồi gần như mỗi lần deploy.
 - Cấu hình trong `/etc/hsmibot/deploy.json`:
   ```json
-  "build_cache": {"enabled": true, "max_age_hours": 168, "max_used_bytes": 4294967296}
+  "build_cache": {"enabled": true, "max_age_hours": 168, "max_used_bytes": 8589934592}
   ```
   Bỏ key đi thì mặc định như trên. `"enabled": false` để tắt (in `BE_BUILD_CACHE=SKIPPED reason=disabled`). Giá trị ngoài khoảng cho phép (`max_age_hours` không thuộc 1–8760, hoặc `max_used_bytes` < 512 MiB) bị **từ chối**: in `BE_BUILD_CACHE_WARNING` và **không** prune, thay vì prune với giới hạn vô nghĩa.
-- Chú ý: Backend và Frontend dùng **chung một Docker daemon**, nên chung một cache store. Cả hai repo áp cùng một policy mặc định nên kết quả không phụ thuộc repo nào deploy trước.
+- **Trần là ngân sách của cả host, không phải của từng repo.** Backend và Frontend build qua **cùng một Docker daemon và cùng builder mặc định** (driver `docker`), nên dùng **chung một** BuildKit cache store: lệnh prune của repo nào cũng tác động tới cache của cả hai. Hai trần 8 GiB **không** cộng thành 16 GiB — trần nào chạy **sau** sẽ là trần có hiệu lực. Vì vậy hai giá trị **phải khớp nhau**: nếu Frontend để 4 GiB trong khi Backend để 8 GiB, mỗi lần deploy Frontend sẽ cắt cache của Backend xuống 4 GiB. Đổi một bên thì phải đổi bên kia (`--cache-max-used-bytes` của `FE-Web-HSMIBot/deploy/retain-frontend-images.py`).
 - Thứ tự bắt buộc: prune chạy **sau** build, backup, migration và cutover. Có test cưỡng chế (`test_the_build_never_prunes_and_the_prune_never_builds`).
 
 **Bản được giữ (`BE_RETAINED`).** In Current và Previous theo container, tag và image ID kèm kích thước image:
