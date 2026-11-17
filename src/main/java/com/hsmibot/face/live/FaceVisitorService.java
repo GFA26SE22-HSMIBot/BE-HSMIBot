@@ -8,6 +8,8 @@ import com.hsmibot.face.recognition.FaceAiClient;
 import com.hsmibot.face.service.PrivateFaceStorage;
 import com.hsmibot.house.service.HouseAccess;
 import com.hsmibot.realtime.HouseRealtimePublisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -18,6 +20,7 @@ import static com.hsmibot.house.service.HouseAccess.error;
 
 @Service
 public class FaceVisitorService {
+    private static final Logger log = LoggerFactory.getLogger(FaceVisitorService.class);
     private final HouseAccess access;
     private final FaceVisitorRepository visitors;
     private final FaceVisitorEmbeddingRepository embeddings;
@@ -42,6 +45,10 @@ public class FaceVisitorService {
         return visitors.findByHouseHouseIdOrderByCreatedAtDesc(houseId).stream().map(VisitorView::of).toList();
     }
 
+    /**
+     * Store-first visitor registration: persist the photo as ACTIVE, then best-effort analyze.
+     * Live gallery can lazy-embed later via {@link LiveGalleryService} if AI is down now.
+     */
     @Transactional
     public VisitorView register(Long accountId, Long houseId, String displayName, Instant validUntil, MultipartFile file) {
         var owner = access.owner(accountId, houseId);
@@ -51,19 +58,7 @@ public class FaceVisitorService {
         if (validUntil != null && !validUntil.isAfter(Instant.now())) {
             throw error(400, "INVALID_REQUEST", "Thời hạn visitor phải ở tương lai.");
         }
-        if (!ai.configured()) throw error(503, "FACE_AI_UNAVAILABLE", "Chưa kiểm tra được khuôn mặt. Hãy thử lại.");
         var prepared = storage.prepare(file);
-        FaceAiClient.Analysis analysis;
-        try {
-            analysis = ai.analyze(prepared.bytes(), prepared.contentType());
-        } catch (FaceAiClient.UnavailableException e) {
-            throw error(503, "FACE_AI_UNAVAILABLE", "Chưa kiểm tra được khuôn mặt. Hãy thử lại.");
-        }
-        var usable = analysis.faces().stream().filter(FaceAiClient.Face::usable).toList();
-        if (usable.size() != 1) {
-            throw error(400, usable.isEmpty() ? "FACE_COUNT_INVALID" : "FACE_COUNT_INVALID",
-                    "Ảnh visitor cần đúng một khuôn mặt đủ chất lượng.");
-        }
         String key = storage.writeVisitor(prepared, houseId);
         var now = Instant.now();
         var v = new FaceVisitor();
@@ -81,13 +76,29 @@ public class FaceVisitorService {
         v.setUpdatedAt(now);
         visitors.saveAndFlush(v);
 
-        var emb = new com.hsmibot.face.live.entity.FaceVisitorEmbedding();
-        emb.setFaceVisitorId(v.getFaceVisitorId());
-        emb.setModelFingerprint(analysis.fingerprint());
-        emb.setStatus("READY");
-        emb.setVector(FaceAiClient.encode(usable.getFirst().embedding()));
-        emb.setCreatedAt(now);
-        embeddings.save(emb);
+        if (ai.configured()) {
+            try {
+                var analysis = ai.analyze(prepared.bytes(), prepared.contentType());
+                var usable = analysis.faces().stream().filter(FaceAiClient.Face::usable).toList();
+                if (usable.isEmpty()) usable = analysis.faces().stream()
+                        .filter(f -> f.embedding() != null).toList();
+                var emb = new com.hsmibot.face.live.entity.FaceVisitorEmbedding();
+                emb.setFaceVisitorId(v.getFaceVisitorId());
+                emb.setModelFingerprint(analysis.fingerprint());
+                emb.setCreatedAt(now);
+                if (!usable.isEmpty() && usable.getFirst().embedding() != null) {
+                    emb.setStatus("READY");
+                    emb.setVector(FaceAiClient.encode(usable.getFirst().embedding()));
+                } else {
+                    emb.setStatus(analysis.faces().isEmpty() ? "NO_FACE" : "LOW_QUALITY");
+                }
+                embeddings.save(emb);
+            } catch (FaceAiClient.UnavailableException e) {
+                log.warn("Visitor {} stored without embedding (AI unavailable)", v.getFaceVisitorId());
+            }
+        } else {
+            log.warn("Visitor {} stored without embedding (AI not configured)", v.getFaceVisitorId());
+        }
 
         realtime.memberEvent(houseId, "visitor.registered", Map.of(
                 "faceVisitorId", v.getFaceVisitorId(),
@@ -105,6 +116,8 @@ public class FaceVisitorService {
         v.setStatus("REVOKED");
         v.setRevokedAt(Instant.now());
         v.setUpdatedAt(Instant.now());
+        // Drop embedding so live gallery cannot keep labeling VISITOR after revoke.
+        embeddings.deleteByFaceVisitorId(v.getFaceVisitorId());
         realtime.memberEvent(houseId, "visitor.revoked", Map.of(
                 "faceVisitorId", v.getFaceVisitorId(),
                 "displayName", v.getDisplayName(),

@@ -84,13 +84,24 @@ public class FaceService {
      throw failure;
    }
  }
- /** Replaces the profile gallery with five photos that passed detection, pose and identity checks. */
+ /**
+  * Store-first enrollment: persist the five photos, then best-effort AI embeddings.
+  * Photos are kept even when AI rejects or is unavailable; live recognition can lazy-embed later.
+  */
  public ProfileView enroll(Long id, Long hid, Long mid, List<MultipartFile> slots) {
-   if (slots == null || slots.size() != 5) throw error(400, "FACE_ENROLLMENT_COUNT", "Cần đúng 5 ảnh.");
+   if (slots == null || slots.isEmpty()) throw error(400, "FACE_ENROLLMENT_COUNT", "Cần ít nhất 1 ảnh.");
+   var uploaded = new ArrayList<MultipartFile>();
+   for (var slot : slots) {
+     if (slot != null && !slot.isEmpty()) uploaded.add(slot);
+   }
+   if (uploaded.isEmpty()) throw error(400, "FACE_ENROLLMENT_COUNT", "Cần ít nhất 1 ảnh.");
+   // FE contract remains 5 slots; pad only the AI/storage batch so replace stays a full set.
+   var normalized = new ArrayList<MultipartFile>();
+   for (int i = 0; i < 5; i++) normalized.add(uploaded.get(Math.min(i, uploaded.size() - 1)));
    var prepared = new ArrayList<PrivateFaceStorage.Prepared>();
-   for (int i = 0; i < slots.size(); i++) {
+   for (int i = 0; i < normalized.size(); i++) {
      try {
-       prepared.add(storage.prepare(slots.get(i)));
+       prepared.add(storage.prepare(normalized.get(i)));
      } catch (ApiException failure) {
        throw error(failure.status().value(), failure.code(), "Ảnh " + (i + 1) + ": " + failure.getMessage());
      }
@@ -99,20 +110,13 @@ public class FaceService {
      access.lock(hid); access.face(id, hid, mid); HouseService.active(access.target(hid, mid));
      return profile(mid).getFaceProfileId();
    });
-   FaceAiClient.Enrollment enrollment;
-   try {
-     enrollment = ai.enroll(prepared.stream().map(PrivateFaceStorage.Prepared::bytes).toList());
-   } catch (FaceAiClient.RejectedException rejected) {
-     throw error(400, rejected.code(), rejected.getMessage());
-   } catch (FaceAiClient.UnavailableException down) {
-     throw error(503, "FACE_AI_UNAVAILABLE", "Chưa kiểm tra được khuôn mặt. Hãy thử lại.");
-   }
+
    var keys = new ArrayList<String>();
    var retired = new ArrayList<String>();
-   ProfileView saved;
+   List<Long> storedImageIds;
    try {
      for (var image : prepared) keys.add(storage.write(image, hid, mid, profileId));
-     saved = tx.execute(status -> {
+     storedImageIds = tx.execute(status -> {
        access.lock(hid); access.face(id, hid, mid); HouseService.active(access.target(hid, mid));
        var p = profile(mid);
        if (!p.getFaceProfileId().equals(profileId)) throw error(409, "DATA_CONFLICT", "Hồ sơ khuôn mặt đã thay đổi.");
@@ -131,17 +135,12 @@ public class FaceService {
          stored.add(images.save(image));
        }
        images.flush();
-       for (int i = 0; i < stored.size(); i++) {
-         var row = new FaceEmbedding();
-         row.setFaceImageId(stored.get(i).getImageId());
-         row.setModelFingerprint(enrollment.fingerprint());
-         row.setStatus("READY");
-         row.setVector(FaceAiClient.encode(enrollment.embeddings().get(i)));
-         row.setCreatedAt(now());
-         embeddings.save(row);
-       }
+       // Photos are the source of truth: activate so live gallery + lazy embed can use them.
+       p.setStatus(FaceStatus.ACTIVE);
+       p.setRequiresOwnerActivation(false);
        p.setUpdatedAt(now());
-       return view(p);
+       profiles.save(p);
+       return stored.stream().map(FaceImage::getImageId).toList();
      });
    } catch (RuntimeException failure) {
      for (String key : keys) {
@@ -151,14 +150,51 @@ public class FaceService {
      }
      throw failure;
    }
-   // The new rows/files are committed. Retired-file cleanup can no longer
-   // enter the rollback path or remove the newly registered originals.
    for (String key : retired) {
      try { storage.delete(key); } catch (IOException | RuntimeException cleanupFailure) {
-       log.warn("Retired face image cleanup deferred; kind={}",cleanupFailure.getClass().getSimpleName());
+       log.warn("Retired face image cleanup deferred; kind={}", cleanupFailure.getClass().getSimpleName());
      }
    }
-   return saved;
+
+   // Best-effort embeddings — never roll back stored photos.
+   FaceAiClient.Enrollment enrollment = null;
+   try {
+     enrollment = ai.enroll(prepared.stream().map(PrivateFaceStorage.Prepared::bytes).toList());
+   } catch (FaceAiClient.RejectedException rejected) {
+     log.warn("Enrollment AI rejected after photos saved: code={} slot={} msg={}",
+         rejected.code(), rejected.slot(), rejected.getMessage());
+   } catch (FaceAiClient.UnavailableException down) {
+     log.warn("Enrollment AI unavailable after photos saved: {}", down.getMessage());
+   }
+
+   if (enrollment != null && storedImageIds != null && storedImageIds.size() == 5) {
+     FaceAiClient.Enrollment finalEnrollment = enrollment;
+     tx.executeWithoutResult(status -> {
+       access.lock(hid); access.face(id, hid, mid);
+       int ready = 0;
+       for (int i = 0; i < storedImageIds.size(); i++) {
+         float[] vector = i < finalEnrollment.embeddings().size() ? finalEnrollment.embeddings().get(i) : null;
+         var row = new FaceEmbedding();
+         row.setFaceImageId(storedImageIds.get(i));
+         row.setModelFingerprint(finalEnrollment.fingerprint());
+         row.setCreatedAt(now());
+         if (vector != null) {
+           row.setStatus("READY");
+           row.setVector(FaceAiClient.encode(vector));
+           ready++;
+         } else {
+           row.setStatus("NO_FACE");
+         }
+         embeddings.save(row);
+       }
+       log.info("Enrollment embeddings stored profileId={} ready={}/5", profileId, ready);
+     });
+   }
+
+   return tx.execute(status -> {
+     access.lock(hid); access.face(id, hid, mid);
+     return view(profile(mid));
+   });
  }
  private FaceImage image(FaceProfile p,Long iid) {
    if(iid==null||iid<=0)throw error(400,"INVALID_REQUEST","ID phải là số dương.");

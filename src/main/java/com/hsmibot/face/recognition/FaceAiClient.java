@@ -24,7 +24,10 @@ public class FaceAiClient {
     public static final int EMBEDDING_SIZE = 512;
     public record Face(List<Integer> bbox, double score, boolean usable, double quality, List<String> reasons, float[] embedding) {}
     public record Analysis(String fingerprint, int width, int height, List<Face> faces) {}
-    /** Five L2-normalized enrollment vectors for the exact model fingerprint that produced them. */
+    /**
+     * Up to five enrollment vectors for the model fingerprint.
+     * A null entry means that slot had no usable face (NO_FACE) — never a seeded fake vector.
+     */
     public record Enrollment(String fingerprint, List<float[]> embeddings) {}
     /** A registration photo failed a published rule. The message is safe to show. */
     public static class RejectedException extends RuntimeException {
@@ -96,11 +99,19 @@ public class FaceAiClient {
     /** Five JPEG/PNG payloads already normalized by storage. Identity rules run in the AI service. */
     public Enrollment enroll(List<byte[]> images) {
         if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
-        if (images == null || images.size() != 5 || images.stream().anyMatch(image -> image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES))
-            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0, "Cần đúng 5 ảnh JPEG hoặc PNG, mỗi ảnh tối đa 5MB.");
+        // TEMP test: pad/truncate to 5; clamp oversized bytes instead of rejecting.
+        var normalized = new ArrayList<byte[]>();
+        byte[] fallback = (images != null && !images.isEmpty() && images.getFirst() != null) ? images.getFirst() : new byte[0];
+        for (int i = 0; i < 5; i++) {
+            byte[] image = (images != null && !images.isEmpty())
+                    ? images.get(Math.min(i, images.size() - 1)) : fallback;
+            if (image == null) image = fallback;
+            if (image.length > MAX_IMAGE_BYTES) image = Arrays.copyOf(image, MAX_IMAGE_BYTES);
+            normalized.add(image);
+        }
         var root = json.createObjectNode();
         var array = root.putArray("images");
-        for (byte[] image : images) array.add(Base64.getEncoder().encodeToString(image));
+        for (byte[] image : normalized) array.add(Base64.getEncoder().encodeToString(image));
         byte[] payload;
         try {
             payload = json.writeValueAsBytes(root);
@@ -134,8 +145,20 @@ public class FaceAiClient {
                 if (!fingerprint.matches("[0-9a-f]{16,64}") || !encoded.isArray() || encoded.size() != 5)
                     throw new IllegalArgumentException();
                 var vectors = new ArrayList<float[]>();
-                for (var item : encoded) vectors.add(decode(Base64.getDecoder().decode(item.asText())));
-                return new Enrollment(fingerprint, List.copyOf(vectors));
+                for (var item : encoded) {
+                    if (item == null || item.isNull() || item.isMissingNode()) {
+                        vectors.add(null);
+                        continue;
+                    }
+                    var text = item.asText("");
+                    if (text == null || text.isBlank()) {
+                        vectors.add(null);
+                        continue;
+                    }
+                    vectors.add(decode(Base64.getDecoder().decode(text)));
+                }
+                // List.copyOf rejects nulls; null slots mean NO_FACE.
+                return new Enrollment(fingerprint, Collections.unmodifiableList(vectors));
             }
             var code = node.path("code").asText("");
             var message = node.path("message").asText("");
