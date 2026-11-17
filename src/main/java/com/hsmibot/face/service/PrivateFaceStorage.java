@@ -1,5 +1,6 @@
 package com.hsmibot.face.service;
 
+import com.hsmibot.common.api.ApiException;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.multipart.MultipartFile;
@@ -16,7 +17,8 @@ import static com.hsmibot.house.service.HouseAccess.error;
 @Component
 public class PrivateFaceStorage {
  public static final long MAX_BYTES=5_242_880;
- private static final String KEY_PATTERN="(?:house-[1-9][0-9]{0,18}_member-[1-9][0-9]{0,18}_profile-[1-9][0-9]{0,18}_)?[a-f0-9-]{36}\\.(jpg|png)";
+ // Member enrollment, visitor enrollment, or live-recognition evidence JPEGs.
+ private static final String KEY_PATTERN="(?:house-[1-9][0-9]{0,18}_(?:member-[1-9][0-9]{0,18}_profile-[1-9][0-9]{0,18}|visitor|live)_)?[a-f0-9-]{36}\\.(jpg|png)";
  private final Path root;
  public PrivateFaceStorage(@Value("${app.face.storage-root:./var/private-faces}") String directory) {
    root=Path.of(directory).toAbsolutePath().normalize();
@@ -39,7 +41,8 @@ public class PrivateFaceStorage {
        var reader=readers.next();
        try {
          String format=reader.getFormatName().toLowerCase(Locale.ROOT);
-         if(!Set.of("jpeg","jpg","png").contains(format)) throw error(415,"UNSUPPORTED_IMAGE_TYPE","Chỉ nhận JPEG hoặc PNG.");
+         if(!Set.of("jpeg","jpg","png").contains(format))
+           throw error(415,"UNSUPPORTED_IMAGE_TYPE","Chỉ nhận JPEG hoặc PNG.");
          reader.setInput(input,true,true);
          int width=reader.getWidth(0),height=reader.getHeight(0);
          if(width<=0||height<=0||(long)width*height>25_000_000)
@@ -55,7 +58,11 @@ public class PrivateFaceStorage {
          return new Prepared(output.toByteArray(),"image/"+encoding,width,height);
        } finally {reader.dispose();}
      }
-   } catch(IOException|IllegalArgumentException invalid) {throw error(400,"INVALID_IMAGE","Không giải mã được ảnh hợp lệ.");}
+   } catch(ApiException api) {
+     throw api;
+   } catch(IOException|IllegalArgumentException invalid) {
+     throw error(400,"INVALID_IMAGE","Không giải mã được ảnh hợp lệ.");
+   }
  }
  private void initialize() throws IOException {
    Files.createDirectories(root);
@@ -76,6 +83,16 @@ public class PrivateFaceStorage {
    if(houseId==null||houseId<=0||memberId==null||memberId<=0||profileId==null||profileId<=0)
      throw new IllegalArgumentException("Positive ownership IDs required");
    return writeNamed(image,"house-"+houseId+"_member-"+memberId+"_profile-"+profileId+"_");
+ }
+ /** Visitor enrollment photo for one House. */
+ public String writeVisitor(Prepared image, Long houseId) {
+   if (houseId == null || houseId <= 0) throw new IllegalArgumentException("Positive house ID required");
+   return writeNamed(image, "house-" + houseId + "_visitor_");
+ }
+ /** Live-stream recognition evidence JPEG for one House. */
+ public String writeLiveEvidence(Prepared image, Long houseId) {
+   if (houseId == null || houseId <= 0) throw new IllegalArgumentException("Positive house ID required");
+   return writeNamed(image, "house-" + houseId + "_live_");
  }
  private String writeNamed(Prepared image,String prefix) {
    String key=prefix+UUID.randomUUID()+(image.contentType().equals("image/png")?".png":".jpg");

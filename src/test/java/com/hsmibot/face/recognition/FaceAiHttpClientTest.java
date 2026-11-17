@@ -41,6 +41,30 @@ class FaceAiHttpClientTest {
         } finally {server.stop(0);}
     }
 
+    @Test void nullEmbeddingsAreAcceptedAsNoFaceSlots() throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        float[] vector=new float[512];vector[0]=1;
+        String encoded=Base64.getEncoder().encodeToString(FaceAiClient.encode(vector));
+        // Mix READY and NO_FACE (null / empty) slots — never seeded fake vectors.
+        byte[] response=("{\"ok\":true,\"model\":{\"fingerprint\":\""+"a".repeat(64)
+            +"\"},\"embeddings\":[\""+encoded+"\",null,\""+encoded+"\",\"\",\""+encoded+"\"]}").getBytes(StandardCharsets.UTF_8);
+        server.createContext("/v1/faces/enroll",exchange->{
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,response.length);
+            try(var output=exchange.getResponseBody()){output.write(response);}
+        });
+        server.start();
+        try {
+            var client=new FaceAiClient("http://127.0.0.1:"+server.getAddress().getPort(),"fixture-token",1000,1000,json);
+            var result=client.enroll(Collections.nCopies(5,new byte[]{1}));
+            assertThat(result.embeddings()).hasSize(5);
+            assertThat(result.embeddings().get(0)).isNotNull();
+            assertThat(result.embeddings().get(1)).isNull();
+            assertThat(result.embeddings().get(3)).isNull();
+        } finally {server.stop(0);}
+    }
+
     @Test void rejectionAndOutageRemainDistinctOverHttp() throws Exception {
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         var status=new java.util.concurrent.atomic.AtomicInteger(400);

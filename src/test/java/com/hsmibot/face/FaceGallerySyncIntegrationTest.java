@@ -95,16 +95,13 @@ class FaceGallerySyncIntegrationTest {
             .when(ai).enroll(anyList());
     }
     String profileUrl(){return "/api/houses/"+house+"/members/"+member+"/face-profile";}
-    @Test void existingFrontendEnrollmentSlotsProduceVersionedGalleryOnlyAfterActivation() throws Exception {
+    @Test void existingFrontendEnrollmentSlotsAutoActivateAndProduceVersionedGallery() throws Exception {
         acceptEnrollment();var request=multipart(profileUrl()+"/enrollment");
         for(var file:enrollmentFiles(100))request.file(file);
+        // Store-first enroll auto-ACTIVATEs once photos are persisted.
         mvc.perform(request.header("Authorization","Bearer "+jwt.issue(owner)))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PENDING"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ACTIVE"))
             .andExpect(jsonPath("$.data.images.length()").value(5));
-        assertThat(gallery.manifest(robot).images()).isEmpty();
-        mvc.perform(put(profileUrl()+"/status").header("Authorization","Bearer "+jwt.issue(owner))
-            .contentType("application/json").content("{\"status\":\"ACTIVE\"}"))
-            .andExpect(status().isOk());
         var manifest=gallery.manifest(robot);assertThat(manifest.images()).hasSize(5);
         for(var image:manifest.images()) {
             var bytes=gallery.download(robot,image.imageId(),manifest.version()).bytes();
@@ -124,19 +121,25 @@ class FaceGallerySyncIntegrationTest {
         assertThat(oldKeys).allMatch(k->!Files.exists(ROOT.resolve(k)));
         gallery.report(robot,ready());assertThat(syncState()).isEqualTo("SYNCED");
     }
-    @Test void rejectedOrUnavailableEnrollmentNeverChangesStoredPhotosOrPiVersion() throws Exception {
+    @Test void rejectedOrUnavailableEnrollmentStillPersistsNewPhotos() throws Exception {
         acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));
-        faces.status(owner,house,member,new StatusWrite("ACTIVE"));var old=gallery.manifest(robot);
+        var old=gallery.manifest(robot);
         doThrow(new FaceAiClient.RejectedException("FACE_NOT_FRONTAL",1,"Ảnh 1: ảnh gốc phải chính diện."))
             .when(ai).enroll(anyList());
         var request=multipart(profileUrl()+"/enrollment");for(var f:enrollmentFiles(200))request.file(f);
-        mvc.perform(request.header("Authorization","Bearer "+jwt.issue(owner))).andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.code").value("FACE_NOT_FRONTAL"));
-        assertThat(gallery.manifest(robot)).isEqualTo(old);
+        // Store-first: AI rejection must not block photo persistence.
+        mvc.perform(request.header("Authorization","Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.images.length()").value(5))
+            .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+        var afterReject=gallery.manifest(robot);
+        assertThat(afterReject.images()).hasSize(5);
+        assertThat(afterReject.version()).isNotEqualTo(old.version());
         doThrow(new FaceAiClient.UnavailableException("AI_UNAVAILABLE")).when(ai).enroll(anyList());
-        assertThatThrownBy(()->faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(300))))
-            .hasMessageContaining("thử lại");
-        assertThat(gallery.manifest(robot)).isEqualTo(old);
+        faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(300)));
+        var afterDown=gallery.manifest(robot);
+        assertThat(afterDown.images()).hasSize(5);
+        assertThat(afterDown.version()).isNotEqualTo(afterReject.version());
     }
     @Test void enrollmentRollbackRetainsOldGalleryAndRemovesUncommittedFiles() throws Exception {
         acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));

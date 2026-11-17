@@ -73,7 +73,7 @@ public final class FaceRecognizer {
         return new FaceVote("AMBIGUOUS", null, round(best), round(best - second));
     }
 
-    static double cosine(float[] a, float[] b) {
+    public static double cosine(float[] a, float[] b) {
         double dot = 0;
         for (int i = 0; i < a.length; i++) dot += a[i] * (double) b[i];
         return dot; // both vectors are L2-normalized
