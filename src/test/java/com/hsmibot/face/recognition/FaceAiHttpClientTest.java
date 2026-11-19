@@ -15,12 +15,14 @@ class FaceAiHttpClientTest {
 
     @Test void fiveNormalizedImagesAndTokenReachTheEnrollmentRoute() throws Exception {
         var observed=new AtomicReference<Map<String,Object>>();
+        var upgrade=new AtomicReference<String>("not-observed");
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         float[] vector=new float[512];vector[0]=1;
         String encoded=Base64.getEncoder().encodeToString(FaceAiClient.encode(vector));
         byte[] response=json.writeValueAsBytes(Map.of("ok",true,"model",Map.of("fingerprint","a".repeat(64)),
             "embeddings",List.of(encoded,encoded,encoded,encoded,encoded)));
         server.createContext("/v1/faces/enroll",exchange->{
+            upgrade.set(exchange.getRequestHeaders().getFirst("Upgrade"));
             observed.set(Map.of("method",exchange.getRequestMethod(),"authorization",exchange.getRequestHeaders().getFirst("Authorization"),
                 "type",exchange.getRequestHeaders().getFirst("Content-Type"),"body",exchange.getRequestBody().readAllBytes()));
             exchange.getResponseHeaders().set("Content-Type","application/json");
@@ -35,6 +37,8 @@ class FaceAiHttpClientTest {
             assertThat(result.fingerprint()).isEqualTo("a".repeat(64));assertThat(result.embeddings()).hasSize(5);
             assertThat(observed.get()).containsEntry("method","POST").containsEntry("authorization","Bearer fixture-token")
                 .containsEntry("type","application/json");
+            // uvicorn rejects an h2c upgrade on a request with a body.
+            assertThat(upgrade.get()).isNull();
             var payload=json.readTree((byte[])observed.get().get("body")).path("images");
             assertThat(payload.size()).isEqualTo(5);
             for(int index=0;index<5;index++)assertThat(Base64.getDecoder().decode(payload.get(index).asText())).isEqualTo(images.get(index));

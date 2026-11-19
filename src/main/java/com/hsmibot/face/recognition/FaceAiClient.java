@@ -70,10 +70,13 @@ public class FaceAiClient {
         this.baseUrl = url;
         this.token = token == null ? "" : token.trim();
         this.json = json;
-        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectMs)).build());
+        // The default HTTP/2 client sends an h2c upgrade over http://, which uvicorn answers with 500.
+        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(connectMs)).build());
         factory.setReadTimeout(Duration.ofMillis(readMs));
         this.client = RestClient.builder().requestFactory(factory).build();
-        var enrollFactory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectMs)).build());
+        var enrollFactory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(connectMs)).build());
         enrollFactory.setReadTimeout(Duration.ofMillis(Math.max(readMs, 60_000)));
         this.enrollClient = RestClient.builder().requestFactory(enrollFactory).build();
     }
