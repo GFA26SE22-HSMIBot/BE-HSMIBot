@@ -8,6 +8,7 @@ import com.hsmibot.face.entity.FaceImage;
 import com.hsmibot.face.dto.FaceDtos.StatusWrite;
 import com.hsmibot.face.repository.FaceImageRepository;
 import com.hsmibot.face.repository.FaceGallerySyncAckRepository;
+import com.hsmibot.face.repository.FaceEnrollmentAttemptRepository;
 import com.hsmibot.face.dto.FaceGalleryDtos.SyncReport;
 import com.hsmibot.auth.service.JwtService;
 import com.hsmibot.house.dto.HouseDtos.*;
@@ -55,6 +56,7 @@ class FaceGallerySyncIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
     @Autowired FaceGallerySyncAckRepository acknowledgements;
+    @Autowired FaceEnrollmentAttemptRepository enrollmentAttempts;
     @Autowired JwtService jwt;
     static final Path ROOT=temp();
     static Path temp(){try{return Files.createTempDirectory("face-gallery-test-").toRealPath();}catch(IOException e){throw new UncheckedIOException(e);}}
@@ -98,7 +100,7 @@ class FaceGallerySyncIntegrationTest {
     @Test void existingFrontendEnrollmentSlotsAutoActivateAndProduceVersionedGallery() throws Exception {
         acceptEnrollment();var request=multipart(profileUrl()+"/enrollment");
         for(var file:enrollmentFiles(100))request.file(file);
-        // Store-first enroll auto-ACTIVATEs once photos are persisted.
+        // A validated complete set becomes ACTIVE atomically.
         mvc.perform(request.header("Authorization","Bearer "+jwt.issue(owner)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ACTIVE"))
             .andExpect(jsonPath("$.data.images.length()").value(5));
@@ -121,25 +123,38 @@ class FaceGallerySyncIntegrationTest {
         assertThat(oldKeys).allMatch(k->!Files.exists(ROOT.resolve(k)));
         gallery.report(robot,ready());assertThat(syncState()).isEqualTo("SYNCED");
     }
-    @Test void rejectedOrUnavailableEnrollmentStillPersistsNewPhotos() throws Exception {
+    @Test void rejectedOrUnavailableEnrollmentPreservesCurrentGallery() throws Exception {
         acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));
         var old=gallery.manifest(robot);
+        Set<Path> before;try(var stream=Files.list(ROOT)){before=stream.collect(java.util.stream.Collectors.toSet());}
         doThrow(new FaceAiClient.RejectedException("FACE_NOT_FRONTAL",1,"Ảnh 1: ảnh gốc phải chính diện."))
             .when(ai).enroll(anyList());
         var request=multipart(profileUrl()+"/enrollment");for(var f:enrollmentFiles(200))request.file(f);
-        // Store-first: AI rejection must not block photo persistence.
         mvc.perform(request.header("Authorization","Bearer "+jwt.issue(owner)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.images.length()").value(5))
-            .andExpect(jsonPath("$.data.status").value("ACTIVE"));
-        var afterReject=gallery.manifest(robot);
-        assertThat(afterReject.images()).hasSize(5);
-        assertThat(afterReject.version()).isNotEqualTo(old.version());
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("FACE_NOT_FRONTAL"));
+        assertThat(gallery.manifest(robot)).isEqualTo(old);
         doThrow(new FaceAiClient.UnavailableException("AI_UNAVAILABLE")).when(ai).enroll(anyList());
-        faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(300)));
-        var afterDown=gallery.manifest(robot);
-        assertThat(afterDown.images()).hasSize(5);
-        assertThat(afterDown.version()).isNotEqualTo(afterReject.version());
+        assertThatThrownBy(()->faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(300))))
+            .hasMessageContaining("đã được lưu an toàn");
+        assertThat(gallery.manifest(robot)).isEqualTo(old);
+        try(var stream=Files.list(ROOT)){
+            var after=stream.collect(java.util.stream.Collectors.toSet());
+            assertThat(after).containsAll(before).hasSize(before.size()+5);
+        }
+        assertThat(enrollmentAttempts.findByProfileFaceProfileIdAndStatus(
+                images.findById(old.images().getFirst().imageId()).orElseThrow().getProfile().getFaceProfileId(), "PENDING"))
+                .hasSize(1);
+    }
+    @Test void incompleteOrMissingAiVectorsNeverReplaceCurrentGallery() throws Exception {
+        acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));
+        var old=gallery.manifest(robot);
+        assertThatThrownBy(()->faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(200).subList(0,4))))
+            .hasMessageContaining("đúng 5 ảnh");
+        doReturn(new FaceAiClient.Enrollment("a".repeat(64), java.util.Arrays.asList(null,null,null,null,null)))
+            .when(ai).enroll(anyList());
+        assertThatThrownBy(()->faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(300))))
+            .hasMessageContaining("đủ 5 embedding");
+        assertThat(gallery.manifest(robot)).isEqualTo(old);
     }
     @Test void enrollmentRollbackRetainsOldGalleryAndRemovesUncommittedFiles() throws Exception {
         acceptEnrollment();faces.enroll(owner,house,member,new ArrayList<>(enrollmentFiles(100)));

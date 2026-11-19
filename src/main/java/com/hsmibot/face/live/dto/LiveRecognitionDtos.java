@@ -4,6 +4,7 @@ import com.hsmibot.face.live.entity.FaceVisitor;
 import com.hsmibot.face.live.entity.LiveRecognitionEvent;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.*;
+import jakarta.validation.Valid;
 import java.time.Instant;
 import java.util.List;
 
@@ -36,12 +37,15 @@ public final class LiveRecognitionDtos {
             Long subjectId,
             String displayName,
             Double similarity,
+            Long episodeId,
+            String trackId,
             Instant capturedAt,
             Instant createdAt,
             boolean hasEvidence) {
         public static EventView of(LiveRecognitionEvent e) {
             return new EventView(e.getLiveRecognitionEventId(), e.getHouseId(), e.getRobotId(), e.getStatus(),
                     e.getReason(), e.getSubjectKind(), e.getSubjectId(), e.getDisplayName(), e.getSimilarity(),
+                    e.getLiveRecognitionEpisodeId(), e.getCameraTrackId(),
                     e.getCapturedAt(), e.getCreatedAt(),
                     e.getEvidenceStorageKey() != null && !e.getEvidenceStorageKey().isBlank());
         }
@@ -52,13 +56,49 @@ public final class LiveRecognitionDtos {
             String subjectKind,
             Long subjectId,
             String displayName,
-            String embeddingBase64) {}
+            String embeddingBase64,
+            Instant validUntil) {}
 
     @Schema(name = "LiveGalleryWorkerResponse")
     public record GalleryWorkerResponse(
+            Long robotId,
+            Long houseId,
             String version,
             String modelFingerprint,
             List<GalleryWorkerEntry> entries) {}
+
+    @Schema(name = "LiveRecognitionTrack")
+    public record TrackView(
+            @NotBlank @Size(max = 64) String trackId,
+            @NotBlank @Pattern(regexp = "KNOWN|VISITOR|UNKNOWN|UNVERIFIED") String status,
+            @Size(max = 64) String reason,
+            @Size(max = 16) String subjectKind,
+            Long subjectId,
+            @Size(max = 120) String displayName,
+            Double similarity,
+            Double margin,
+            @NotNull @Size(min = 4, max = 4) List<@NotNull Double> bbox,
+            @Min(0) @Max(1) double quality) {}
+
+    @Schema(name = "LiveRecognitionTrackBatch")
+    public record TrackBatch(
+            @NotNull Instant capturedAt,
+            @NotBlank @Size(max = 64) String frameId,
+            @NotBlank @Size(max = 64) String galleryVersion,
+            @NotBlank @Size(max = 64) String modelFingerprint,
+            @NotNull @Size(max = 20) List<@NotNull @Valid TrackView> tracks) {}
+
+    @Schema(name = "LiveRecognitionTrackRelayResponse")
+    public record TrackRelayResponse(int acceptedTracks, Instant relayedAt) {}
+
+    @Schema(name = "LiveRecognitionPresence")
+    public record PresenceView(
+            @NotBlank @Size(max = 64) String trackId,
+            @NotNull Instant observedAt) {}
+
+    @Schema(name = "LiveRecognitionPresenceBatch")
+    public record PresenceBatch(
+            @NotNull @Size(max = 20) List<@NotNull @Valid PresenceView> tracks) {}
 
     @Schema(name = "LiveRecognitionIngestResponse")
     public record IngestResponse(

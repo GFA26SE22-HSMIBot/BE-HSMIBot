@@ -110,5 +110,29 @@
     "backward_compatible": true,
     "compatible_from": ["63", "64", "65", "66"],
     "reason": "Adds only face_visitor, face_visitor_embedding and live_recognition_event tables. Older images do not read or write them; existing face_profile/face_image/face_embedding columns and FACE-04 Mission analysis are unchanged."
+  },
+  "V68__face_recognition_episode.sql": {
+    "sha256": "055f84b392c297cecd66d389e3073c3f1798cbb27042ba3180f342c48b3f6d14",
+    "backward_compatible": true,
+    "compatible_from": ["67"],
+    "reason": "Adds the unknown-person episode table and nullable episode/track evidence fields. The V67 application does not access these additions, so its existing reads and writes remain valid."
+  },
+  "V69__visitor_five_photo_enrollment.sql": {
+    "sha256": "f3a19e3a15d01ae04fe98c0f9ec8021d1ee099d84e501c4efb0f632cfd4b3ed1",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Extends Visitor enrollment to five retained images and multiple embedding rows. The V67 entity assumes one embedding row per Visitor, so rollback to that application is unsafe after migration and requires release-scoped maintenance approval."
+  },
+  "V70__durable_member_face_enrollment.sql": {
+    "sha256": "cf3e884c7ce9ed97550bb58f6ed5df6b07f6465b222cbe1b9b3c83ce9bdb1320",
+    "backward_compatible": true,
+    "compatible_from": ["67", "68", "69"],
+    "reason": "Adds durable Member enrollment attempt and retained candidate-image tables. Older applications ignore these new tables, so this migration itself remains compatible from V67 onward; V69 independently keeps the overall release rollback-unsafe."
+  },
+  "V71__robot_system_alert_without_location.sql": {
+    "sha256": "9098851d942f4a11187f654e8813fd7358b6af6fcbaf137697e196547c57a35c",
+    "backward_compatible": true,
+    "compatible_from": ["67", "68", "69", "70"],
+    "reason": "Only relaxes ck_alert_location_reference so ROBOT-sourced alerts may omit zone and mission event. Every row an older application writes still satisfies the new check; no column or table changes."
   }
 }

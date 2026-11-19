@@ -67,19 +67,24 @@ public class LiveGalleryService {
 
         var active = Objects.requireNonNull(read.execute(s -> visitors.activeForHouse(houseId, Instant.now())));
         if (!active.isEmpty()) {
-            var stored = new HashMap<Long, FaceVisitorEmbedding>();
+            var stored = new HashMap<Long, List<FaceVisitorEmbedding>>();
             read.executeWithoutResult(s -> visitorEmbeddings
                     .findByFaceVisitorIdInAndModelFingerprint(
                             active.stream().map(FaceVisitor::getFaceVisitorId).toList(), fingerprint)
-                    .forEach(e -> stored.put(e.getFaceVisitorId(), e)));
+                    .forEach(e -> stored.computeIfAbsent(e.getFaceVisitorId(), ignored -> new ArrayList<>()).add(e)));
             for (var v : active) {
-                var emb = stored.get(v.getFaceVisitorId());
-                if (emb == null) {
-                    emb = embedVisitor(v.getFaceVisitorId(), v.getStorageKey(), v.getContentType(), fingerprint);
+                var personEmbeddings = stored.getOrDefault(v.getFaceVisitorId(), List.of());
+                personEmbeddings = personEmbeddings.stream()
+                        .sorted(Comparator.comparingInt(FaceVisitorEmbedding::getSourceSlot)).toList();
+                if (personEmbeddings.isEmpty()) {
+                    var legacy = embedVisitor(v.getFaceVisitorId(), v.getStorageKey(), v.getContentType(), fingerprint);
+                    personEmbeddings = legacy == null ? List.of() : List.of(legacy);
                 }
-                if (emb != null && "READY".equals(emb.getStatus()) && emb.getVector() != null) {
-                    entries.add(new LiveGalleryEntry("VISITOR", v.getFaceVisitorId(), v.getDisplayName(),
-                            FaceAiClient.decode(emb.getVector())));
+                for (var emb : personEmbeddings) {
+                    if ("READY".equals(emb.getStatus()) && emb.getVector() != null) {
+                        entries.add(new LiveGalleryEntry("VISITOR", v.getFaceVisitorId(), v.getDisplayName(),
+                                FaceAiClient.decode(emb.getVector()), v.getValidUntil()));
+                    }
                 }
             }
         }
@@ -87,11 +92,8 @@ public class LiveGalleryService {
     }
 
     private String resolveFingerprint(Long houseId) {
-        var cached = read.execute(s -> memberEmbeddings.findLatestReadyFingerprint()
-                .or(() -> visitorEmbeddings.findLatestReadyFingerprint())
-                .orElse(null));
-        if (cached != null && !cached.isBlank()) return cached;
-
+        // Probe an image from this House. A global "latest fingerprint" can bind
+        // one House to vectors produced by another model rollout.
         var probe = read.execute(s -> {
             var active = visitors.activeForHouse(houseId, Instant.now());
             if (!active.isEmpty()) {
@@ -126,6 +128,7 @@ public class LiveGalleryService {
         var usable = analysis.faces().stream().filter(FaceAiClient.Face::usable).toList();
         var e = new FaceVisitorEmbedding();
         e.setFaceVisitorId(visitorId);
+        e.setSourceSlot(1);
         e.setModelFingerprint(fingerprint);
         e.setCreatedAt(Instant.now());
         if (usable.size() == 1) {
@@ -153,6 +156,7 @@ public class LiveGalleryService {
                 digest.update(e.subjectKind().getBytes(StandardCharsets.UTF_8));
                 digest.update(Long.toString(e.subjectId()).getBytes(StandardCharsets.UTF_8));
                 digest.update(e.displayName().getBytes(StandardCharsets.UTF_8));
+                digest.update((e.validUntil() == null ? "" : e.validUntil().toString()).getBytes(StandardCharsets.UTF_8));
                 var buf = ByteBuffer.allocate(e.vector().length * 4);
                 for (float f : e.vector()) buf.putFloat(f);
                 digest.update(buf.array());

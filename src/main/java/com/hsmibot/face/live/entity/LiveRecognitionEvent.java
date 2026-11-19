@@ -28,6 +28,8 @@ public class LiveRecognitionEvent {
     @Column(name = "alert_id") private Long alertId;
     @Column(name = "bbox_json", columnDefinition = "text") private String bboxJson;
     @Column(name = "model_fingerprint", length = 64) private String modelFingerprint;
+    @Column(name = "live_recognition_episode_id") private Long liveRecognitionEpisodeId;
+    @Column(name = "camera_track_id", length = 64) private String cameraTrackId;
     @Column(name = "captured_at", nullable = false) private Instant capturedAt;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
 }
