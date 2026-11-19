@@ -43,7 +43,7 @@ public class FaceAiClient {
     }
     private static final java.util.Set<String> ENROLLMENT_CODES = java.util.Set.of(
             "FACE_ENROLLMENT_COUNT", "FACE_IMAGE_INVALID", "FACE_COUNT_INVALID", "FACE_DET_SCORE_LOW",
-            "FACE_TOO_SMALL", "FACE_BLURRY", "FACE_LANDMARKS_INVALID", "FACE_NOT_FRONTAL",
+            "FACE_TOO_SMALL", "FACE_BLURRY", "FACE_TOO_DARK", "FACE_OVEREXPOSED", "FACE_LANDMARKS_INVALID", "FACE_NOT_FRONTAL",
             "FACE_ANGLE_MISSING", "FACE_IDENTITY_MISMATCH", "FACE_DUPLICATE", "FACE_EMBEDDING_INVALID");
     /** The service is not configured, unreachable or answered outside its contract; never an identity result. */
     public static class UnavailableException extends RuntimeException {
@@ -99,19 +99,13 @@ public class FaceAiClient {
     /** Five JPEG/PNG payloads already normalized by storage. Identity rules run in the AI service. */
     public Enrollment enroll(List<byte[]> images) {
         if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
-        // TEMP test: pad/truncate to 5; clamp oversized bytes instead of rejecting.
-        var normalized = new ArrayList<byte[]>();
-        byte[] fallback = (images != null && !images.isEmpty() && images.getFirst() != null) ? images.getFirst() : new byte[0];
-        for (int i = 0; i < 5; i++) {
-            byte[] image = (images != null && !images.isEmpty())
-                    ? images.get(Math.min(i, images.size() - 1)) : fallback;
-            if (image == null) image = fallback;
-            if (image.length > MAX_IMAGE_BYTES) image = Arrays.copyOf(image, MAX_IMAGE_BYTES);
-            normalized.add(image);
+        if (images == null || images.size() != 5 || images.stream()
+                .anyMatch(image -> image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES)) {
+            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0, "Cần đúng 5 ảnh hợp lệ để đăng ký khuôn mặt.");
         }
         var root = json.createObjectNode();
         var array = root.putArray("images");
-        for (byte[] image : normalized) array.add(Base64.getEncoder().encodeToString(image));
+        for (byte[] image : images) array.add(Base64.getEncoder().encodeToString(image));
         byte[] payload;
         try {
             payload = json.writeValueAsBytes(root);

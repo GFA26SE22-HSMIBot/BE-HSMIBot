@@ -20,6 +20,8 @@ public final class FaceDtos {
  public record ProfileView(@Schema(description="ID profile") Long faceProfileId,
    @Schema(description="ID người trong nhà") Long houseMemberId, @Schema(description="Trạng thái nghiệp vụ, không phải kết quả AI") FaceStatus status,
    @Schema(description="Cần OWNER xác nhận kích hoạt sau rời/bị loại") boolean requiresOwnerActivation,
+   @Schema(description="READY, PENDING hoặc REJECTED của bộ đăng ký mới nhất") String enrollmentStatus,
+   @Schema(description="Mã lỗi ảnh khi retry bị từ chối; không chứa dữ liệu nhạy cảm") String enrollmentErrorCode,
    @Schema(description="Ảnh AVAILABLE, không có URL public/embedding/storage key") List<ImageView> images) {}
  @Schema(name="FaceDeleteAccepted")
  public record DeleteView(@Schema(description="ID ảnh") Long imageId,

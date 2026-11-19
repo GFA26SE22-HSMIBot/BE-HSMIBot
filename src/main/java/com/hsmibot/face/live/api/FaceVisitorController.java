@@ -57,14 +57,18 @@ public class FaceVisitorController {
             @PathVariable Long houseId,
             @RequestPart("displayName") String displayName,
             @RequestPart(value = "validUntil", required = false) String validUntil,
-            @RequestPart("file") MultipartFile file) {
+            @RequestPart("slot1") MultipartFile slot1,
+            @RequestPart("slot2") MultipartFile slot2,
+            @RequestPart("slot3") MultipartFile slot3,
+            @RequestPart("slot4") MultipartFile slot4,
+            @RequestPart("slot5") MultipartFile slot5) {
         Instant until = null;
         if (validUntil != null && !validUntil.isBlank()) {
             try { until = Instant.parse(validUntil.trim()); }
             catch (Exception e) { throw com.hsmibot.house.service.HouseAccess.error(400, "INVALID_REQUEST", "validUntil phải là Instant ISO-8601."); }
         }
         return ResponseEntity.status(201).body(ApiResponse.of(
-                service.register(id(jwt), houseId, displayName, until, file)));
+                service.register(id(jwt), houseId, displayName, until, List.of(slot1, slot2, slot3, slot4, slot5))));
     }
 
     @Operation(operationId = "revokeFaceVisitor", summary = "Thu hồi visitor khỏi gallery live")

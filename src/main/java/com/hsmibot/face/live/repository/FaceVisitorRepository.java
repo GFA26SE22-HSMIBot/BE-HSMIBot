@@ -16,4 +16,5 @@ public interface FaceVisitorRepository extends JpaRepository<FaceVisitor, Long> 
     List<FaceVisitor> activeForHouse(@Param("house") Long houseId, @Param("now") Instant now);
 
     Optional<FaceVisitor> findByFaceVisitorIdAndHouseHouseId(Long visitorId, Long houseId);
+    List<FaceVisitor> findByStatusOrderByUpdatedAtAsc(String status);
 }
