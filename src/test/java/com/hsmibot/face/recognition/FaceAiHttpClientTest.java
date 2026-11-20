@@ -45,6 +45,35 @@ class FaceAiHttpClientTest {
         } finally {server.stop(0);}
     }
 
+    @Test void visitorEnrollmentSendsOnePhotoAndGetsOneVector() throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        var observed=new AtomicReference<byte[]>();
+        float[] vector=new float[512];vector[0]=1;
+        String encoded=Base64.getEncoder().encodeToString(FaceAiClient.encode(vector));
+        byte[] response=json.writeValueAsBytes(Map.of("ok",true,"model",Map.of("fingerprint","a".repeat(64)),"embeddings",List.of(encoded)));
+        server.createContext("/v1/faces/enroll",exchange->{
+            observed.set(exchange.getRequestBody().readAllBytes());
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,response.length);
+            try(var output=exchange.getResponseBody()){output.write(response);}
+        });
+        server.start();
+        try {
+            var client=new FaceAiClient("http://127.0.0.1:"+server.getAddress().getPort(),"fixture-token",1000,1000,json);
+            var result=client.enroll(List.of(new byte[]{1}));
+            assertThat(result.embeddings()).hasSize(1);
+            assertThat(json.readTree(observed.get()).path("images").size()).isEqualTo(1);
+        } finally {server.stop(0);}
+    }
+
+    @Test void onlyOneOrFivePhotosAreSentToTheAi() {
+        var client=new FaceAiClient("http://127.0.0.1:9","fixture-token",1000,1000,json);
+        for(int count:new int[]{0,2,3,4,6})
+            assertThatThrownBy(()->client.enroll(Collections.nCopies(count,new byte[]{1})))
+                .isInstanceOf(FaceAiClient.RejectedException.class)
+                .satisfies(error->assertThat(((FaceAiClient.RejectedException)error).code()).isEqualTo("FACE_ENROLLMENT_COUNT"));
+    }
+
     @Test void nullEmbeddingsAreAcceptedAsNoFaceSlots() throws Exception {
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         float[] vector=new float[512];vector[0]=1;

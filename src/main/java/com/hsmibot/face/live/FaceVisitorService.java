@@ -64,10 +64,12 @@ public class FaceVisitorService {
         if (validUntil != null && !validUntil.isAfter(Instant.now())) {
             throw error(400, "INVALID_REQUEST", "Thời hạn visitor phải ở tương lai.");
         }
-        if (files == null || files.size() != 5 || files.stream().anyMatch(f -> f == null || f.isEmpty())) {
-            throw error(400, "FACE_ENROLLMENT_COUNT", "Visitor cần đúng 5 ảnh khuôn mặt.");
+        // Absent optional parts arrive as null; an empty file is a real (bad) upload and is rejected.
+        var photos = files == null ? List.<MultipartFile>of() : files.stream().filter(java.util.Objects::nonNull).toList();
+        if (photos.isEmpty() || !FaceAiClient.validSetSize(photos.size()) || photos.stream().anyMatch(MultipartFile::isEmpty)) {
+            throw error(400, "FACE_ENROLLMENT_COUNT", "Visitor chỉ cần 1 ảnh khuôn mặt rõ nét, nhìn thẳng.");
         }
-        var prepared = files.stream().map(storage::prepare).toList();
+        var prepared = photos.stream().map(storage::prepare).toList();
         var keys = new java.util.ArrayList<String>();
         try {
             for (var image : prepared) keys.add(storage.writeVisitor(image, houseId));
@@ -90,7 +92,7 @@ public class FaceVisitorService {
         v.setCreatedAt(now);
         v.setUpdatedAt(now);
         visitors.saveAndFlush(v);
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < prepared.size(); i++) {
             var image = new FaceVisitorImage();
             image.setFaceVisitorId(v.getFaceVisitorId());
             image.setSourceSlot(i + 1);
@@ -120,12 +122,12 @@ public class FaceVisitorService {
 
     private void activate(FaceVisitor visitor, List<byte[]> bytes) {
         var enrollment = ai.enroll(bytes);
-        if (enrollment.embeddings().size() != 5 || enrollment.embeddings().stream()
+        if (enrollment.embeddings().size() != bytes.size() || enrollment.embeddings().stream()
                 .anyMatch(vector -> vector == null || vector.length != FaceAiClient.EMBEDDING_SIZE)) {
             throw new FaceAiClient.UnavailableException("AI_CONTRACT_INVALID");
         }
         embeddings.deleteByFaceVisitorId(visitor.getFaceVisitorId());
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < bytes.size(); i++) {
             var emb = new FaceVisitorEmbedding();
             emb.setFaceVisitorId(visitor.getFaceVisitorId());
             emb.setSourceSlot(i + 1);
@@ -146,7 +148,7 @@ public class FaceVisitorService {
         for (var visitor : visitors.findByStatusOrderByUpdatedAtAsc("PENDING").stream().limit(10).toList()) {
             try {
                 var stored = images.findByFaceVisitorIdOrderBySourceSlot(visitor.getFaceVisitorId());
-                if (stored.size() == 5) activate(visitor, stored.stream().map(i -> storage.read(i.getStorageKey())).toList());
+                if (FaceAiClient.validSetSize(stored.size())) activate(visitor, stored.stream().map(i -> storage.read(i.getStorageKey())).toList());
             } catch (FaceAiClient.UnavailableException unavailable) {
                 return;
             } catch (FaceAiClient.RejectedException rejected) {

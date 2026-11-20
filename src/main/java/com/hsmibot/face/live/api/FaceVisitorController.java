@@ -58,17 +58,19 @@ public class FaceVisitorController {
             @RequestPart("displayName") String displayName,
             @RequestPart(value = "validUntil", required = false) String validUntil,
             @RequestPart("slot1") MultipartFile slot1,
-            @RequestPart("slot2") MultipartFile slot2,
-            @RequestPart("slot3") MultipartFile slot3,
-            @RequestPart("slot4") MultipartFile slot4,
-            @RequestPart("slot5") MultipartFile slot5) {
+            @RequestPart(value = "slot2", required = false) MultipartFile slot2,
+            @RequestPart(value = "slot3", required = false) MultipartFile slot3,
+            @RequestPart(value = "slot4", required = false) MultipartFile slot4,
+            @RequestPart(value = "slot5", required = false) MultipartFile slot5) {
         Instant until = null;
         if (validUntil != null && !validUntil.isBlank()) {
             try { until = Instant.parse(validUntil.trim()); }
             catch (Exception e) { throw com.hsmibot.house.service.HouseAccess.error(400, "INVALID_REQUEST", "validUntil phải là Instant ISO-8601."); }
         }
         return ResponseEntity.status(201).body(ApiResponse.of(
-                service.register(id(jwt), houseId, displayName, until, List.of(slot1, slot2, slot3, slot4, slot5))));
+                // A visitor needs slot1 only; slot2..5 are accepted for older clients that send all five.
+                service.register(id(jwt), houseId, displayName, until,
+                        java.util.Arrays.asList(slot1, slot2, slot3, slot4, slot5))));
     }
 
     @Operation(operationId = "revokeFaceVisitor", summary = "Thu hồi visitor khỏi gallery live")
