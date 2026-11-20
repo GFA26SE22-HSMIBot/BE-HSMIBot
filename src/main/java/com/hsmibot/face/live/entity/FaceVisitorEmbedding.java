@@ -15,6 +15,6 @@ public class FaceVisitorEmbedding {
     @Column(name = "source_slot", nullable = false) private int sourceSlot;
     @Column(name = "model_fingerprint", nullable = false, length = 64) private String modelFingerprint;
     @Column(name = "status", nullable = false, length = 16) private String status;
-    @Column(name = "vector") private byte[] vector;
+    @Column(name = "vector", length = 2048) private byte[] vector;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
 }

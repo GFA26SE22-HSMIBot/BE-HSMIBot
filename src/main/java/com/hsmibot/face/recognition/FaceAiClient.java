@@ -25,7 +25,7 @@ public class FaceAiClient {
     public record Face(List<Integer> bbox, double score, boolean usable, double quality, List<String> reasons, float[] embedding) {}
     public record Analysis(String fingerprint, int width, int height, List<Face> faces) {}
     /**
-     * Up to five enrollment vectors for the model fingerprint.
+     * One enrollment vector per submitted photo (1 or 5) for the model fingerprint.
      * A null entry means that slot had no usable face (NO_FACE) — never a seeded fake vector.
      */
     public record Enrollment(String fingerprint, List<float[]> embeddings) {}
@@ -121,12 +121,15 @@ public class FaceAiClient {
         }
     }
 
-    /** Five JPEG/PNG payloads already normalized by storage. Identity rules run in the AI service. */
+    /**
+     * JPEG/PNG payloads already normalized by storage: one for a visitor, five for a household member.
+     * Identity rules run in the AI service, which answers with one vector per photo.
+     */
     public Enrollment enroll(List<byte[]> images) {
         if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
-        if (images == null || images.size() != 5 || images.stream()
+        if (images == null || !validSetSize(images.size()) || images.stream()
                 .anyMatch(image -> image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES)) {
-            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0, "Cần đúng 5 ảnh hợp lệ để đăng ký khuôn mặt.");
+            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0, "Cần 1 ảnh (visitor) hoặc đúng 5 ảnh (thành viên) hợp lệ.");
         }
         var root = json.createObjectNode();
         var array = root.putArray("images");
@@ -161,7 +164,7 @@ public class FaceAiClient {
             if (node.path("ok").asBoolean(false) && status == 200) {
                 var fingerprint = node.path("model").path("fingerprint").asText("");
                 var encoded = node.path("embeddings");
-                if (!fingerprint.matches("[0-9a-f]{16,64}") || !encoded.isArray() || encoded.size() != 5)
+                if (!fingerprint.matches("[0-9a-f]{16,64}") || !encoded.isArray() || !validSetSize(encoded.size()))
                     throw new IllegalArgumentException();
                 var vectors = new ArrayList<float[]>();
                 for (var item : encoded) {
@@ -191,6 +194,8 @@ public class FaceAiClient {
         }
         throw new UnavailableException("AI_UNAVAILABLE");
     }
+    /** A visitor is enrolled from one photo, a member from the full set of five. */
+    public static boolean validSetSize(int count) { return count == 1 || count == 5; }
     private static boolean safeText(String message) {
         return message != null && message.length() >= 8 && message.length() <= 200 && message.chars().allMatch(ch -> ch >= 0x20);
     }
