@@ -99,6 +99,28 @@ public class FaceAiClient {
         return parse(body);
     }
 
+    /** Fingerprint of the model the service has loaded, without running an inference. */
+    public String modelFingerprint() {
+        if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
+        byte[] body;
+        try {
+            var request = client.get().uri(baseUrl + "/internal/v1/models").accept(MediaType.APPLICATION_JSON);
+            if (!token.isEmpty()) request.header("Authorization", "Bearer " + token);
+            body = request.retrieve().body(byte[].class);
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+        try {
+            var model = json.readTree(body).path("models").path(0);
+            var fingerprint = model.path("fingerprint").asText("");
+            if (!model.path("loaded").asBoolean(false) || !fingerprint.matches("[0-9a-f]{16,64}"))
+                throw new IllegalArgumentException();
+            return fingerprint;
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+    }
+
     /** Five JPEG/PNG payloads already normalized by storage. Identity rules run in the AI service. */
     public Enrollment enroll(List<byte[]> images) {
         if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");

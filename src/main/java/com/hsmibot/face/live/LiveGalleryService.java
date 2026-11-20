@@ -92,26 +92,13 @@ public class LiveGalleryService {
     }
 
     private String resolveFingerprint(Long houseId) {
-        // Probe an image from this House. A global "latest fingerprint" can bind
-        // one House to vectors produced by another model rollout.
-        var probe = read.execute(s -> {
-            var active = visitors.activeForHouse(houseId, Instant.now());
-            if (!active.isEmpty()) {
-                var v = active.getFirst();
-                return new AbstractMap.SimpleEntry<>(v.getStorageKey(), v.getContentType());
-            }
-            var images = memberImages.galleryImages(houseId);
-            if (!images.isEmpty()) {
-                var img = images.getFirst();
-                return new AbstractMap.SimpleEntry<>(img.getStorageKey(), img.getContentType());
-            }
-            return null;
-        });
-        if (probe == null) return "";
+        // Ask the live service which model it runs, never a stored "latest" fingerprint, so
+        // vectors from another model rollout are never served. A per-refresh image probe
+        // would cost one full inference every gallery refresh.
         try {
-            return ai.analyze(storage.read(probe.getKey()), probe.getValue()).fingerprint();
+            return ai.modelFingerprint();
         } catch (RuntimeException e) {
-            log.debug("Live gallery fingerprint probe failed: {}", e.getClass().getSimpleName());
+            log.warn("Live gallery fingerprint unavailable for house {} ({})", houseId, e.getMessage());
             return "";
         }
     }
