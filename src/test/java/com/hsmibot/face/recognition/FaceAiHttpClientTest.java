@@ -69,6 +69,28 @@ class FaceAiHttpClientTest {
         } finally {server.stop(0);}
     }
 
+    @Test void modelFingerprintComesFromTheLoadedModelWithoutAnInference() throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        var loaded=new java.util.concurrent.atomic.AtomicBoolean(true);
+        var authorization=new AtomicReference<String>();
+        server.createContext("/internal/v1/models",exchange->{
+            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] response=("{\"models\":[{\"name\":\"antelopev2\",\"fingerprint\":\""+"b".repeat(64)+"\",\"loaded\":"+loaded.get()+"}]}")
+                .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,response.length);
+            try(var output=exchange.getResponseBody()){output.write(response);}
+        });
+        server.start();
+        try {
+            var client=new FaceAiClient("http://127.0.0.1:"+server.getAddress().getPort(),"fixture-token",1000,1000,json);
+            assertThat(client.modelFingerprint()).isEqualTo("b".repeat(64));
+            assertThat(authorization.get()).isEqualTo("Bearer fixture-token");
+            loaded.set(false);
+            assertThatThrownBy(client::modelFingerprint).isInstanceOf(FaceAiClient.UnavailableException.class);
+        } finally {server.stop(0);}
+    }
+
     @Test void rejectionAndOutageRemainDistinctOverHttp() throws Exception {
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         var status=new java.util.concurrent.atomic.AtomicInteger(400);
