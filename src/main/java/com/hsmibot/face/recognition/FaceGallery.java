@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.time.*;
 import java.util.*;
@@ -32,7 +33,10 @@ public class FaceGallery {
                        FaceAiClient ai, Clock clock, PlatformTransactionManager manager) {
         this.images = images; this.embeddings = embeddings; this.storage = storage; this.ai = ai; this.clock = clock;
         read = new TransactionTemplate(manager); read.setReadOnly(true);
+        // Lazy re-embed after a model fingerprint change is often called from a read-only
+        // gateway transaction (workerGallery). REQUIRES_NEW lets the INSERT commit.
         write = new TransactionTemplate(manager);
+        write.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
     private record Registered(Long imageId, Long profileId, Long memberId, String name, String storageKey, String contentType) {}
 
