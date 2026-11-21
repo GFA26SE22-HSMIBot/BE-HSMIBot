@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -50,7 +51,9 @@ public class LiveGalleryService {
         this.ai = ai;
         read = new TransactionTemplate(manager);
         read.setReadOnly(true);
+        // Same as FaceGallery: visitor lazy-embed must not join the read-only gallery TX.
         write = new TransactionTemplate(manager);
+        write.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public record Snapshot(String version, String modelFingerprint, List<LiveGalleryEntry> entries) {}
