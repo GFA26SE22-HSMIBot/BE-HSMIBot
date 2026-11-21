@@ -44,7 +44,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** A visitor is registered from a single photo; the household-member flow keeps its five. */
+/** A visitor is registered from three photos; the household-member flow keeps its five. */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -105,20 +105,22 @@ class FaceVisitorSinglePhotoIntegrationTest {
         doReturn(new FaceAiClient.Enrollment("a".repeat(64), vectors)).when(ai).enroll(anyList());
     }
 
-    @Test void onePhotoRegistersAnActiveVisitorWithOneVector() throws Exception {
-        aiAccepts(1);
-        var view = visitors.register(owner, house, "Courier", null, new ArrayList<>(photos(1)));
+    @Test void threePhotosRegisterAnActiveVisitorWithThreeVectors() throws Exception {
+        aiAccepts(3);
+        var view = visitors.register(owner, house, "Courier", new ArrayList<>(photos(3)));
         assertThat(view.status()).isEqualTo("ACTIVE");
         var id = view.faceVisitorId();
-        assertThat(images.findByFaceVisitorIdOrderBySourceSlot(id)).hasSize(1);
+        assertThat(images.findByFaceVisitorIdOrderBySourceSlot(id)).hasSize(3);
         assertThat(embeddings.findByFaceVisitorIdInAndModelFingerprint(List.of(id), "a".repeat(64)))
-                .hasSize(1).allMatch(e -> e.getSourceSlot() == 1 && "READY".equals(e.getStatus()));
+                .hasSize(3).allMatch(e -> e.getSourceSlot() >= 1 && e.getSourceSlot() <= 3 && "READY".equals(e.getStatus()));
     }
 
-    @Test void restEndpointNeedsOnlySlotOne() throws Exception {
-        aiAccepts(1);
+    @Test void restEndpointNeedsThreeSlots() throws Exception {
+        aiAccepts(3);
         var request = multipart("/api/houses/" + house + "/visitors")
                 .file(photo("slot1", 7))
+                .file(photo("slot2", 8))
+                .file(photo("slot3", 9))
                 .file(new MockMultipartFile("displayName", "", "text/plain", "Guest".getBytes()))
                 .header("Authorization", "Bearer " + jwt.issue(owner));
         mvc.perform(request).andExpect(status().isCreated())
@@ -128,30 +130,30 @@ class FaceVisitorSinglePhotoIntegrationTest {
 
     @Test void legacyClientsSendingAllFivePhotosStillWork() throws Exception {
         aiAccepts(5);
-        var view = visitors.register(owner, house, "Legacy", null, new ArrayList<>(photos(5)));
+        var view = visitors.register(owner, house, "Legacy", new ArrayList<>(photos(5)));
         assertThat(view.status()).isEqualTo("ACTIVE");
         assertThat(images.findByFaceVisitorIdOrderBySourceSlot(view.faceVisitorId())).hasSize(5);
     }
 
     @Test void noPhotoOrAnIncompleteSetIsRejectedBeforeAnythingIsStored() throws Exception {
-        for (int count : new int[] {0, 2, 3, 4}) {
+        for (int count : new int[] {0, 1, 2, 4}) {
             var files = new ArrayList<org.springframework.web.multipart.MultipartFile>(photos(count));
-            assertThatThrownBy(() -> visitors.register(owner, house, "Bad", null, files))
-                    .hasMessageContaining("1 ảnh");
+            assertThatThrownBy(() -> visitors.register(owner, house, "Bad", files))
+                    .hasMessageContaining("3 ảnh");
         }
         assertThat(visitors.list(owner, house)).isEmpty();
     }
 
-    @Test void aiOutageKeepsThePhotoPendingAndTheRetryActivatesIt() throws Exception {
+    @Test void aiOutageKeepsThePhotosPendingAndTheRetryActivatesThem() throws Exception {
         doThrow(new FaceAiClient.UnavailableException("AI_UNAVAILABLE")).when(ai).enroll(anyList());
-        var view = visitors.register(owner, house, "Later", null, new ArrayList<>(photos(1)));
+        var view = visitors.register(owner, house, "Later", new ArrayList<>(photos(3)));
         assertThat(view.status()).isEqualTo("PENDING");
 
         doReturn(true).when(ai).configured();
-        aiAccepts(1);
+        aiAccepts(3);
         visitors.retryPending();
         assertThat(visitors.list(owner, house)).singleElement().satisfies(v -> assertThat(v.status()).isEqualTo("ACTIVE"));
         assertThat(embeddings.findByFaceVisitorIdInAndModelFingerprint(List.of(view.faceVisitorId()), "a".repeat(64)))
-                .hasSize(1);
+                .hasSize(3);
     }
 }

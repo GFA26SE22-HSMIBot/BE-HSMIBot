@@ -107,12 +107,12 @@ public class AlertDistributionService {
     }
 
     /**
-     * System-originated environment alert: no caller account, because continuous monitoring runs
-     * without a request. Rate limiting is the monitoring episode's own job, so the global
-     * {@code app.alert.cooldown} serving every other alert is deliberately not consulted here;
-     * the caller passes the environment cooldown it already enforced, and the key it passes
-     * excludes severity so a severity change cannot buy an extra notification.
-     * Recipients are filtered exactly like a Mission event, including the MEMBER history policy.
+     * System-originated environment / live-recognition alert: no caller account.
+     * Dedupes on {@code dedupeKey}, then suppresses repeats for the same {@code cooldownKey}
+     * while a previous alert's {@code cooldownUntil} is still in the future (or within the
+     * window implied by the caller's {@code cooldownUntil}). Live UNKNOWN_PERSON uses
+     * subjectToken in the key so one stranger cannot spam while another still alerts.
+     * Recipients follow the Mission MEMBER history policy.
      */
     @Transactional
     public AlertDispatchResponse distributeEnvironmentAlert(com.hsmibot.robot.entity.Robot robot, String type,
@@ -122,6 +122,18 @@ public class AlertDistributionService {
         if (house == null) throw error(409, "ALERT_HOUSE_UNRESOLVED", "Robot chưa thuộc House nào.");
         var existing = alerts.findByDedupeKey(dedupeKey);
         if (existing.isPresent()) return result(existing.get(), house.getHouseId(), true, false);
+        if (cooldownKey != null && !cooldownKey.isBlank()) {
+            LocalDateTime now = LocalDateTime.now();
+            Duration window = Duration.ofSeconds(60);
+            if (cooldownUntil != null && cooldownUntil.isAfter(now)) {
+                window = Duration.between(now, cooldownUntil);
+            }
+            if (!window.isZero() && !window.isNegative()) {
+                var cooled = alerts.findTopByHouseHouseIdAndCooldownKeyAndCreatedAtAfterOrderByCreatedAtDesc(
+                        house.getHouseId(), cooldownKey, now.minus(window));
+                if (cooled.isPresent()) return result(cooled.get(), house.getHouseId(), false, true);
+            }
+        }
         Alert alert = new Alert();
         alert.setAlertType(type); alert.setSeverity(severity); alert.setTitle(title); alert.setMessage(message);
         alert.setSource("ROBOT"); alert.setStatus("OPEN"); alert.setCreatedAt(LocalDateTime.now());
