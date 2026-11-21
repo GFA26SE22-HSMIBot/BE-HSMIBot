@@ -134,5 +134,11 @@
     "backward_compatible": true,
     "compatible_from": ["67", "68", "69", "70"],
     "reason": "Only relaxes ck_alert_location_reference so ROBOT-sourced alerts may omit zone and mission event. Every row an older application writes still satisfies the new check; no column or table changes."
+  },
+  "V72__drop_face_visitor_valid_until.sql": {
+    "sha256": "168282b5f4929ac880b8579403d1c00fc55d5f818c9c893ad72288413eb9a43b",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Drops face_visitor.valid_until. Older images still map that column on FaceVisitor, so they must not serve traffic after this schema change; requires release-scoped maintenance approval."
   }
 }
