@@ -17,12 +17,11 @@ public final class LiveRecognitionDtos {
             Long houseId,
             String displayName,
             String status,
-            Instant validUntil,
             Instant createdAt,
             Instant revokedAt) {
         public static VisitorView of(FaceVisitor v) {
             return new VisitorView(v.getFaceVisitorId(), v.getHouse().getHouseId(), v.getDisplayName(),
-                    v.getStatus(), v.getValidUntil(), v.getCreatedAt(), v.getRevokedAt());
+                    v.getStatus(), v.getCreatedAt(), v.getRevokedAt());
         }
     }
 

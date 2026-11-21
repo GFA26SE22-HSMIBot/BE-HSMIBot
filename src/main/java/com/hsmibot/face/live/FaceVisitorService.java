@@ -52,22 +52,20 @@ public class FaceVisitorService {
     }
 
     /**
-     * Store-first visitor registration: persist the photo as ACTIVE, then best-effort analyze.
+     * Store-first visitor registration: persist photos as PENDING, then best-effort analyze.
      * Live gallery can lazy-embed later via {@link LiveGalleryService} if AI is down now.
      */
     @Transactional
-    public VisitorView register(Long accountId, Long houseId, String displayName, Instant validUntil, List<MultipartFile> files) {
+    public VisitorView register(Long accountId, Long houseId, String displayName, List<MultipartFile> files) {
         var owner = access.owner(accountId, houseId);
         if (displayName == null || displayName.isBlank() || displayName.length() > 120) {
             throw error(400, "INVALID_REQUEST", "Tên visitor phải từ 1 đến 120 ký tự.");
         }
-        if (validUntil != null && !validUntil.isAfter(Instant.now())) {
-            throw error(400, "INVALID_REQUEST", "Thời hạn visitor phải ở tương lai.");
-        }
         // Absent optional parts arrive as null; an empty file is a real (bad) upload and is rejected.
         var photos = files == null ? List.<MultipartFile>of() : files.stream().filter(java.util.Objects::nonNull).toList();
         if (photos.isEmpty() || !FaceAiClient.validSetSize(photos.size()) || photos.stream().anyMatch(MultipartFile::isEmpty)) {
-            throw error(400, "FACE_ENROLLMENT_COUNT", "Visitor chỉ cần 1 ảnh khuôn mặt rõ nét, nhìn thẳng.");
+            throw error(400, "FACE_ENROLLMENT_COUNT",
+                    "Visitor cần đúng 3 ảnh: chính diện, nghiêng trái, nghiêng phải.");
         }
         var prepared = photos.stream().map(storage::prepare).toList();
         var keys = new java.util.ArrayList<String>();
@@ -82,7 +80,6 @@ public class FaceVisitorService {
         v.setHouse(owner.getHouse());
         v.setDisplayName(displayName.trim());
         v.setStatus("PENDING");
-        v.setValidUntil(validUntil);
         v.setStorageKey(keys.getFirst());
         v.setContentType(prepared.getFirst().contentType());
         v.setSizeBytes(prepared.getFirst().bytes().length);

@@ -122,14 +122,15 @@ public class FaceAiClient {
     }
 
     /**
-     * JPEG/PNG payloads already normalized by storage: one for a visitor, five for a household member.
+     * JPEG/PNG payloads already normalized by storage: three for a visitor, five for a household member.
      * Identity rules run in the AI service, which answers with one vector per photo.
      */
     public Enrollment enroll(List<byte[]> images) {
         if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
         if (images == null || !validSetSize(images.size()) || images.stream()
                 .anyMatch(image -> image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES)) {
-            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0, "Cần 1 ảnh (visitor) hoặc đúng 5 ảnh (thành viên) hợp lệ.");
+            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0,
+                    "Cần đúng 3 ảnh (visitor) hoặc 5 ảnh (thành viên) hợp lệ.");
         }
         var root = json.createObjectNode();
         var array = root.putArray("images");
@@ -194,8 +195,8 @@ public class FaceAiClient {
         }
         throw new UnavailableException("AI_UNAVAILABLE");
     }
-    /** A visitor is enrolled from one photo, a member from the full set of five. */
-    public static boolean validSetSize(int count) { return count == 1 || count == 5; }
+    /** A visitor is enrolled from three photos (front/left/right); a member from five. */
+    public static boolean validSetSize(int count) { return count == 3 || count == 5; }
     private static boolean safeText(String message) {
         return message != null && message.length() >= 8 && message.length() <= 200 && message.chars().allMatch(ch -> ch >= 0x20);
     }

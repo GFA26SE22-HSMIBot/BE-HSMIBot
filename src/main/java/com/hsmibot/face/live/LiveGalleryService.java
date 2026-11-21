@@ -68,7 +68,7 @@ public class LiveGalleryService {
             entries.add(new LiveGalleryEntry("MEMBER", person.memberId(), person.name(), person.vector()));
         }
 
-        var active = Objects.requireNonNull(read.execute(s -> visitors.activeForHouse(houseId, Instant.now())));
+        var active = Objects.requireNonNull(read.execute(s -> visitors.activeForHouse(houseId)));
         if (!active.isEmpty()) {
             var stored = new HashMap<Long, List<FaceVisitorEmbedding>>();
             read.executeWithoutResult(s -> visitorEmbeddings
@@ -86,7 +86,7 @@ public class LiveGalleryService {
                 for (var emb : personEmbeddings) {
                     if ("READY".equals(emb.getStatus()) && emb.getVector() != null) {
                         entries.add(new LiveGalleryEntry("VISITOR", v.getFaceVisitorId(), v.getDisplayName(),
-                                FaceAiClient.decode(emb.getVector()), v.getValidUntil()));
+                                FaceAiClient.decode(emb.getVector()), null));
                     }
                 }
             }
