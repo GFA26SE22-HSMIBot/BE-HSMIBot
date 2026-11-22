@@ -8,6 +8,7 @@ import com.hsmibot.media.repository.MediaStorageOperationTransitions;
 import com.hsmibot.media.service.MediaOperationLock;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -73,9 +74,62 @@ public class MediaUploadRecovery implements ApplicationRunner {
                 rs.getString("expected_sha256"),rs.getString("content_type"),
                 rs.getObject("device_id")==null?null:rs.getLong("device_id"),
                 rs.getObject("inode")==null?null:rs.getLong("inode"),rs.getString("mount_identity")));
-        for(Pending operation:pending) reconcile(operation);
+        for(Pending operation:pending) {
+            try {
+                reconcile(operation);
+            } catch(IOException | RuntimeException failure) {
+                log.error("Media operation {} recovery is incomplete ({}); Backend will keep it fenced and retry",
+                        operation.operationId(),failure.getClass().getSimpleName());
+            }
+        }
         readiness.markReady();
         log.info("Media upload admission enabled after reconciling {} ledger operation(s)",pending.size());
+    }
+
+    /** Retry transient filesystem/DB failures without requiring an operator to restart the Backend. */
+    @Scheduled(fixedDelayString = "${app.media.recovery.retry-ms:30000}",
+            initialDelayString = "${app.media.recovery.initial-delay-ms:30000}")
+    public void retryPending() {
+        if (!readiness.isReady()) return;
+        List<Pending> pending = jdbc.query("""
+                select media_id,operation_id,generation,attempt_token,staging_token,operation_type,object_key,status,
+                       expected_size,expected_sha256,content_type,device_id,inode,mount_identity
+                from media_storage_operation
+                where (operation_type='UPLOAD' and status in ('PREPARED','FINALIZED'))
+                   or (operation_type='DELETE' and status='DELETE_PREPARED')
+                order by updated_at,media_id,generation limit 100
+                """, this::mapPending);
+        for (Pending snapshot : pending) {
+            try {
+                operationLock.withLock(snapshot.mediaId(), () -> {
+                    Pending current = jdbc.query("""
+                            select media_id,operation_id,generation,attempt_token,staging_token,operation_type,object_key,status,
+                                   expected_size,expected_sha256,content_type,device_id,inode,mount_identity
+                            from media_storage_operation where operation_id=? and media_id=?
+                            """, this::mapPending, snapshot.operationId(), snapshot.mediaId())
+                            .stream().findFirst().orElse(null);
+                    if (current == null || !Set.of("PREPARED", "FINALIZED", "DELETE_PREPARED").contains(current.status())) return null;
+                    try {
+                        reconcile(current);
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                    return null;
+                });
+            } catch (RuntimeException failure) {
+                log.warn("Media operation {} recovery retry failed ({}); will retry",
+                        snapshot.operationId(), failure.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private Pending mapPending(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new Pending(rs.getLong("media_id"),rs.getObject("operation_id",UUID.class),
+                rs.getLong("generation"),rs.getObject("attempt_token",UUID.class),rs.getObject("staging_token",UUID.class),
+                rs.getString("operation_type"),rs.getString("object_key"),rs.getString("status"),
+                rs.getObject("expected_size")==null?null:rs.getLong("expected_size"),rs.getString("expected_sha256"),
+                rs.getString("content_type"),rs.getObject("device_id")==null?null:rs.getLong("device_id"),
+                rs.getObject("inode")==null?null:rs.getLong("inode"),rs.getString("mount_identity"));
     }
 
     private void reconcile(Pending op) throws IOException {

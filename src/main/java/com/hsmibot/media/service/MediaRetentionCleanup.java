@@ -31,18 +31,22 @@ public class MediaRetentionCleanup {
     public record Report(int candidates, int deleted, int failed, boolean dryRun) {}
     private final MediaRepository media;
     private final MediaService mediaService;
+    private final com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents;
+    private final com.hsmibot.alert.repository.AlertEvidenceRepository evidence;
     private final Clock clock;
     private final TransactionTemplate read;
     private final boolean enabled, dryRun;
     private final int batchSize;
 
     public MediaRetentionCleanup(MediaRepository media, MediaService mediaService,
+                                 com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+                                 com.hsmibot.alert.repository.AlertEvidenceRepository evidence,
                                  Clock clock, PlatformTransactionManager manager,
                                  @Value("${app.media.retention.enabled:false}") boolean enabled,
                                  @Value("${app.media.retention.dry-run:true}") boolean dryRun,
                                  @Value("${app.media.retention.batch-size:50}") int batchSize) {
         if (batchSize < 1 || batchSize > 500) throw new IllegalStateException("app.media.retention.batch-size must be 1..500");
-        this.media = media; this.mediaService=mediaService; this.clock = clock;
+        this.media = media; this.mediaService=mediaService; this.liveEvents=liveEvents; this.evidence=evidence; this.clock = clock;
         this.enabled = enabled; this.dryRun = dryRun; this.batchSize = batchSize;
         read = new TransactionTemplate(manager); read.setReadOnly(true);
     }
@@ -73,7 +77,7 @@ public class MediaRetentionCleanup {
         var due = Objects.requireNonNull(read.execute(s -> media.retentionDue(now, PageRequest.of(0, batchSize))));
         int candidates = 0, deleted = 0, failed = 0;
         for (var id : due) {
-            if (dryRun) { if (Boolean.TRUE.equals(read.execute(s -> media.findById(id).filter(m -> eligible(m, now)).isPresent()))) candidates++; continue; }
+            if (dryRun) { if (Boolean.TRUE.equals(read.execute(s -> media.findById(id).filter(m -> eligibleForCleanup(m, now)).isPresent()))) candidates++; continue; }
             var outcome = mediaService.deleteForRetention(id,now);
             if (outcome == null) continue;
             candidates++;
@@ -92,14 +96,36 @@ public class MediaRetentionCleanup {
      * Robot-created, unpinned, stored, expired and no longer in use: its Mission has ended and its step is done, so it
      * is neither uploading nor awaiting face analysis nor part of a running workflow.
      */
-    static boolean eligible(Media m, LocalDateTime now) {
+    private boolean eligibleForCleanup(Media m, LocalDateTime now) {
+        boolean live=liveEvents!=null && liveEvents.findFirstByMediaId(m.getMediaId()).isPresent();
+        boolean linked=evidence!=null && evidence.countByMediaMediaId(m.getMediaId())>0;
+        return eligible(m,now,live,linked);
+    }
+
+    static boolean eligible(Media m,LocalDateTime now,boolean liveEvent,boolean alertLinked) {
         // Both the stored expiry and the current policy must have passed: an edited timestamp cannot delete early.
         var policy = MediaRetentionPolicy.expiry(m);
         if (!"LOCAL_VPS".equals(m.getStorageProvider()) || !MediaRetentionPolicy.ROBOT_EVENT.equals(m.getMediaSource()) || m.isPinned() || !"AVAILABLE".equals(m.getUploadStatus())
                 || m.getObjectKey() == null || m.getExpiresAt() == null || m.getExpiresAt().isAfter(now)
                 || policy == null || policy.isAfter(now)) return false;
+        if(alertLinked)return false;
         var event = m.getMissionEvent();
-        if (event == null || event.getMission() == null || !FINISHED.contains(event.getMission().getStatus())) return false;
+        if(event==null && m.getAlert()!=null)event=m.getAlert().getMissionEvent();
+        if(event==null) {
+            return liveEvent;
+        }
+        if (event.getMission() == null || !FINISHED.contains(event.getMission().getStatus())) return false;
         return event.getMissionStep() == null || STEP_DONE.contains(event.getMissionStep().getStatus());
+    }
+
+    /** Mission-only eligibility helper retained for focused policy tests. */
+    static boolean eligible(Media m,LocalDateTime now) {
+        var policy=MediaRetentionPolicy.expiry(m);
+        if(!"LOCAL_VPS".equals(m.getStorageProvider())||!MediaRetentionPolicy.ROBOT_EVENT.equals(m.getMediaSource())||m.isPinned()
+                ||!"AVAILABLE".equals(m.getUploadStatus())||m.getObjectKey()==null||m.getExpiresAt()==null||m.getExpiresAt().isAfter(now)
+                ||policy==null||policy.isAfter(now))return false;
+        var event=m.getMissionEvent();
+        if(event==null||event.getMission()==null||!FINISHED.contains(event.getMission().getStatus()))return false;
+        return event.getMissionStep()==null||STEP_DONE.contains(event.getMissionStep().getStatus());
     }
 }

@@ -13,5 +13,6 @@ public interface AlertEvidenceRepository extends JpaRepository<AlertEvidence, Al
     List<AlertEvidence> findByAlertAlertIdInOrderBySortOrderAsc(List<Long> alertIds);
     Optional<AlertEvidence> findByAlertAlertIdAndMediaMediaId(Long alertId, Long mediaId);
     long countByMediaMediaId(Long mediaId);
+    long deleteByMediaMediaId(Long mediaId);
     void deleteByAlertAlertIdAndMediaMediaId(Long alertId, Long mediaId);
 }
