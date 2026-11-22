@@ -249,7 +249,8 @@ public class LiveRecognitionIngestService {
             if (mediaStorage != null && mediaRepo != null && mediaAdmission!=null && durableMedia!=null) {
                 var m = new com.hsmibot.media.entity.Media();
                 m.setMediaType("IMAGE");m.setFileName(evidence.getOriginalFilename());m.setMimeType(evidenceType);
-                m.setFileSize(evidenceSize);m.setUploadStatus("PENDING");m.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+                m.setFileSize(evidenceSize);m.setUploadStatus("PENDING");m.setUploadAttempt(0);
+                m.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
                 m.setCapturedAt(LocalDateTime.ofInstant(when, ZoneOffset.UTC));
                 m.setMediaSource(com.hsmibot.media.service.MediaRetentionPolicy.ROBOT_EVENT);
                 m.setRetentionClass(retentionClass(status));

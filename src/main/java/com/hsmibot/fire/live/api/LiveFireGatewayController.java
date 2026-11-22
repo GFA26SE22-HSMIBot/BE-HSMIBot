@@ -1,0 +1,100 @@
+package com.hsmibot.fire.live.api;
+
+import com.hsmibot.common.api.ApiError;
+import com.hsmibot.common.api.ApiResponse;
+import com.hsmibot.fire.live.LiveFireIngestService;
+import com.hsmibot.fire.live.dto.LiveFireDtos.*;
+import com.hsmibot.workflow.service.GatewayCredentials;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import jakarta.validation.Valid;
+import java.time.Instant;
+
+@RestController
+@RequestMapping("/api/gateway/robots/{robotId}/live-fire")
+@Tag(name = "Live Fire Gateway", description = "AI-service-HSMIBot trên VPS: ingest phát hiện cháy realtime từ camera robot.")
+@SecurityRequirements
+@io.swagger.v3.oas.annotations.responses.ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "GATEWAY_UNAUTHORIZED",
+                content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                        examples = @ExampleObject(value = "{\"code\":\"GATEWAY_UNAUTHORIZED\",\"message\":\"Robot Gateway credential không hợp lệ.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "ROBOT_NOT_FOUND",
+                content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                        examples = @ExampleObject(value = "{\"code\":\"ROBOT_NOT_FOUND\",\"message\":\"Robot not found.\",\"fieldErrors\":{}}")))
+})
+public class LiveFireGatewayController {
+    private final LiveFireIngestService service;
+    private final GatewayCredentials credentials;
+
+    public LiveFireGatewayController(LiveFireIngestService service, GatewayCredentials credentials) {
+        this.service = service;
+        this.credentials = credentials;
+    }
+
+    @Operation(operationId = "relayLiveFireTracks",
+            summary = "Relay metadata phát hiện cháy tới FE; không ghi DB/ảnh/Alert")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Track batch relayed over STOMP",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = TrackRelayEnvelope.class),
+                    examples = @ExampleObject(value = "{\"data\":{\"acceptedTracks\":1,\"relayedAt\":\"2026-11-22T05:00:00Z\"}}")))
+    @PostMapping(value = "/tracks", consumes = MediaType.APPLICATION_JSON_VALUE, produces = "application/json")
+    public ApiResponse<TrackRelayResponse> tracks(
+            @Parameter(description = "Provisioned Robot ID", required = true) @PathVariable Long robotId,
+            @Parameter(description = "Gateway shared secret", required = true)
+            @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key,
+            @Valid @RequestBody TrackBatch batch) {
+        credentials.validateKey(key);
+        return ApiResponse.of(service.relayTracks(robotId, batch));
+    }
+
+    @Operation(operationId = "ingestLiveFireEvent", summary = "Nhận sự kiện phát hiện cháy + ảnh chứng cứ")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Ingested or duplicate",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = IngestEnvelope.class),
+                    examples = @ExampleObject(value = "{\"data\":{\"eventId\":1,\"duplicate\":false,\"label\":\"fire\",\"alertId\":42}}")))
+    @PostMapping(value = "/events", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = "application/json")
+    public ApiResponse<IngestResponse> ingest(
+            @Parameter(description = "Provisioned Robot ID", required = true, example = "9") @PathVariable Long robotId,
+            @Parameter(description = "Gateway shared secret", required = true)
+            @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key,
+            @RequestPart("eventKey") String eventKey,
+            @RequestPart("label") String label,
+            @RequestPart("confidence") String confidence,
+            @RequestPart(value = "bboxJson", required = false) String bboxJson,
+            @RequestPart(value = "detectionsJson", required = false) String detectionsJson,
+            @RequestPart(value = "modelVersion", required = false) String modelVersion,
+            @RequestPart(value = "latencyMs", required = false) String latencyMs,
+            @RequestPart(value = "capturedAt", required = false) String capturedAt,
+            @RequestPart(value = "evidence", required = false) MultipartFile evidence) {
+        credentials.validateKey(key);
+        return ApiResponse.of(service.ingest(robotId, eventKey, label, parseDouble(confidence),
+                bboxJson, detectionsJson, modelVersion, parseInteger(latencyMs), parseInstant(capturedAt), evidence));
+    }
+
+    @Schema(name = "LiveFireIngestEnvelope")
+    public record IngestEnvelope(IngestResponse data) {}
+
+    @Schema(name = "LiveFireTrackRelayEnvelope")
+    public record TrackRelayEnvelope(TrackRelayResponse data) {}
+
+    private static Double parseDouble(String v) {
+        if (v == null || v.isBlank()) return null;
+        try { return Double.valueOf(v.trim()); } catch (NumberFormatException e) { return null; }
+    }
+
+    private static Integer parseInteger(String v) {
+        if (v == null || v.isBlank()) return null;
+        try { return Integer.valueOf(v.trim()); } catch (NumberFormatException e) { return null; }
+    }
+
+    private static Instant parseInstant(String v) {
+        if (v == null || v.isBlank()) return null;
+        try { return Instant.parse(v.trim()); } catch (Exception e) { return null; }
+    }
+}

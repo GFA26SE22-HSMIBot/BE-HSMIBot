@@ -140,5 +140,17 @@
     "backward_compatible": false,
     "compatible_from": [],
     "reason": "Drops face_visitor.valid_until. Older images still map that column on FaceVisitor, so they must not serve traffic after this schema change; requires release-scoped maintenance approval."
+  },
+  "V73__alert_evidence.sql": {
+    "sha256": "3ace7aa2b8b601f83ec8743df7a9e6021d969755fa219844205fa181c9d4bb7e",
+    "backward_compatible": true,
+    "compatible_from": ["72"],
+    "reason": "Adds only the alert_evidence junction table linking alerts to media evidence rows. Older images do not read or write it; existing alert and media columns, constraints and writers are unchanged."
+  },
+  "V74__live_fire_event.sql": {
+    "sha256": "3cc3a0a55e8bb7ecf0309ebe0828ab02281fe3f4ad5913f3386dc87a42b2a88b",
+    "backward_compatible": true,
+    "compatible_from": ["73"],
+    "reason": "Adds only the live_fire_event table for camera fire-detection ingest. Older images do not access it; face live recognition, environment monitoring and existing tables are unchanged."
   }
 }

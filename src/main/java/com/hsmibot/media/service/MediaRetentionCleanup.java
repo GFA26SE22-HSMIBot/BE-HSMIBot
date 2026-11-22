@@ -32,6 +32,7 @@ public class MediaRetentionCleanup {
     private final MediaRepository media;
     private final MediaService mediaService;
     private final com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents;
+    private final com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents;
     private final com.hsmibot.alert.repository.AlertEvidenceRepository evidence;
     private final Clock clock;
     private final TransactionTemplate read;
@@ -40,13 +41,15 @@ public class MediaRetentionCleanup {
 
     public MediaRetentionCleanup(MediaRepository media, MediaService mediaService,
                                  com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+                                 com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents,
                                  com.hsmibot.alert.repository.AlertEvidenceRepository evidence,
                                  Clock clock, PlatformTransactionManager manager,
                                  @Value("${app.media.retention.enabled:false}") boolean enabled,
                                  @Value("${app.media.retention.dry-run:true}") boolean dryRun,
                                  @Value("${app.media.retention.batch-size:50}") int batchSize) {
         if (batchSize < 1 || batchSize > 500) throw new IllegalStateException("app.media.retention.batch-size must be 1..500");
-        this.media = media; this.mediaService=mediaService; this.liveEvents=liveEvents; this.evidence=evidence; this.clock = clock;
+        this.media = media; this.mediaService=mediaService; this.liveEvents=liveEvents;
+        this.liveFireEvents=liveFireEvents; this.evidence=evidence; this.clock = clock;
         this.enabled = enabled; this.dryRun = dryRun; this.batchSize = batchSize;
         read = new TransactionTemplate(manager); read.setReadOnly(true);
     }
@@ -97,7 +100,8 @@ public class MediaRetentionCleanup {
      * is neither uploading nor awaiting face analysis nor part of a running workflow.
      */
     private boolean eligibleForCleanup(Media m, LocalDateTime now) {
-        boolean live=liveEvents!=null && liveEvents.findFirstByMediaId(m.getMediaId()).isPresent();
+        boolean live=(liveEvents!=null && liveEvents.findFirstByMediaId(m.getMediaId()).isPresent())
+                || (liveFireEvents!=null && liveFireEvents.findFirstByMediaId(m.getMediaId()).isPresent());
         boolean linked=evidence!=null && evidence.countByMediaMediaId(m.getMediaId())>0;
         return eligible(m,now,live,linked);
     }
