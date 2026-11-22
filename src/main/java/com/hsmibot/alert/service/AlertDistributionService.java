@@ -6,6 +6,7 @@ import com.hsmibot.alert.repository.*;
 import com.hsmibot.common.api.ApiException;
 import com.hsmibot.house.entity.MemberStatus;
 import com.hsmibot.house.repository.HouseMemberRepository;
+import com.hsmibot.media.repository.MediaRepository;
 import com.hsmibot.mission.entity.MissionEvent;
 import com.hsmibot.mission.repository.MissionEventRepository;
 import org.springframework.http.HttpStatus;
@@ -13,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.time.Duration;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -25,21 +27,37 @@ public class AlertDistributionService {
     private final AlertRecipientRepository recipients;
     private final HouseMemberRepository members;
     private final MissionEventRepository events;
-
+    private final AlertEvidenceRepository evidenceRepo;
+    private final MediaRepository mediaRepo;
 
     private final Duration cooldown;
     private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
+
     @Autowired
     public AlertDistributionService(AlertRepository alerts, AlertRecipientRepository recipients,
                                     HouseMemberRepository members, MissionEventRepository events,
                                     com.hsmibot.house.service.HouseAccess access,
                                     com.hsmibot.house.service.HousePolicyService policies,
                                     com.hsmibot.realtime.HouseRealtimePublisher realtime,
+                                    AlertEvidenceRepository evidenceRepo,
+                                    MediaRepository mediaRepo,
                                     @Value("${app.alert.cooldown:PT5M}") Duration cooldown) {
         this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events; this.access = access; this.policies = policies;
         this.realtime = realtime;
+        this.evidenceRepo = evidenceRepo;
+        this.mediaRepo = mediaRepo;
         this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ZERO : cooldown;
     }
+
+    public AlertDistributionService(AlertRepository alerts, AlertRecipientRepository recipients,
+                                    HouseMemberRepository members, MissionEventRepository events,
+                                    com.hsmibot.house.service.HouseAccess access,
+                                    com.hsmibot.house.service.HousePolicyService policies,
+                                    com.hsmibot.realtime.HouseRealtimePublisher realtime,
+                                    Duration cooldown) {
+        this(alerts, recipients, members, events, access, policies, realtime, null, null, cooldown);
+    }
+
     @Transactional
     public AlertDispatchResponse distribute(Long accountId, Long missionEventId) {
         MissionEvent event = events.findById(missionEventId).orElseThrow(() -> error(404, "MISSION_EVENT_NOT_FOUND", "Không tìm thấy Mission Event."));
@@ -56,6 +74,11 @@ public class AlertDistributionService {
     /** Mission NOTIFY/PUSH_ALERT path: the Mission start already authorized its requester and holds the House lock. */
     @Transactional
     public AlertDispatchResponse distributeMissionEvent(MissionEvent event) {
+        return distributeMissionEvent(event, List.of());
+    }
+
+    @Transactional
+    public AlertDispatchResponse distributeMissionEvent(MissionEvent event, List<Long> mediaIds) {
         if (event.getMission() == null || event.getMission().getRobot() == null || event.getMission().getRobot().getHouse() == null)
             throw error(409, "ALERT_HOUSE_UNRESOLVED", "Mission Event chưa xác định được House của Robot.");
         var house = event.getMission().getRobot().getHouse();
@@ -71,6 +94,7 @@ public class AlertDistributionService {
         alert.setStatus("OPEN"); alert.setCreatedAt(LocalDateTime.now()); alert.setHouse(house); alert.setDedupeKey("mission-event:" + missionEventId);
         alert.setCooldownKey(cooldownKey(event.getEventType(), event.getSeverity(), house.getHouseId())); alert.setCooldownUntil(LocalDateTime.now().plus(cooldown));
         alerts.save(alert);
+        linkEvidence(alert, mediaIds);
 
         int order = 0;
         for (var member : members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)) {
@@ -88,6 +112,13 @@ public class AlertDistributionService {
     public AlertDispatchResponse distributeRobotAlert(Long accountId, com.hsmibot.robot.entity.Robot robot,
                                                       String type, String severity, String title, String message,
                                                       String source, String idempotencyKey) {
+        return distributeRobotAlert(accountId, robot, type, severity, title, message, source, idempotencyKey, List.of());
+    }
+
+    @Transactional
+    public AlertDispatchResponse distributeRobotAlert(Long accountId, com.hsmibot.robot.entity.Robot robot,
+                                                      String type, String severity, String title, String message,
+                                                      String source, String idempotencyKey, List<Long> mediaIds) {
         var house = robot.getHouse();
         if (house == null || !members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)
                 .stream().anyMatch(m -> m.getAccount() != null && m.getAccount().getAccountId().equals(accountId)))
@@ -98,6 +129,7 @@ public class AlertDistributionService {
         Alert alert = new Alert(); alert.setAlertType(type); alert.setSeverity(severity); alert.setTitle(title);
         alert.setMessage(message); alert.setSource(source); alert.setStatus("OPEN"); alert.setCreatedAt(LocalDateTime.now());
         alert.setHouse(house); alert.setDedupeKey(idempotencyKey); alert.setCooldownKey(key); alert.setCooldownUntil(LocalDateTime.now().plus(cooldown)); alerts.save(alert);
+        linkEvidence(alert, mediaIds);
         int order=0;
         for (var member : members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)) {
             var recipient=new AlertRecipient(); recipient.setAlert(alert); recipient.setHouseMember(member); recipient.setDeliveryChannel("IN_APP");
@@ -119,14 +151,30 @@ public class AlertDistributionService {
             String severity, String title, String message, String dedupeKey, String cooldownKey,
             LocalDateTime cooldownUntil) {
         return distributeEnvironmentAlert(robot, type, severity, title, message, dedupeKey, cooldownKey,
-                LocalDateTime.now(), cooldownUntil);
+                LocalDateTime.now(), cooldownUntil, List.of());
+    }
+
+    @Transactional
+    public AlertDispatchResponse distributeEnvironmentAlert(com.hsmibot.robot.entity.Robot robot, String type,
+            String severity, String title, String message, String dedupeKey, String cooldownKey,
+            LocalDateTime cooldownUntil, List<Long> mediaIds) {
+        return distributeEnvironmentAlert(robot, type, severity, title, message, dedupeKey, cooldownKey,
+                LocalDateTime.now(), cooldownUntil, mediaIds);
+    }
+
+    @Transactional
+    public AlertDispatchResponse distributeEnvironmentAlert(com.hsmibot.robot.entity.Robot robot, String type,
+            String severity, String title, String message, String dedupeKey, String cooldownKey,
+            LocalDateTime now, LocalDateTime cooldownUntil) {
+        return distributeEnvironmentAlert(robot, type, severity, title, message, dedupeKey, cooldownKey,
+                now, cooldownUntil, List.of());
     }
 
     /** Uses the evaluation instant consistently for persistence and cooldown calculations. */
     @Transactional
     public AlertDispatchResponse distributeEnvironmentAlert(com.hsmibot.robot.entity.Robot robot, String type,
             String severity, String title, String message, String dedupeKey, String cooldownKey,
-            LocalDateTime now, LocalDateTime cooldownUntil) {
+            LocalDateTime now, LocalDateTime cooldownUntil, List<Long> mediaIds) {
         var house = robot == null ? null : robot.getHouse();
         if (house == null) throw error(409, "ALERT_HOUSE_UNRESOLVED", "Robot chưa thuộc House nào.");
         var existing = alerts.findByDedupeKey(dedupeKey);
@@ -148,6 +196,8 @@ public class AlertDistributionService {
         alert.setHouse(house); alert.setDedupeKey(dedupeKey);
         alert.setCooldownKey(cooldownKey); alert.setCooldownUntil(cooldownUntil);
         alerts.save(alert);
+        linkEvidence(alert, mediaIds);
+
         int order = 0;
         for (var member : members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)) {
             if (member.getAccount().getStatus() != com.hsmibot.account.entity.AccountStatus.ACTIVE
@@ -160,6 +210,25 @@ public class AlertDistributionService {
             recipients.save(recipient);
         }
         return result(alert, house.getHouseId(), false, false, order);
+    }
+
+    private void linkEvidence(Alert alert, List<Long> mediaIds) {
+        if (evidenceRepo == null || mediaRepo == null || mediaIds == null || mediaIds.isEmpty()) return;
+        int order = 0;
+        for (Long mId : mediaIds) {
+            if (mId == null) continue;
+            var mediaOpt = mediaRepo.findById(mId);
+            if (mediaOpt.isPresent()) {
+                var media = mediaOpt.get();
+                var evidence = new AlertEvidence();
+                evidence.setAlert(alert);
+                evidence.setMedia(media);
+                evidence.setEvidenceRole("PRIMARY");
+                evidence.setSortOrder(order++);
+                evidence.setCreatedAt(alert.getCreatedAt() != null ? alert.getCreatedAt() : LocalDateTime.now());
+                evidenceRepo.save(evidence);
+            }
+        }
     }
 
     /** Closes the alert an environment episode opened once the readings recovered. */

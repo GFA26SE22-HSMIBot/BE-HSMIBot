@@ -46,7 +46,7 @@ public final class LiveRecognitionDtos {
                     e.getReason(), e.getSubjectKind(), e.getSubjectId(), e.getDisplayName(), e.getSimilarity(),
                     e.getLiveRecognitionEpisodeId(), e.getCameraTrackId(),
                     e.getCapturedAt(), e.getCreatedAt(),
-                    e.getEvidenceStorageKey() != null && !e.getEvidenceStorageKey().isBlank());
+                    (e.getEvidenceStorageKey() != null && !e.getEvidenceStorageKey().isBlank()) || e.getMediaId() != null);
         }
     }
 
