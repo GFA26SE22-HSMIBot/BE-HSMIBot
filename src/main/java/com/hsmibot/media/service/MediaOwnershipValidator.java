@@ -44,10 +44,26 @@ final class MediaOwnershipValidator {
     }
     static long requireRobotHouse(Media media,long robotId,
             com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents) {
-        if(media.getCaptureRequest()==null && media.getMissionEvent()==null && media.getAlert()==null && liveEvents!=null) {
-            var event=liveEvents.findFirstByMediaId(media.getMediaId()).orElseThrow(MediaOwnershipValidator::invalid);
-            if(!Objects.equals(event.getRobotId(),robotId) || event.getHouseId()==null)throw mismatch();
-            return event.getHouseId();
+        return requireRobotHouse(media, robotId, liveEvents, null);
+    }
+
+    static long requireRobotHouse(Media media,long robotId,
+            com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+            com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents) {
+        if(media.getCaptureRequest()==null && media.getMissionEvent()==null && media.getAlert()==null) {
+            if(liveEvents!=null) {
+                var event=liveEvents.findFirstByMediaId(media.getMediaId()).orElse(null);
+                if(event!=null) {
+                    if(!Objects.equals(event.getRobotId(),robotId) || event.getHouseId()==null)throw mismatch();
+                    return event.getHouseId();
+                }
+            }
+            if(liveFireEvents!=null) {
+                var fire=liveFireEvents.findFirstByMediaId(media.getMediaId()).orElseThrow(MediaOwnershipValidator::invalid);
+                if(!Objects.equals(fire.getRobotId(),robotId) || fire.getHouseId()==null)throw mismatch();
+                return fire.getHouseId();
+            }
+            if(liveEvents!=null) throw invalid();
         }
         return requireRobotHouse(media,robotId);
     }

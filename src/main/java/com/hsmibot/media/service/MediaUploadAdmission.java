@@ -52,6 +52,7 @@ public class MediaUploadAdmission {
     private final long maxFileBytes, spoolBytes, quotaBytes;
     private final String account;
     private final com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents;
+    private final com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents;
 
     public MediaUploadAdmission(MediaRepository media, MediaOperationLock mutex, MediaStorageOperationTransitions transitions,
             JdbcTemplate jdbc, MediaStorage storage, PlatformTransactionManager manager,
@@ -59,7 +60,7 @@ public class MediaUploadAdmission {
             @Value("${app.media.admission-spool-reserve-bytes:28311552}") long spoolBytes,
             @Value("${app.media.max-total-bytes:5368709120}") long quotaBytes,
             @Value("${app.media.quota-account:vps}") String account) {
-        this(media,mutex,transitions,jdbc,storage,manager,maxFileBytes,spoolBytes,quotaBytes,account,null);
+        this(media,mutex,transitions,jdbc,storage,manager,maxFileBytes,spoolBytes,quotaBytes,account,null,null);
     }
 
     @Autowired
@@ -69,7 +70,8 @@ public class MediaUploadAdmission {
             @Value("${app.media.admission-spool-reserve-bytes:28311552}") long spoolBytes,
             @Value("${app.media.max-total-bytes:5368709120}") long quotaBytes,
             @Value("${app.media.quota-account:vps}") String account,
-            com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents) {
+            com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+            com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents) {
         if(maxFileBytes<=0 || spoolBytes<maxFileBytes || quotaBytes<=0 ||
                 account==null || account.isBlank() || account.length()>64)
             throw new IllegalArgumentException("Invalid upload admission configuration");
@@ -78,11 +80,12 @@ public class MediaUploadAdmission {
         this.transaction=new TransactionTemplate(manager);
         this.maxFileBytes=maxFileBytes;this.spoolBytes=spoolBytes;this.quotaBytes=quotaBytes;this.account=account;
         this.liveEvents=liveEvents;
+        this.liveFireEvents=liveFireEvents;
     }
 
     public MediaUploadAdmission(MediaRepository media,MediaOperationLock mutex,MediaStorageOperationTransitions transitions,
             JdbcTemplate jdbc,PlatformTransactionManager manager,long maxFileBytes,long spoolBytes,String account) {
-        this(media,mutex,transitions,jdbc,null,manager,maxFileBytes,spoolBytes,5368709120L,account);
+        this(media,mutex,transitions,jdbc,null,manager,maxFileBytes,spoolBytes,5368709120L,account,null,null);
     }
 
     /** The gateway key must already have been authenticated by the caller. */
@@ -128,7 +131,7 @@ public class MediaUploadAdmission {
 
     private Attempt admitLocked(long robotId,long mediaId) {
         Media row=media.lockById(mediaId).orElseThrow(()->error(HttpStatus.NOT_FOUND,"MEDIA_NOT_FOUND"));
-        long house=MediaOwnershipValidator.requireRobotHouse(row,robotId,liveEvents);
+        long house=MediaOwnershipValidator.requireRobotHouse(row,robotId,liveEvents,liveFireEvents);
         String state=Objects.requireNonNullElse(row.getUploadStatus(),"PENDING");
         if ("DELETED".equals(state)) throw error(HttpStatus.CONFLICT,"MEDIA_DELETED");
         if ("AVAILABLE".equals(state)) {

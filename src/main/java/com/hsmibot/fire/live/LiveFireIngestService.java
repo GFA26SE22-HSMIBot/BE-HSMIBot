@@ -1,0 +1,369 @@
+package com.hsmibot.fire.live;
+
+import com.hsmibot.alert.service.AlertDistributionService;
+import com.hsmibot.face.service.PrivateFaceStorage;
+import com.hsmibot.fire.live.dto.LiveFireDtos.EventView;
+import com.hsmibot.fire.live.dto.LiveFireDtos.IngestResponse;
+import com.hsmibot.fire.live.dto.LiveFireDtos.TrackBatch;
+import com.hsmibot.fire.live.dto.LiveFireDtos.TrackRelayResponse;
+import com.hsmibot.fire.live.entity.LiveFireEvent;
+import com.hsmibot.fire.live.repository.LiveFireEventRepository;
+import com.hsmibot.house.service.HousePolicyService;
+import com.hsmibot.realtime.HouseRealtimePublisher;
+import com.hsmibot.robot.repository.RobotRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static com.hsmibot.house.service.HouseAccess.error;
+
+@Service
+public class LiveFireIngestService {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(LiveFireIngestService.class);
+    private final RobotRepository robots;
+    private final LiveFireEventRepository events;
+    private final PrivateFaceStorage storage;
+    private final HouseRealtimePublisher realtime;
+    private final AlertDistributionService alerts;
+    private final HousePolicyService policies;
+    private final Duration cooldown;
+    private final boolean alertEnabled;
+    private final TransactionTemplate alertTransaction;
+    private final com.hsmibot.media.repository.MediaRepository mediaRepo;
+    private final com.hsmibot.media.service.MediaStorage mediaStorage;
+    private final com.hsmibot.media.service.MediaUploadAdmission mediaAdmission;
+    private final com.hsmibot.media.service.DurableMediaUploadService durableMedia;
+    private final com.hsmibot.media.service.MediaUploadService mediaUploads;
+
+    @Autowired
+    public LiveFireIngestService(RobotRepository robots, LiveFireEventRepository events, PrivateFaceStorage storage,
+            HouseRealtimePublisher realtime, AlertDistributionService alerts, HousePolicyService policies,
+            com.hsmibot.media.repository.MediaRepository mediaRepo,
+            com.hsmibot.media.service.MediaStorage mediaStorage,
+            com.hsmibot.media.service.MediaUploadAdmission mediaAdmission,
+            com.hsmibot.media.service.DurableMediaUploadService durableMedia,
+            com.hsmibot.media.service.MediaUploadService mediaUploads,
+            PlatformTransactionManager transactionManager,
+            @Value("${app.fire.live.alert-cooldown:PT120S}") Duration cooldown,
+            @Value("${app.fire.live.alert-enabled:true}") boolean alertEnabled) {
+        this.robots = robots;
+        this.events = events;
+        this.storage = storage;
+        this.realtime = realtime;
+        this.alerts = alerts;
+        this.policies = policies;
+        this.mediaRepo = mediaRepo;
+        this.mediaStorage = mediaStorage;
+        this.mediaAdmission = mediaAdmission;
+        this.durableMedia = durableMedia;
+        this.mediaUploads = mediaUploads;
+        this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ofSeconds(120) : cooldown;
+        this.alertEnabled = alertEnabled;
+        this.alertTransaction = new TransactionTemplate(transactionManager);
+        this.alertTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    @Transactional(readOnly = true)
+    public TrackRelayResponse relayTracks(Long robotId, TrackBatch batch) {
+        var robot = robots.findById(robotId)
+                .filter(r -> r.getHouse() != null)
+                .orElseThrow(() -> error(404, "ROBOT_NOT_FOUND", "Không tìm thấy robot."));
+        validateTrackBatch(batch);
+        Long houseId = robot.getHouse().getHouseId();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("capturedAt", batch.capturedAt().toString());
+        data.put("frameId", batch.frameId());
+        data.put("modelVersion", batch.modelVersion());
+        data.put("latencyMs", batch.latencyMs());
+        data.put("tracks", batch.tracks());
+        realtime.recognition(houseId, robotId, "fire.tracks", data);
+        return new TrackRelayResponse(batch.tracks().size(), Instant.now());
+    }
+
+    private static void validateTrackBatch(TrackBatch batch) {
+        if (batch == null) throw error(400, "INVALID_REQUEST", "Thiếu track batch.");
+        Instant now = Instant.now();
+        if (batch.capturedAt().isBefore(now.minusSeconds(30)) || batch.capturedAt().isAfter(now.plusSeconds(5))) {
+            throw error(400, "TRACK_FRAME_STALE", "Frame realtime đã quá cũ hoặc nằm trong tương lai.");
+        }
+        for (var track : batch.tracks()) {
+            var b = track.bbox();
+            if (b.stream().anyMatch(v -> v == null || !Double.isFinite(v) || v < 0 || v > 1)
+                    || b.get(0) >= b.get(2) || b.get(1) >= b.get(3)) {
+                throw error(400, "TRACK_BBOX_INVALID", "Bounding box phải là [x1,y1,x2,y2] chuẩn hóa 0..1.");
+            }
+        }
+    }
+
+    public IngestResponse ingest(Long robotId, String eventKey, String label, Double confidence,
+            String bboxJson, String detectionsJson, String modelVersion, Integer latencyMs, Instant capturedAt,
+            MultipartFile evidence) {
+        if (eventKey == null || eventKey.isBlank() || eventKey.length() > 128) {
+            throw error(400, "INVALID_REQUEST", "eventKey không hợp lệ.");
+        }
+        if (label == null || label.isBlank() || label.length() > 32) {
+            throw error(400, "INVALID_REQUEST", "label không hợp lệ.");
+        }
+        if (confidence == null || !Double.isFinite(confidence) || confidence < 0 || confidence > 1) {
+            throw error(400, "INVALID_REQUEST", "confidence phải nằm trong khoảng 0..1.");
+        }
+        var existing = events.findByEventKey(eventKey.trim());
+        if (existing.isPresent()) {
+            var e = existing.get();
+            if (e.getMediaId() != null && evidence != null && !evidence.isEmpty()) {
+                retryDurableMedia(robotId, e.getMediaId(), evidence);
+            }
+            if (e.getAlertId() == null) resumeFireAlert(robotId, e);
+            return new IngestResponse(e.getLiveFireEventId(), true, e.getLabel(), e.getAlertId());
+        }
+        var robot = robots.findById(robotId)
+                .filter(r -> r.getHouse() != null)
+                .orElseThrow(() -> error(404, "ROBOT_NOT_FOUND", "Không tìm thấy robot."));
+        Long houseId = robot.getHouse().getHouseId();
+        Instant when = capturedAt == null ? Instant.now() : capturedAt;
+
+        String evidenceType = null;
+        Long evidenceSize = null;
+        Long mediaId = null;
+        byte[] evidenceBytes = null;
+        String mediaType = "IMAGE";
+        Integer durationSec = null;
+        if (evidence != null && !evidence.isEmpty()) {
+            PreparedFireEvidence prepared = prepareFireEvidence(evidence);
+            evidenceBytes = prepared.bytes();
+            evidenceType = prepared.contentType();
+            evidenceSize = (long) evidenceBytes.length;
+            mediaType = prepared.mediaType();
+            durationSec = prepared.durationSec();
+            if (mediaStorage != null && mediaRepo != null && mediaAdmission != null && durableMedia != null) {
+                var m = new com.hsmibot.media.entity.Media();
+                m.setMediaType(mediaType);
+                m.setFileName(evidence.getOriginalFilename() != null && !evidence.getOriginalFilename().isBlank()
+                        ? evidence.getOriginalFilename()
+                        : ("VIDEO".equals(mediaType) ? "evidence.mp4" : "evidence.jpg"));
+                m.setMimeType(evidenceType);
+                m.setFileSize(evidenceSize);
+                m.setDuration(durationSec);
+                m.setUploadStatus("PENDING");
+                m.setUploadAttempt(0);
+                m.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+                m.setCapturedAt(LocalDateTime.ofInstant(when, ZoneOffset.UTC));
+                m.setMediaSource(com.hsmibot.media.service.MediaRetentionPolicy.ROBOT_EVENT);
+                m.setRetentionClass("FIRE");
+                mediaId = mediaRepo.saveAndFlush(m).getMediaId();
+            }
+        }
+
+        var event = new LiveFireEvent();
+        event.setHouseId(houseId);
+        event.setRobotId(robotId);
+        event.setEventKey(eventKey.trim());
+        event.setLabel(label.trim());
+        event.setConfidence(confidence);
+        event.setBboxJson(bboxJson);
+        event.setDetectionsJson(detectionsJson);
+        event.setEvidenceContentType(evidenceType);
+        event.setEvidenceSizeBytes(evidenceSize);
+        event.setMediaId(mediaId);
+        event.setModelVersion(modelVersion);
+        event.setLatencyMs(latencyMs);
+        event.setCapturedAt(when);
+        event.setCreatedAt(Instant.now());
+        try {
+            events.saveAndFlush(event);
+        } catch (org.springframework.dao.DataIntegrityViolationException duplicate) {
+            if (mediaId != null) mediaRepo.deleteById(mediaId);
+            var winner = events.findByEventKey(eventKey.trim()).orElseThrow(() -> duplicate);
+            if (winner.getMediaId() != null && evidence != null && !evidence.isEmpty()) {
+                retryDurableMedia(robotId, winner.getMediaId(), evidence);
+            }
+            if (winner.getAlertId() == null) resumeFireAlert(robotId, winner);
+            return new IngestResponse(winner.getLiveFireEventId(), true, winner.getLabel(), winner.getAlertId());
+        }
+
+        if (mediaId != null) {
+            if (mediaAdmission == null || durableMedia == null) {
+                throw new IllegalStateException("Durable Media ingestion is not configured");
+            }
+            String filename = evidence.getOriginalFilename() != null && !evidence.getOriginalFilename().isBlank()
+                    ? evidence.getOriginalFilename()
+                    : ("VIDEO".equals(mediaType) ? "evidence.mp4" : "evidence.jpg");
+            uploadDurably(robotId, mediaId, filename, evidenceType, evidenceBytes);
+        }
+
+        Long alertId = null;
+        if (alertEnabled) {
+            String dedupe = "live-fire-event:" + robotId + ":" + eventKey.trim();
+            String cooldownKey = "live-fire:" + robotId + ":fire";
+            final Long evidenceMediaId = mediaId;
+            try {
+                var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "FIRE_DETECTED",
+                        "CRITICAL", "Phát hiện cháy", "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.",
+                        dedupe, cooldownKey, LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
+                        evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
+                if (dispatch != null) {
+                    alertId = dispatch.alertId();
+                    event.setAlertId(alertId);
+                    events.save(event);
+                }
+            } catch (RuntimeException ignored) {
+                // Alert path must not drop the fire event.
+            }
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("eventId", event.getLiveFireEventId());
+        data.put("eventKey", event.getEventKey());
+        data.put("label", event.getLabel());
+        data.put("confidence", event.getConfidence());
+        data.put("modelVersion", event.getModelVersion() == null ? "" : event.getModelVersion());
+        data.put("latencyMs", event.getLatencyMs());
+        data.put("hasEvidence", mediaId != null);
+        data.put("mediaId", mediaId);
+        data.put("capturedAt", event.getCapturedAt().toString());
+        data.put("alertId", alertId);
+        realtime.recognition(houseId, robotId, "fire.updated", data);
+
+        return new IngestResponse(event.getLiveFireEventId(), false, event.getLabel(), alertId);
+    }
+
+    private record PreparedFireEvidence(byte[] bytes, String contentType, String mediaType, Integer durationSec) {}
+
+    /** Accept JPEG/PNG stills via PrivateFaceStorage, or video/mp4 clip bytes for fire evidence. */
+    private PreparedFireEvidence prepareFireEvidence(MultipartFile evidence) {
+        String declared = evidence.getContentType() == null ? "" : evidence.getContentType().toLowerCase(java.util.Locale.ROOT).trim();
+        String name = evidence.getOriginalFilename() == null ? "" : evidence.getOriginalFilename().toLowerCase(java.util.Locale.ROOT);
+        boolean video = declared.startsWith("video/") || name.endsWith(".mp4") || name.endsWith(".webm") || name.endsWith(".mov");
+        if (video) {
+            try {
+                long max = 26_214_400L;
+                if (evidence.getSize() > max) {
+                    throw error(413, "FILE_TOO_LARGE", "Video bằng chứng cháy tối đa 26MB.");
+                }
+                byte[] bytes;
+                try (var in = evidence.getInputStream()) {
+                    bytes = in.readNBytes((int) max + 1);
+                }
+                if (bytes.length > max) {
+                    throw error(413, "FILE_TOO_LARGE", "Video bằng chứng cháy quá lớn.");
+                }
+                String type = declared.startsWith("video/") ? declared : "video/mp4";
+                if (!java.util.Set.of("video/mp4", "video/webm", "video/quicktime").contains(type)) {
+                    type = "video/mp4";
+                }
+                return new PreparedFireEvidence(bytes, type, "VIDEO", 10);
+            } catch (java.io.IOException io) {
+                throw error(400, "INVALID_EVIDENCE", "Không đọc được video bằng chứng cháy.");
+            }
+        }
+        PrivateFaceStorage.Prepared prepared = storage.prepare(evidence);
+        return new PreparedFireEvidence(prepared.bytes(), prepared.contentType(), "IMAGE", null);
+    }
+
+    private void retryDurableMedia(long robotId, long mediaId, MultipartFile evidence) {
+        if (mediaAdmission == null || durableMedia == null) return;
+        var prepared = prepareFireEvidence(evidence);
+        String filename = evidence.getOriginalFilename() != null && !evidence.getOriginalFilename().isBlank()
+                ? evidence.getOriginalFilename()
+                : ("VIDEO".equals(prepared.mediaType()) ? "evidence.mp4" : "evidence.jpg");
+        uploadDurably(robotId, mediaId, filename, prepared.contentType(), prepared.bytes());
+    }
+
+    private void uploadDurably(long robotId, long mediaId, String filename, String type, byte[] bytes) {
+        var attempt = mediaAdmission.admit(robotId, mediaId);
+        try {
+            durableMedia.upload(robotId, com.hsmibot.media.service.UploadAttemptContext.from(attempt),
+                    new PreparedMultipartFile(filename, type, bytes));
+        } finally {
+            try {
+                mediaAdmission.finishRequest(attempt);
+            } catch (java.io.IOException | RuntimeException cleanup) {
+                log.error("Could not finish Live Fire Media admission for operation {}", attempt.operationId(), cleanup);
+            }
+        }
+    }
+
+    private void resumeFireAlert(long robotId, LiveFireEvent event) {
+        if (!alertEnabled) return;
+        var robot = robots.findById(robotId).filter(r -> r.getHouse() != null).orElse(null);
+        if (robot == null || event.getMediaId() != null && mediaRepo.findById(event.getMediaId())
+                .filter(m -> "AVAILABLE".equals(m.getUploadStatus())).isEmpty()) return;
+        String dedupe = "live-fire-event:" + robotId + ":" + event.getEventKey();
+        String cooldownKey = "live-fire:" + robotId + ":fire";
+        try {
+            var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "FIRE_DETECTED",
+                    "CRITICAL", "Phát hiện cháy", "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.",
+                    dedupe, cooldownKey, LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),
+                    event.getMediaId() == null ? List.of() : List.of(event.getMediaId())));
+            if (dispatch != null) {
+                event.setAlertId(dispatch.alertId());
+                events.save(event);
+            }
+        } catch (RuntimeException ignored) {
+            /* retrying the same event retries alert delivery */
+        }
+    }
+
+    private record PreparedMultipartFile(String originalFilename, String contentType, byte[] bytes) implements MultipartFile {
+        public String getName() { return "file"; }
+        public String getOriginalFilename() { return originalFilename; }
+        public String getContentType() { return contentType; }
+        public boolean isEmpty() { return bytes == null || bytes.length == 0; }
+        public long getSize() { return bytes == null ? 0 : bytes.length; }
+        public byte[] getBytes() { return bytes.clone(); }
+        public java.io.InputStream getInputStream() { return new java.io.ByteArrayInputStream(bytes); }
+        public void transferTo(java.io.File dest) throws java.io.IOException { java.nio.file.Files.write(dest.toPath(), bytes); }
+        public void transferTo(java.nio.file.Path dest) throws java.io.IOException { java.nio.file.Files.write(dest, bytes); }
+    }
+
+    @Transactional(readOnly = true)
+    public List<EventView> list(Long accountId, Long houseId, int limit) {
+        policies.require(accountId, houseId, HousePolicyService.Permission.HISTORY);
+        int size = Math.min(Math.max(limit, 1), 50);
+        return events.findByHouseIdOrderByCreatedAtDesc(houseId, PageRequest.of(0, size))
+                .stream().map(EventView::of).toList();
+    }
+
+    public byte[] evidence(Long accountId, Long houseId, Long eventId) {
+        policies.require(accountId, houseId, HousePolicyService.Permission.HISTORY);
+        var event = events.findByLiveFireEventIdAndHouseId(eventId, houseId)
+                .orElseThrow(() -> error(404, "LIVE_FIRE_NOT_FOUND", "Không tìm thấy sự kiện phát hiện cháy."));
+        if (event.getMediaId() != null && mediaUploads != null) {
+            var download = mediaUploads.download(accountId, event.getMediaId());
+            if (download == null || download.stream() == null) {
+                throw error(404, "EVIDENCE_NOT_FOUND", "Media evidence is not ready.");
+            }
+            try (var stream = download.stream()) {
+                return stream.readNBytes(25 * 1024 * 1024 + 1);
+            } catch (java.io.IOException io) {
+                throw error(503, "EVIDENCE_UNAVAILABLE", "Evidence could not be read.");
+            }
+        }
+        throw error(404, "EVIDENCE_NOT_FOUND", "Sự kiện không có ảnh chứng cứ.");
+    }
+
+    @Transactional(readOnly = true)
+    public String evidenceContentType(Long accountId, Long houseId, Long eventId) {
+        policies.require(accountId, houseId, HousePolicyService.Permission.HISTORY);
+        return events.findByLiveFireEventIdAndHouseId(eventId, houseId)
+                .map(e -> e.getMediaId() != null && mediaRepo != null
+                        ? mediaRepo.findById(e.getMediaId()).map(com.hsmibot.media.entity.Media::getMimeType)
+                                .orElse(e.getEvidenceContentType())
+                        : e.getEvidenceContentType())
+                .orElse("image/jpeg");
+    }
+}
