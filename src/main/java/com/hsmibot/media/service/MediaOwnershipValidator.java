@@ -42,6 +42,15 @@ final class MediaOwnershipValidator {
         if(robotHouse==null || (alert!=null && (alertHouse==null || !Objects.equals(robotHouse,alertHouse))))throw invalid();
         return robotHouse;
     }
+    static long requireRobotHouse(Media media,long robotId,
+            com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents) {
+        if(media.getCaptureRequest()==null && media.getMissionEvent()==null && media.getAlert()==null && liveEvents!=null) {
+            var event=liveEvents.findFirstByMediaId(media.getMediaId()).orElseThrow(MediaOwnershipValidator::invalid);
+            if(!Objects.equals(event.getRobotId(),robotId) || event.getHouseId()==null)throw mismatch();
+            return event.getHouseId();
+        }
+        return requireRobotHouse(media,robotId);
+    }
     private static ApiException mismatch(){return new ApiException(HttpStatus.FORBIDDEN,"MEDIA_ROBOT_MISMATCH","Media không thuộc Robot này.");}
     private static ApiException invalid(){return new ApiException(HttpStatus.FORBIDDEN,"MEDIA_ASSOCIATION_INVALID","Không xác minh được quan hệ ownership của media.");}
 }

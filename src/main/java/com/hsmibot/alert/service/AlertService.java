@@ -105,7 +105,7 @@ public class AlertService {
     public void unlinkEvidence(Long accountId, Long alertId, Long mediaId) {
         access.user(accountId);
         var a = alerts.findById(alertId).orElseThrow(() -> new ResourceNotFoundException("Alert not found"));
-        policies.require(accountId, houseId(a), com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);
+        houseAccess.owner(accountId, houseId(a));
         if (evidenceRepo == null) return;
         var link = evidenceRepo.findByAlertAlertIdAndMediaMediaId(alertId, mediaId)
                 .orElseThrow(() -> new ResourceNotFoundException("Alert evidence link not found"));
