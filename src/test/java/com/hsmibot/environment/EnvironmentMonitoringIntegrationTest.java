@@ -53,6 +53,8 @@ class EnvironmentMonitoringIntegrationTest {
  @Autowired RobotTelemetryService status; @Autowired MqttInbound inbound; @Autowired MqttContract contract;
  @Autowired MqttSettings mqtt; @Autowired MockMvc mvc; @Autowired JsonMapper json;
  @Autowired PlatformTransactionManager manager;
+ @Autowired com.hsmibot.house.service.HouseService houseService;
+ @Autowired com.hsmibot.house.config.SensorCatalog sensorCatalog;
  @MockitoBean MqttWire wire;
  @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  Long owner,house,robot;
@@ -101,6 +103,25 @@ class EnvironmentMonitoringIntegrationTest {
    .filter(a->type==null || type.equals(a.getAlertType())).toList();
  }
  long smokeAlerts(){ return mine("SMOKE_DETECTED").size(); }
+ @Test void changingThresholdRestartsPendingDebounceButIdenticalSaveDoesNot(){
+  var previous = new java.util.LinkedHashMap<>(sensorCatalog.getMetrics());
+  sensorCatalog.setMetrics(java.util.Map.of("SMOKE", new com.hsmibot.house.config.SensorCatalog.Metric("ADC_COUNT", "MQ2", BigDecimal.ZERO, BigDecimal.valueOf(1023))));
+  try {
+   var old = new com.hsmibot.house.dto.HouseDtos.ThresholdWrite(new BigDecimal("300"),new BigDecimal("600"),"ADC_COUNT",true);
+   houseService.threshold(owner,house,"SMOKE",old);
+   monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
+   houseService.threshold(owner,house,"SMOKE",old);
+   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
+   var changed = new com.hsmibot.house.dto.HouseDtos.ThresholdWrite(new BigDecimal("350"),new BigDecimal("600"),"ADC_COUNT",true);
+   houseService.threshold(owner,house,"SMOKE",changed);
+   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.NORMAL);
+   monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
+   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
+   assertThat(smokeAlerts()).isZero();
+   monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(10));
+   assertThat(smokeAlerts()).isEqualTo(1);
+  } finally {sensorCatalog.setMetrics(previous);}
+ }
  /** Lazy House/HouseMember associations need an open session. */
  Long houseOf(Long alertId){
   return new TransactionTemplate(manager).execute(tx->alerts.findById(alertId).orElseThrow().getHouse().getHouseId());

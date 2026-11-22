@@ -118,12 +118,20 @@ public class AlertDistributionService {
     public AlertDispatchResponse distributeEnvironmentAlert(com.hsmibot.robot.entity.Robot robot, String type,
             String severity, String title, String message, String dedupeKey, String cooldownKey,
             LocalDateTime cooldownUntil) {
+        return distributeEnvironmentAlert(robot, type, severity, title, message, dedupeKey, cooldownKey,
+                LocalDateTime.now(), cooldownUntil);
+    }
+
+    /** Uses the evaluation instant consistently for persistence and cooldown calculations. */
+    @Transactional
+    public AlertDispatchResponse distributeEnvironmentAlert(com.hsmibot.robot.entity.Robot robot, String type,
+            String severity, String title, String message, String dedupeKey, String cooldownKey,
+            LocalDateTime now, LocalDateTime cooldownUntil) {
         var house = robot == null ? null : robot.getHouse();
         if (house == null) throw error(409, "ALERT_HOUSE_UNRESOLVED", "Robot chưa thuộc House nào.");
         var existing = alerts.findByDedupeKey(dedupeKey);
         if (existing.isPresent()) return result(existing.get(), house.getHouseId(), true, false);
         if (cooldownKey != null && !cooldownKey.isBlank()) {
-            LocalDateTime now = LocalDateTime.now();
             Duration window = Duration.ofSeconds(60);
             if (cooldownUntil != null && cooldownUntil.isAfter(now)) {
                 window = Duration.between(now, cooldownUntil);
@@ -136,7 +144,7 @@ public class AlertDistributionService {
         }
         Alert alert = new Alert();
         alert.setAlertType(type); alert.setSeverity(severity); alert.setTitle(title); alert.setMessage(message);
-        alert.setSource("ROBOT"); alert.setStatus("OPEN"); alert.setCreatedAt(LocalDateTime.now());
+        alert.setSource("ROBOT"); alert.setStatus("OPEN"); alert.setCreatedAt(now);
         alert.setHouse(house); alert.setDedupeKey(dedupeKey);
         alert.setCooldownKey(cooldownKey); alert.setCooldownUntil(cooldownUntil);
         alerts.save(alert);

@@ -21,6 +21,7 @@ public class HouseService {
  private final HouseMemberRepository members;
  private final AwayModeRepository away;
  private final SensorThresholdRepository thresholds;
+ private final com.hsmibot.environment.repository.EnvironmentEpisodeRepository environmentEpisodes;
  private final HouseInvitationRepository invitations;
  private final FaceProfileRepository profiles;
  private final SensorCatalog catalog;
@@ -31,10 +32,12 @@ public class HouseService {
  public HouseService(HouseAccess access,HouseRepository houses,HouseMemberRepository members,
    AwayModeRepository away,SensorThresholdRepository thresholds,HouseInvitationRepository invitations,
    FaceProfileRepository profiles,SensorCatalog catalog,Clock clock,com.hsmibot.robot.service.TeleopService teleop,
+   com.hsmibot.environment.repository.EnvironmentEpisodeRepository environmentEpisodes,
    HouseRealtimePublisher realtime) {
    this.access=access;this.houses=houses;this.members=members;this.away=away;this.thresholds=thresholds;
    this.invitations=invitations;this.profiles=profiles;this.catalog=catalog;this.clock=clock;this.teleop=teleop;
    this.realtime=realtime;
+   this.environmentEpisodes=environmentEpisodes;
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
  public Detail create(Long id,HouseWrite body) {
@@ -154,6 +157,10 @@ public class HouseService {
    var t=thresholds.findByHouseHouseIdAndMetric(hid,metric).orElseGet(()->{
      var v=new SensorThreshold();v.setHouse(h);v.setMetric(metric);v.setCreatedAt(now());return v;
    });
+   boolean changed = !Objects.equals(t.getEnabled(), b.enabled()) || !Objects.equals(t.getUnit(), b.unit())
+     || t.getWarningValue() == null || t.getWarningValue().compareTo(b.warningThreshold()) != 0
+     || t.getCriticalValue() == null || t.getCriticalValue().compareTo(b.criticalThreshold()) != 0;
+   if (changed) environmentEpisodes.resetPendingForThresholdChange(hid, metric);
    t.setSensorType(c.sensorType());t.setMinValue(c.minimum());t.setMaxValue(c.maximum());t.setUnit(b.unit());
    t.setWarningValue(b.warningThreshold());t.setCriticalValue(b.criticalThreshold());t.setEnabled(b.enabled());t.setUpdatedAt(now());
    return ThresholdView.of(thresholds.saveAndFlush(t));

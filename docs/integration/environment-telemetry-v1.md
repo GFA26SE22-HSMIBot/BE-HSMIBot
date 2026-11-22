@@ -291,6 +291,11 @@ Backend **không** hard-code ngưỡng nguy hiểm cho MQ-2/MQ-135 vì chưa có
 
 Severity: `CRITICAL` nếu vượt `critical_value`, ngược lại `HIGH`.
 
+Khi OWNER thay đổi giá trị, đơn vị hoặc trạng thái bật/tắt qua API, các episode ngưỡng đang
+`PENDING` của metric trong House được đưa về `NORMAL`; quan sát tiếp theo bắt đầu debounce mới.
+Lưu lại cấu hình không đổi không reset debounce. Episode đang `ACTIVE` không tự đóng chỉ vì
+thay đổi cấu hình. Phần này không thay đổi episode cảm biến offline.
+
 ### 7.2. Hysteresis
 
 Cột **mới, additive, nullable** `sensor_threshold.hysteresis_value` (V59). Band recovery:
