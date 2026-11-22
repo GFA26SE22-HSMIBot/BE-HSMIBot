@@ -51,10 +51,15 @@ public class LiveRecognitionIngestService {
     private final boolean alertOnUnknown;
     private final Duration episodeAbsence;
     private final TransactionTemplate alertTransaction;
+    private final com.hsmibot.media.repository.MediaRepository mediaRepo;
+    private final com.hsmibot.media.service.MediaStorage mediaStorage;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public LiveRecognitionIngestService(RobotRepository robots, LiveGalleryService gallery,
             LiveRecognitionEventRepository events, LiveRecognitionEpisodeRepository episodes, PrivateFaceStorage storage,
             HouseRealtimePublisher realtime, AlertDistributionService alerts, HousePolicyService policies,
+            com.hsmibot.media.repository.MediaRepository mediaRepo,
+            com.hsmibot.media.service.MediaStorage mediaStorage,
             PlatformTransactionManager transactionManager,
             @Value("${app.face.live.alert-cooldown:PT60S}") Duration cooldown,
             @Value("${app.face.live.alert-on-unknown:true}") boolean alertOnUnknown,
@@ -67,12 +72,23 @@ public class LiveRecognitionIngestService {
         this.realtime = realtime;
         this.alerts = alerts;
         this.policies = policies;
+        this.mediaRepo = mediaRepo;
+        this.mediaStorage = mediaStorage;
         this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ofSeconds(60) : cooldown;
         this.alertOnUnknown = alertOnUnknown;
         this.episodeAbsence = episodeAbsence == null || episodeAbsence.isNegative()
                 ? Duration.ofSeconds(30) : episodeAbsence;
         this.alertTransaction = new TransactionTemplate(transactionManager);
         this.alertTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    public LiveRecognitionIngestService(RobotRepository robots, LiveGalleryService gallery,
+            LiveRecognitionEventRepository events, LiveRecognitionEpisodeRepository episodes, PrivateFaceStorage storage,
+            HouseRealtimePublisher realtime, AlertDistributionService alerts, HousePolicyService policies,
+            PlatformTransactionManager transactionManager,
+            Duration cooldown, boolean alertOnUnknown, Duration episodeAbsence) {
+        this(robots, gallery, events, episodes, storage, realtime, alerts, policies, null, null,
+                transactionManager, cooldown, alertOnUnknown, episodeAbsence);
     }
 
     @Transactional(readOnly = true)
@@ -203,11 +219,39 @@ public class LiveRecognitionIngestService {
         String evidenceKey = null;
         String evidenceType = null;
         Long evidenceSize = null;
+        Long mediaId = null;
         if (evidence != null && !evidence.isEmpty()) {
             var prepared = storage.prepare(evidence);
             evidenceKey = storage.writeLiveEvidence(prepared, houseId);
             evidenceType = prepared.contentType();
             evidenceSize = (long) prepared.bytes().length;
+            if (mediaStorage != null && mediaRepo != null) {
+                try {
+                    String objectKey = "live-evidence-" + UUID.randomUUID() + ".jpg";
+                    var stored = mediaStorage.store(objectKey, evidenceType, new java.io.ByteArrayInputStream(prepared.bytes()), evidenceSize);
+                    var m = new com.hsmibot.media.entity.Media();
+                    m.setMediaType("IMAGE");
+                    m.setFileName(objectKey);
+                    m.setFilePath(stored.objectKey());
+                    m.setObjectKey(stored.objectKey());
+                    m.setMimeType(stored.contentType());
+                    m.setFileSize(stored.size());
+                    m.setStorageProvider("LOCAL_VPS");
+                    m.setStorageSha256(stored.sha256());
+                    m.setStorageSizeBytes(stored.size());
+                    m.setUploadStatus("AVAILABLE");
+                    m.setUploadedAt(LocalDateTime.now(ZoneOffset.UTC));
+                    m.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+                    m.setCapturedAt(LocalDateTime.ofInstant(when, ZoneOffset.UTC));
+                    m.setMediaSource(com.hsmibot.media.service.MediaRetentionPolicy.ROBOT_EVENT);
+                    m.setRetentionClass("UNKNOWN");
+                    com.hsmibot.media.service.MediaRetentionPolicy.refresh(m);
+                    m = mediaRepo.save(m);
+                    mediaId = m.getMediaId();
+                } catch (Exception ignored) {
+                    // Do not fail live ingest if media row creation encounters an issue
+                }
+            }
         }
 
         var event = new LiveRecognitionEvent();
@@ -226,6 +270,7 @@ public class LiveRecognitionIngestService {
         event.setEvidenceStorageKey(evidenceKey);
         event.setEvidenceContentType(evidenceType);
         event.setEvidenceSizeBytes(evidenceSize);
+        event.setMediaId(mediaId);
         event.setBboxJson(bboxJson);
         event.setModelFingerprint(modelFingerprint);
         event.setCameraTrackId(trackId);
@@ -240,18 +285,22 @@ public class LiveRecognitionIngestService {
             String dedupe = "live-unknown-episode:" + robotId + ":" + episodeKey;
             String cooldownSubject = subjectToken == null ? episodeKey : subjectToken;
             String cooldownKey = "live-unknown-person:" + robotId + ":" + cooldownSubject;
+            final Long evidenceMediaId = mediaId;
             try {
                 // A failed alert insert marks its transaction rollback-only; keep it out of the event's.
-                var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "UNKNOWN_PERSON", "WARNING",
+                com.hsmibot.alert.api.AlertDispatchResponse dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "UNKNOWN_PERSON", "WARNING",
                         "Phát hiện người lạ",
                         "Camera robot nhận diện khuôn mặt chưa có trong gallery.",
                         dedupe, cooldownKey,
-                        LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC)));
-                alertId = dispatch.alertId();
-                event.setAlertId(alertId);
-                if (episode != null) {
-                    episode.setAlertId(alertId);
-                    episodes.save(episode);
+                        LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
+                        evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
+                if (dispatch != null) {
+                    alertId = dispatch.alertId();
+                    event.setAlertId(alertId);
+                    if (episode != null) {
+                        episode.setAlertId(alertId);
+                        episodes.save(episode);
+                    }
                 }
             } catch (RuntimeException ignored) {
                 // Alert path must not drop the recognition event.
@@ -266,7 +315,8 @@ public class LiveRecognitionIngestService {
         data.put("subjectId", event.getSubjectId());
         data.put("displayName", event.getDisplayName() == null ? "" : event.getDisplayName());
         data.put("similarity", event.getSimilarity());
-        data.put("hasEvidence", evidenceKey != null);
+        data.put("hasEvidence", evidenceKey != null || mediaId != null);
+        data.put("mediaId", mediaId);
         data.put("capturedAt", event.getCapturedAt().toString());
         data.put("alertId", alertId);
         data.put("episodeId", episode == null ? null : episode.getLiveRecognitionEpisodeId());

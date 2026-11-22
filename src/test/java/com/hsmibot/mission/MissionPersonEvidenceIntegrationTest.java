@@ -58,7 +58,7 @@ class MissionPersonEvidenceIntegrationTest {
  @Autowired RobotRepository robots; @Autowired MapRepository maps;
  @Autowired WorkflowRepository workflows; @Autowired WorkflowTaskRepository tasks; @Autowired TaskStepRepository definitions;
  @Autowired GatewayCommandRepository commands; @Autowired MissionEventRepository events; @Autowired com.hsmibot.media.repository.MediaRepository media;
- @Autowired AlertRepository alerts; @Autowired FaceProfileRepository profiles; @Autowired FaceImageRepository faceImages;
+ @Autowired AlertRepository alerts; @Autowired com.hsmibot.alert.repository.AlertEvidenceRepository evidenceRepo; @Autowired FaceProfileRepository profiles; @Autowired FaceImageRepository faceImages;
  @Autowired FaceEmbeddingRepository embeddings; @Autowired com.hsmibot.mission.repository.MissionStepRepository missionSteps;
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired MqttCancelPublisher cancels; @Autowired JsonMapper json;
@@ -279,6 +279,10 @@ class MissionPersonEvidenceIntegrationTest {
   assertThat(out.path("recognition_status").asText()).isEqualTo("UNKNOWN");assertThat(out.path("unknown_person").asBoolean()).isTrue();
   retained(ids[0],"UNKNOWN",14);
   assertThat(step(id,"Báo người lạ").status()).isEqualTo("COMPLETED");assertThat(alerts.count()).isEqualTo(alertsBefore+1);
+  var alertCreated = alerts.findAll().stream().filter(a -> "UNKNOWN_PERSON".equals(a.getAlertType())).reduce((first, second) -> second).orElseThrow();
+  var alertEvidence = evidenceRepo.findByAlertAlertIdOrderBySortOrderAsc(alertCreated.getAlertId());
+  assertThat(alertEvidence).hasSize(1);
+  assertThat(alertEvidence.get(0).getMedia().getMediaId()).isEqualTo(ids[0]);
   assertThat(missionStatus(id)).isEqualTo("COMPLETED");
  }
 
