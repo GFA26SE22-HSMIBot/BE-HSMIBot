@@ -46,6 +46,7 @@ public class MissionExecutionService {
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.workflow.mqtt.MqttMediaCoordinator> mediaCoordinator;
  private final com.hsmibot.mission.route.MissionRoutePlanner routes;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry;
+ private final org.springframework.context.ApplicationEventPublisher events;
  /** Robot limits for one WORKFLOW message (full_protocol): 32 commands, 32768 bytes; headroom for the envelope. */
  /** The broker drops any message above 4096 bytes (message_size_limit, ops/mqtt/broker/mosquitto.conf) and disconnects
   * the publisher, so one WORKFLOW message (wrapper included) must stay under it; the rest goes in the next batch. */
@@ -357,6 +358,11 @@ public class MissionExecutionService {
   if("COMPLETED".equals(status)){settleTasks(m);safety.onMissionCompleted(m);releaseQueue(m.getRobot().getRobotId());return;}
   for(var t:tasks.findByMissionMissionIdOrderBySequenceNo(m.getMissionId()))if(!STEP_DONE.contains(t.getStatus())){t.setStatus(status);t.setCompletedAt(now());}
   releaseQueue(m.getRobot().getRobotId());
+  if("FAILED".equals(status)&&message!=null&&com.hsmibot.workflow.mqtt.MqttContract.NAVIGATION_OBSTACLE_ERRORS.contains(message)){
+   Long stepId=steps.ordered(m.getMissionId()).stream().filter(x->"FAILED".equals(x.getStatus())&&message.equals(x.getErrorMessage()))
+     .map(MissionStep::getMissionStepId).findFirst().orElse(null);
+   events.publishEvent(new MissionNavigationFailedEvent(m.getMissionId(),stepId,message));
+  }
  }
  @Transactional(readOnly=true) public com.hsmibot.mission.api.MissionDtos.View currentView(Long accountId,Long id){
   var m=missions.findById(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));control(accountId,m);
