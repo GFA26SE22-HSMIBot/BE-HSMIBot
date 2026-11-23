@@ -7,7 +7,7 @@ import org.springframework.data.repository.query.Param;
 import java.util.*;
 
 public interface WorkflowRepository extends JpaRepository<Workflow,Long> {
-    String USER_VISIBLE = "(w.workflowType is null or w.workflowType<>'SYSTEM_DIRECT_GOAL')";
+    String USER_VISIBLE = "(w.workflowType is null or (w.workflowType<>'SYSTEM_DIRECT_GOAL' and w.workflowType<>'SYSTEM_RECOVERY_DOCK'))";
     @Query("select w from Workflow w where w.house.houseId=:houseId and w.status=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE and "+USER_VISIBLE)
     Page<Workflow> memberVisible(@Param("houseId") Long houseId,Pageable page);
     @Query("select count(w)>0 from Workflow w where w.house.houseId=:houseId and w.workflowId=:workflowId and w.status=com.hsmibot.workflow.entity.WorkflowStatus.ACTIVE and "+USER_VISIBLE)
