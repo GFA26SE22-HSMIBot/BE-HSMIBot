@@ -316,6 +316,23 @@ class MultiMapIntegrationTest {
   assertThat(maps.findByHouseHouseIdOrderByMapId(house)).extracting(RobotMap::getMapId).containsExactly(map1,map2);
  }
 
+ /** F0: already-Active Map may re-APPLY when live telemetry shows Robot drift. */
+ @Test void reApplyActiveMapWhenRobotReportsAnotherMap() throws Exception{
+  runningOn("map_one",SHA1);
+  as(owner,post(maps()+"/"+map1+"/activate")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_ALREADY_ACTIVE"));
+  runningOn("map_two",SHA2);
+  var resync=data(as(owner,post(maps()+"/"+map1+"/activate")).andExpect(status().isAccepted()));
+  assertThat(resync.path("pending").path("mapId").asLong()).isEqualTo(map1);
+  assertThat(lastOperation().path("params").path("name").asText()).isEqualTo("map_one");
+  assertThat(lastOperation().path("params").path("imageSha256").asText()).isEqualTo(SHA1);
+  telemetry(mode("NAVIGATION","ACTIVE","map_one",SHA1,resync.path("pending").path("requestId").asText(),"MAP_APPLIED"));
+  await(()->"CONFIRMED".equals(activation().path("pending").path("status").asText()));
+  assertThat(activation().path("consistent").asBoolean()).isTrue();
+  assertThat(active()).isEqualTo(map1);
+  runningOn("map_one",SHA1);
+  as(owner,post(maps()+"/"+map1+"/activate")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_ALREADY_ACTIVE"));
+ }
+
  /** F: every activation gate; failures and expiry keep the old Active Map. */
  @Test void activationGatesAndFailuresKeepTheActiveMap() throws Exception{
   runningOn("map_one",SHA1);

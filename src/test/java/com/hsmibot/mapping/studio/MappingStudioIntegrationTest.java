@@ -229,6 +229,17 @@ class MappingStudioIntegrationTest {
   post(owner,"/maps/apply","{\"name\":\"Bad\"}").andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("MAP_NAME_INVALID"));
   post(owner,"/maps/apply","{\"name\":\"not_in_house\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_NOT_FOUND"));
   post(owner,"/maps/apply","{\"name\":\"map_apartment_20261104\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_ALREADY_ACTIVE"));
+  // Active Map is apartment but Robot reports another stem: Apply again to resync.
+  mode(mode("NAVIGATION","ACTIVE","home_20261110",null,"[\"home_20261110\",\"map_apartment_20261104\"]"));
+  var resync=data(post(owner,"/maps/apply","{\"name\":\"map_apartment_20261104\"}").andExpect(status().isAccepted()));
+  assertThat(resync.path("operation").asText()).isEqualTo("APPLY_MAP");
+  assertThat(lastOperation().path("params").path("name").asText()).isEqualTo("map_apartment_20261104");
+  String resyncId=resync.path("requestId").asText();
+  // Settle the pending request (Robot refused) so a later Apply is not blocked by ACTIVATION_PENDING.
+  mode("{\"mode\":\"NAVIGATION\",\"state\":\"ACTIVE\",\"activeMap\":\"home_20261110\",\"previousMap\":null,"
+   +"\"maps\":[\"home_20261110\",\"map_apartment_20261104\"],\"lastRequestId\":\""+resyncId+"\",\"lastResult\":\"MAP_NOT_FOUND\",\"ageMs\":100}");
+  mode(NAVIGATION);
+  post(owner,"/maps/apply","{\"name\":\"map_apartment_20261104\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAP_ALREADY_ACTIVE"));
   post(owner,"/maps/rollback",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NO_PREVIOUS_MAP"));
   post(member,"/maps/rollback",null).andExpect(status().isForbidden());
   mode(MAPPING);
