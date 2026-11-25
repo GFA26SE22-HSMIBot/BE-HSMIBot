@@ -4,6 +4,7 @@ import com.hsmibot.alert.service.AlertDistributionService;
 import com.hsmibot.face.service.PrivateFaceStorage;
 import com.hsmibot.fire.live.dto.LiveFireDtos.EventView;
 import com.hsmibot.fire.live.dto.LiveFireDtos.IngestResponse;
+import com.hsmibot.fire.live.dto.LiveFireDtos.LifecycleUpdate;
 import com.hsmibot.fire.live.dto.LiveFireDtos.TrackBatch;
 import com.hsmibot.fire.live.dto.LiveFireDtos.TrackRelayResponse;
 import com.hsmibot.fire.live.entity.LiveFireEvent;
@@ -48,6 +49,7 @@ public class LiveFireIngestService {
     private final com.hsmibot.media.service.MediaUploadAdmission mediaAdmission;
     private final com.hsmibot.media.service.DurableMediaUploadService durableMedia;
     private final com.hsmibot.media.service.MediaUploadService mediaUploads;
+    private final com.hsmibot.environment.repository.EnvironmentEpisodeRepository environmentEpisodes;
 
     @Autowired
     public LiveFireIngestService(RobotRepository robots, LiveFireEventRepository events, PrivateFaceStorage storage,
@@ -58,6 +60,7 @@ public class LiveFireIngestService {
             com.hsmibot.media.service.DurableMediaUploadService durableMedia,
             com.hsmibot.media.service.MediaUploadService mediaUploads,
             PlatformTransactionManager transactionManager,
+            @Autowired(required = false) com.hsmibot.environment.repository.EnvironmentEpisodeRepository environmentEpisodes,
             @Value("${app.fire.live.alert-cooldown:PT120S}") Duration cooldown,
             @Value("${app.fire.live.alert-enabled:true}") boolean alertEnabled) {
         this.robots = robots;
@@ -71,6 +74,7 @@ public class LiveFireIngestService {
         this.mediaAdmission = mediaAdmission;
         this.durableMedia = durableMedia;
         this.mediaUploads = mediaUploads;
+        this.environmentEpisodes = environmentEpisodes;
         this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ofSeconds(120) : cooldown;
         this.alertEnabled = alertEnabled;
         this.alertTransaction = new TransactionTemplate(transactionManager);
@@ -90,8 +94,29 @@ public class LiveFireIngestService {
         data.put("modelVersion", batch.modelVersion());
         data.put("latencyMs", batch.latencyMs());
         data.put("tracks", batch.tracks());
+        if (batch.lifecycle() != null) data.put("lifecycle", batch.lifecycle());
+        if (batch.episodeId() != null) data.put("episodeId", batch.episodeId());
+        if (batch.srcWidth() != null) data.put("srcWidth", batch.srcWidth());
+        if (batch.srcHeight() != null) data.put("srcHeight", batch.srcHeight());
+        if (batch.tensorWidth() != null) data.put("tensorWidth", batch.tensorWidth());
+        if (batch.tensorHeight() != null) data.put("tensorHeight", batch.tensorHeight());
+        if (batch.inputMode() != null) data.put("inputMode", batch.inputMode());
+        boolean sensorHint = sensorHintActive(houseId, robotId);
+        data.put("sensorHint", sensorHint);
         realtime.recognition(houseId, robotId, "fire.tracks", data);
-        return new TrackRelayResponse(batch.tracks().size(), Instant.now());
+        return new TrackRelayResponse(batch.tracks().size(), Instant.now(), sensorHint);
+    }
+
+    private boolean sensorHintActive(Long houseId, Long robotId) {
+        if (environmentEpisodes == null) return false;
+        try {
+            return environmentEpisodes.findByHouseHouseIdAndRobotRobotIdOrderByMetric(houseId, robotId).stream()
+                    .anyMatch(ep -> com.hsmibot.environment.entity.EnvironmentEpisode.ACTIVE.equals(ep.getState())
+                            && ("SMOKE".equalsIgnoreCase(ep.getMetric())
+                            || "TEMPERATURE".equalsIgnoreCase(ep.getMetric())));
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private static void validateTrackBatch(TrackBatch batch) {
@@ -112,6 +137,15 @@ public class LiveFireIngestService {
     public IngestResponse ingest(Long robotId, String eventKey, String label, Double confidence,
             String bboxJson, String detectionsJson, String modelVersion, Integer latencyMs, Instant capturedAt,
             MultipartFile evidence) {
+        return ingest(robotId, eventKey, label, confidence, bboxJson, detectionsJson, modelVersion, latencyMs,
+                capturedAt, null, null, null, null, null, null, null, null, evidence, null);
+    }
+
+    public IngestResponse ingest(Long robotId, String eventKey, String label, Double confidence,
+            String bboxJson, String detectionsJson, String modelVersion, Integer latencyMs, Instant capturedAt,
+            Instant detectedAt, String frameId, String episodeId, String lifecycle,
+            Integer srcWidth, Integer srcHeight, Integer tensorWidth, Integer tensorHeight, String inputMode,
+            MultipartFile evidence, MultipartFile thumbnail) {
         if (eventKey == null || eventKey.isBlank() || eventKey.length() > 128) {
             throw error(400, "INVALID_REQUEST", "eventKey không hợp lệ.");
         }
@@ -128,7 +162,7 @@ public class LiveFireIngestService {
                 retryDurableMedia(robotId, e.getMediaId(), evidence);
             }
             if (e.getAlertId() == null) resumeFireAlert(robotId, e);
-            return new IngestResponse(e.getLiveFireEventId(), true, e.getLabel(), e.getAlertId());
+            return new IngestResponse(e.getLiveFireEventId(), true, e.getLabel(), e.getAlertId(), e.getLifecycle());
         }
         var robot = robots.findById(robotId)
                 .filter(r -> r.getHouse() != null)
@@ -168,6 +202,31 @@ public class LiveFireIngestService {
             }
         }
 
+        Long thumbnailMediaId = null;
+        if (thumbnail != null && !thumbnail.isEmpty() && mediaStorage != null && mediaRepo != null
+                && mediaAdmission != null && durableMedia != null) {
+            try {
+                var prepared = storage.prepare(thumbnail);
+                var tm = new com.hsmibot.media.entity.Media();
+                tm.setMediaType("IMAGE");
+                tm.setFileName("thumbnail.jpg");
+                tm.setMimeType(prepared.contentType());
+                tm.setFileSize((long) prepared.bytes().length);
+                tm.setUploadStatus("PENDING");
+                tm.setUploadAttempt(0);
+                tm.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
+                tm.setCapturedAt(LocalDateTime.ofInstant(when, ZoneOffset.UTC));
+                tm.setMediaSource(com.hsmibot.media.service.MediaRetentionPolicy.ROBOT_EVENT);
+                tm.setRetentionClass("FIRE");
+                thumbnailMediaId = mediaRepo.saveAndFlush(tm).getMediaId();
+                uploadDurably(robotId, thumbnailMediaId, "thumbnail.jpg", prepared.contentType(), prepared.bytes());
+            } catch (RuntimeException thumbErr) {
+                log.warn("Live fire thumbnail upload failed: {}", thumbErr.toString());
+                thumbnailMediaId = null;
+            }
+        }
+
+        String resolvedLifecycle = (lifecycle == null || lifecycle.isBlank()) ? "CONFIRMED" : lifecycle.trim();
         var event = new LiveFireEvent();
         event.setHouseId(houseId);
         event.setRobotId(robotId);
@@ -179,20 +238,32 @@ public class LiveFireIngestService {
         event.setEvidenceContentType(evidenceType);
         event.setEvidenceSizeBytes(evidenceSize);
         event.setMediaId(mediaId);
+        event.setThumbnailMediaId(thumbnailMediaId);
         event.setModelVersion(modelVersion);
         event.setLatencyMs(latencyMs);
         event.setCapturedAt(when);
+        event.setDetectedAt(detectedAt != null ? detectedAt : when);
         event.setCreatedAt(Instant.now());
+        event.setEpisodeId(episodeId);
+        event.setLifecycle(resolvedLifecycle);
+        event.setFrameId(frameId);
+        event.setSrcWidth(srcWidth);
+        event.setSrcHeight(srcHeight);
+        event.setTensorWidth(tensorWidth);
+        event.setTensorHeight(tensorHeight);
+        event.setInputMode(inputMode);
         try {
             events.saveAndFlush(event);
         } catch (org.springframework.dao.DataIntegrityViolationException duplicate) {
             if (mediaId != null) mediaRepo.deleteById(mediaId);
+            if (thumbnailMediaId != null) mediaRepo.deleteById(thumbnailMediaId);
             var winner = events.findByEventKey(eventKey.trim()).orElseThrow(() -> duplicate);
             if (winner.getMediaId() != null && evidence != null && !evidence.isEmpty()) {
                 retryDurableMedia(robotId, winner.getMediaId(), evidence);
             }
             if (winner.getAlertId() == null) resumeFireAlert(robotId, winner);
-            return new IngestResponse(winner.getLiveFireEventId(), true, winner.getLabel(), winner.getAlertId());
+            return new IngestResponse(winner.getLiveFireEventId(), true, winner.getLabel(), winner.getAlertId(),
+                    winner.getLifecycle());
         }
 
         if (mediaId != null) {
@@ -207,12 +278,21 @@ public class LiveFireIngestService {
 
         Long alertId = null;
         if (alertEnabled) {
+            boolean smoke = "smoke".equalsIgnoreCase(label.trim());
+            String alertType = smoke ? "SMOKE_DETECTED" : "FIRE_DETECTED";
+            String title = smoke ? "Phát hiện khói" : "Phát hiện cháy";
+            String body = smoke
+                    ? "Camera robot phát hiện dấu hiệu khói trên hình ảnh."
+                    : "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
+            String severity = smoke ? "WARNING" : "CRITICAL";
             String dedupe = "live-fire-event:" + robotId + ":" + eventKey.trim();
-            String cooldownKey = "live-fire:" + robotId + ":fire";
+            // Episode-scoped cooldown: new episodes are not blocked by another episode's key.
+            String episodePart = (episodeId == null || episodeId.isBlank()) ? "na" : episodeId.trim();
+            String cooldownKey = "live-fire:" + robotId + ":" + (smoke ? "smoke" : "fire") + ":" + episodePart;
             final Long evidenceMediaId = mediaId;
             try {
-                var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "FIRE_DETECTED",
-                        "CRITICAL", "Phát hiện cháy", "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.",
+                var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
+                        severity, title, body,
                         dedupe, cooldownKey, LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
                         evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
                 if (dispatch != null) {
@@ -234,11 +314,29 @@ public class LiveFireIngestService {
         data.put("latencyMs", event.getLatencyMs());
         data.put("hasEvidence", mediaId != null);
         data.put("mediaId", mediaId);
+        data.put("thumbnailMediaId", thumbnailMediaId);
         data.put("capturedAt", event.getCapturedAt().toString());
+        data.put("detectedAt", event.getDetectedAt() == null ? null : event.getDetectedAt().toString());
+        data.put("frameId", event.getFrameId());
+        data.put("episodeId", event.getEpisodeId());
+        data.put("lifecycle", event.getLifecycle());
         data.put("alertId", alertId);
         realtime.recognition(houseId, robotId, "fire.updated", data);
 
-        return new IngestResponse(event.getLiveFireEventId(), false, event.getLabel(), alertId);
+        return new IngestResponse(event.getLiveFireEventId(), false, event.getLabel(), alertId, resolvedLifecycle);
+    }
+
+    public void updateLifecycle(Long robotId, LifecycleUpdate update) {
+        var robot = robots.findById(robotId)
+                .filter(r -> r.getHouse() != null)
+                .orElseThrow(() -> error(404, "ROBOT_NOT_FOUND", "Không tìm thấy robot."));
+        Long houseId = robot.getHouse().getHouseId();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("episodeId", update.episodeId());
+        data.put("lifecycle", update.lifecycle());
+        data.put("label", update.label());
+        data.put("confidence", update.confidence());
+        realtime.recognition(houseId, robotId, "fire.lifecycle", data);
     }
 
     private record PreparedFireEvidence(byte[] bytes, String contentType, String mediaType, Integer durationSec) {}
@@ -302,11 +400,19 @@ public class LiveFireIngestService {
         var robot = robots.findById(robotId).filter(r -> r.getHouse() != null).orElse(null);
         if (robot == null || event.getMediaId() != null && mediaRepo.findById(event.getMediaId())
                 .filter(m -> "AVAILABLE".equals(m.getUploadStatus())).isEmpty()) return;
+        boolean smoke = event.getLabel() != null && "smoke".equalsIgnoreCase(event.getLabel());
+        String alertType = smoke ? "SMOKE_DETECTED" : "FIRE_DETECTED";
+        String title = smoke ? "Phát hiện khói" : "Phát hiện cháy";
+        String body = smoke
+                ? "Camera robot phát hiện dấu hiệu khói trên hình ảnh."
+                : "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
+        String severity = smoke ? "WARNING" : "CRITICAL";
         String dedupe = "live-fire-event:" + robotId + ":" + event.getEventKey();
-        String cooldownKey = "live-fire:" + robotId + ":fire";
+        String episodePart = event.getEpisodeId() == null || event.getEpisodeId().isBlank() ? "na" : event.getEpisodeId();
+        String cooldownKey = "live-fire:" + robotId + ":" + (smoke ? "smoke" : "fire") + ":" + episodePart;
         try {
-            var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "FIRE_DETECTED",
-                    "CRITICAL", "Phát hiện cháy", "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.",
+            var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
+                    severity, title, body,
                     dedupe, cooldownKey, LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),
                     event.getMediaId() == null ? List.of() : List.of(event.getMediaId())));
             if (dispatch != null) {

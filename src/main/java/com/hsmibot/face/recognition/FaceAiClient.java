@@ -44,7 +44,8 @@ public class FaceAiClient {
     private static final java.util.Set<String> ENROLLMENT_CODES = java.util.Set.of(
             "FACE_ENROLLMENT_COUNT", "FACE_IMAGE_INVALID", "FACE_COUNT_INVALID", "FACE_DET_SCORE_LOW",
             "FACE_TOO_SMALL", "FACE_BLURRY", "FACE_TOO_DARK", "FACE_OVEREXPOSED", "FACE_LANDMARKS_INVALID", "FACE_NOT_FRONTAL",
-            "FACE_ANGLE_MISSING", "FACE_IDENTITY_MISMATCH", "FACE_DUPLICATE", "FACE_EMBEDDING_INVALID");
+            "FACE_ANGLE_MISSING", "FACE_ANGLE_TOO_SMALL", "FACE_ANGLE_TOO_LARGE", "FACE_ANGLE_WRONG_SIDE",
+            "FACE_IDENTITY_MISMATCH", "FACE_DUPLICATE", "FACE_EMBEDDING_INVALID");
     /** The service is not configured, unreachable or answered outside its contract; never an identity result. */
     public static class UnavailableException extends RuntimeException {
         public UnavailableException(String code) { super(code); }

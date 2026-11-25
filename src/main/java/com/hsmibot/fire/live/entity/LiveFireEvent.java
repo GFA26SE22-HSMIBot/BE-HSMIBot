@@ -21,9 +21,19 @@ public class LiveFireEvent {
     @Column(name = "evidence_content_type", length = 32) private String evidenceContentType;
     @Column(name = "evidence_size_bytes") private Long evidenceSizeBytes;
     @Column(name = "media_id") private Long mediaId;
+    @Column(name = "thumbnail_media_id") private Long thumbnailMediaId;
     @Column(name = "alert_id") private Long alertId;
     @Column(name = "model_version", length = 128) private String modelVersion;
     @Column(name = "latency_ms") private Integer latencyMs;
     @Column(name = "captured_at", nullable = false) private Instant capturedAt;
+    @Column(name = "detected_at") private Instant detectedAt;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
+    @Column(name = "episode_id", length = 64) private String episodeId;
+    @Column(name = "lifecycle", length = 16) private String lifecycle;
+    @Column(name = "frame_id", length = 64) private String frameId;
+    @Column(name = "src_width") private Integer srcWidth;
+    @Column(name = "src_height") private Integer srcHeight;
+    @Column(name = "tensor_width") private Integer tensorWidth;
+    @Column(name = "tensor_height") private Integer tensorHeight;
+    @Column(name = "input_mode", length = 16) private String inputMode;
 }
