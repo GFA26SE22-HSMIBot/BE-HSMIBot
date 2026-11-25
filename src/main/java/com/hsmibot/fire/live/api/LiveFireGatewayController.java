@@ -101,6 +101,23 @@ public class LiveFireGatewayController {
                 inputMode, evidence, thumbnail));
     }
 
+    @Operation(operationId = "attachLiveFireVideo",
+            summary = "Gắn MP4 bất đồng bộ vào sự kiện đã ingest JPEG-first (không tạo alert mới)")
+    @PostMapping(value = "/events/video", consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = "application/json")
+    public ApiResponse<IngestResponse> attachVideo(
+            @PathVariable Long robotId,
+            @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key,
+            @RequestPart(value = "eventKey", required = false) String eventKey,
+            @RequestPart(value = "eventId", required = false) String eventId,
+            @RequestPart("evidence") MultipartFile evidence) {
+        credentials.validateKey(key);
+        Long id = null;
+        if (eventId != null && !eventId.isBlank()) {
+            try { id = Long.valueOf(eventId.trim()); } catch (NumberFormatException ignored) { id = null; }
+        }
+        return ApiResponse.of(service.attachVideo(robotId, eventKey, id, evidence));
+    }
+
     @Schema(name = "LiveFireIngestEnvelope")
     public record IngestEnvelope(IngestResponse data) {}
 
