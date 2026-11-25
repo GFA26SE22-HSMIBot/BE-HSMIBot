@@ -138,7 +138,7 @@ public class LiveFireIngestService {
             String bboxJson, String detectionsJson, String modelVersion, Integer latencyMs, Instant capturedAt,
             MultipartFile evidence) {
         return ingest(robotId, eventKey, label, confidence, bboxJson, detectionsJson, modelVersion, latencyMs,
-                capturedAt, null, null, null, null, null, null, null, null, evidence, null);
+                capturedAt, null, null, null, null, null, null, null, null, null, evidence, null);
     }
 
     public IngestResponse ingest(Long robotId, String eventKey, String label, Double confidence,
