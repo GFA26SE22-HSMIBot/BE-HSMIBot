@@ -16,15 +16,18 @@ public record AlertEvidenceItem(
         @Schema(example = "48210") Long fileSizeBytes,
         @Schema(example = "/api/media/101/thumbnail") String thumbnailUrl,
         @Schema(example = "/api/media/101/content") String contentUrl,
-        @Schema(example = "2026-11-22T10:15:28Z") LocalDateTime capturedAt
+        @Schema(example = "2026-11-22T10:15:28Z") LocalDateTime capturedAt,
+        @Schema(example = "PENDING", allowableValues = {"PENDING", "UPLOADING", "AVAILABLE", "FAILED", "MISSING", "DELETED"})
+        String uploadStatus
 ) {
     public static AlertEvidenceItem from(AlertEvidence ae) {
         if (ae == null || ae.getMedia() == null) return null;
         Media m = ae.getMedia();
         Long id = m.getMediaId();
         boolean isImage = "IMAGE".equalsIgnoreCase(m.getMediaType());
-        String thumb = isImage ? "/api/media/" + id + "/thumbnail" : null;
-        String content = "/api/media/" + id + "/content";
+        boolean ready = "AVAILABLE".equalsIgnoreCase(m.getUploadStatus());
+        String thumb = isImage && ready ? "/api/media/" + id + "/thumbnail" : null;
+        String content = ready ? "/api/media/" + id + "/content" : null;
         return new AlertEvidenceItem(
                 id,
                 m.getMediaType(),
@@ -34,7 +37,8 @@ public record AlertEvidenceItem(
                 m.getFileSize(),
                 thumb,
                 content,
-                m.getCapturedAt() != null ? m.getCapturedAt() : m.getCreatedAt()
+                m.getCapturedAt() != null ? m.getCapturedAt() : m.getCreatedAt(),
+                m.getUploadStatus() == null ? "PENDING" : m.getUploadStatus()
         );
     }
 }

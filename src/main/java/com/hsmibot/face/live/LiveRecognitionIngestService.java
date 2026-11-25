@@ -246,6 +246,8 @@ public class LiveRecognitionIngestService {
             preparedEvidence = storage.prepare(evidence);
             evidenceType = preparedEvidence.contentType();
             evidenceSize = (long) preparedEvidence.bytes().length;
+            // Durable private copy survives BE restart even if Media upload is still PENDING.
+            evidenceKey = storage.writeLiveEvidence(preparedEvidence, houseId);
             if (mediaStorage != null && mediaRepo != null && mediaAdmission!=null && durableMedia!=null) {
                 var m = new com.hsmibot.media.entity.Media();
                 m.setMediaType("IMAGE");m.setFileName(evidence.getOriginalFilename());m.setMimeType(evidenceType);
@@ -291,11 +293,7 @@ public class LiveRecognitionIngestService {
             return new IngestResponse(winner.getLiveRecognitionEventId(),true,winner.getStatus(),winner.getAlertId());
         }
 
-        if(mediaId!=null) {
-            if(mediaAdmission==null || durableMedia==null)throw new IllegalStateException("Durable Media ingestion is not configured");
-            uploadDurably(robotId,mediaId,evidence.getOriginalFilename(),evidenceType,preparedEvidence.bytes());
-        }
-
+        // Alert-first: persist event + PENDING media, dispatch alert, then upload async/best-effort.
         Long alertId = null;
         if (alertOnUnknown && "UNKNOWN".equals(status) && (episode == null || newEpisode)) {
             String episodeKey = episode == null ? eventKey.trim() : String.valueOf(episode.getLiveRecognitionEpisodeId());
@@ -335,12 +333,24 @@ public class LiveRecognitionIngestService {
         data.put("displayName", event.getDisplayName() == null ? "" : event.getDisplayName());
         data.put("similarity", event.getSimilarity());
         data.put("hasEvidence", evidenceKey != null || mediaId != null);
+        data.put("evidencePending", mediaId != null);
         data.put("mediaId", mediaId);
         data.put("capturedAt", event.getCapturedAt().toString());
         data.put("alertId", alertId);
         data.put("episodeId", episode == null ? null : episode.getLiveRecognitionEpisodeId());
         data.put("trackId", trackId);
         realtime.recognition(houseId, robotId, "recognition.updated", data);
+
+        if (mediaId != null && preparedEvidence != null) {
+            if (mediaAdmission == null || durableMedia == null) {
+                throw new IllegalStateException("Durable Media ingestion is not configured");
+            }
+            try {
+                uploadDurably(robotId, mediaId, evidence.getOriginalFilename(), evidenceType, preparedEvidence.bytes());
+            } catch (RuntimeException uploadErr) {
+                log.warn("Live recognition evidence upload deferred (mediaId={}): {}", mediaId, uploadErr.toString());
+            }
+        }
 
         return new IngestResponse(event.getLiveRecognitionEventId(), false, event.getStatus(), alertId);
     }
@@ -365,8 +375,8 @@ public class LiveRecognitionIngestService {
     private void resumeUnknownAlert(long robotId,LiveRecognitionEvent event) {
         if(!alertOnUnknown)return;
         var robot=robots.findById(robotId).filter(r->r.getHouse()!=null).orElse(null);
-        if(robot==null || event.getMediaId()!=null && mediaRepo.findById(event.getMediaId())
-                .filter(m->"AVAILABLE".equals(m.getUploadStatus())).isEmpty())return;
+        // Alert-first: resume does not wait for Media AVAILABLE — PENDING/FAILED evidence is fine.
+        if(robot==null)return;
         var episode=event.getLiveRecognitionEpisodeId()==null?null:episodes.findById(event.getLiveRecognitionEpisodeId()).orElse(null);
         String episodeKey=episode==null?event.getEventKey():String.valueOf(episode.getLiveRecognitionEpisodeId());
         String dedupe="live-unknown-episode:"+robotId+":"+episodeKey;

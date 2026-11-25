@@ -61,12 +61,15 @@ public class MediaUploadRecovery implements ApplicationRunner {
             log.error("Media upload admission remains closed: {} legacy upload intent(s) require manual reconciliation",legacyPending);
             return;
         }
+        // FINALIZED ledger rows are already durable; spool/staging cleanup belongs to the
+        // bounded @Scheduled retry. Re-walking every FINALIZED row here blocks ApplicationReady
+        // (readiness stays OUT_OF_SERVICE) once the table grows past a few dozen rows.
         List<Pending> pending=jdbc.query("""
                 select media_id,operation_id,generation,attempt_token,staging_token,operation_type,object_key,status,
                        expected_size,expected_sha256,content_type,device_id,inode,mount_identity
                 from media_storage_operation
-                where (operation_type='UPLOAD' and status in ('RECEIVING','PREPARED','FINALIZED','CONFLICT'))
-                   or (operation_type='DELETE' and status in ('DELETE_PREPARED','FINALIZED','CONFLICT'))
+                where (operation_type='UPLOAD' and status in ('RECEIVING','PREPARED','CONFLICT'))
+                   or (operation_type='DELETE' and status in ('DELETE_PREPARED','CONFLICT'))
                 order by media_id,generation
                 """,(rs,row)->new Pending(rs.getLong("media_id"),rs.getObject("operation_id",UUID.class),
                 rs.getLong("generation"),rs.getObject("attempt_token",UUID.class),rs.getObject("staging_token",UUID.class),

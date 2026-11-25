@@ -209,15 +209,19 @@ public class LiveFireIngestService {
         }
 
         Long thumbnailMediaId = null;
+        byte[] thumbnailBytes = null;
+        String thumbnailType = null;
         if (thumbnail != null && !thumbnail.isEmpty() && mediaStorage != null && mediaRepo != null
                 && mediaAdmission != null && durableMedia != null) {
             try {
                 var prepared = storage.prepare(thumbnail);
+                thumbnailBytes = prepared.bytes();
+                thumbnailType = prepared.contentType();
                 var tm = new com.hsmibot.media.entity.Media();
                 tm.setMediaType("IMAGE");
                 tm.setFileName("thumbnail.jpg");
-                tm.setMimeType(prepared.contentType());
-                tm.setFileSize((long) prepared.bytes().length);
+                tm.setMimeType(thumbnailType);
+                tm.setFileSize((long) thumbnailBytes.length);
                 tm.setUploadStatus("PENDING");
                 tm.setUploadAttempt(0);
                 tm.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
@@ -225,10 +229,10 @@ public class LiveFireIngestService {
                 tm.setMediaSource(com.hsmibot.media.service.MediaRetentionPolicy.ROBOT_EVENT);
                 tm.setRetentionClass("FIRE");
                 thumbnailMediaId = mediaRepo.saveAndFlush(tm).getMediaId();
-                uploadDurably(robotId, thumbnailMediaId, "thumbnail.jpg", prepared.contentType(), prepared.bytes());
             } catch (RuntimeException thumbErr) {
-                log.warn("Live fire thumbnail upload failed: {}", thumbErr.toString());
+                log.warn("Live fire thumbnail prepare failed: {}", thumbErr.toString());
                 thumbnailMediaId = null;
+                thumbnailBytes = null;
             }
         }
 
@@ -272,16 +276,7 @@ public class LiveFireIngestService {
                     winner.getLifecycle());
         }
 
-        if (mediaId != null) {
-            if (mediaAdmission == null || durableMedia == null) {
-                throw new IllegalStateException("Durable Media ingestion is not configured");
-            }
-            String filename = evidence.getOriginalFilename() != null && !evidence.getOriginalFilename().isBlank()
-                    ? evidence.getOriginalFilename()
-                    : ("VIDEO".equals(mediaType) ? "evidence.mp4" : "evidence.jpg");
-            uploadDurably(robotId, mediaId, filename, evidenceType, evidenceBytes);
-        }
-
+        // Alert-first: event + PENDING media are durable before STOMP; upload must not gate the alert.
         Long alertId = null;
         if (alertEnabled) {
             boolean smoke = "smoke".equalsIgnoreCase(label.trim());
@@ -292,9 +287,7 @@ public class LiveFireIngestService {
                     : "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
             String severity = smoke ? "WARNING" : "CRITICAL";
             String dedupe = "live-fire-event:" + robotId + ":" + eventKey.trim();
-            // Episode-scoped cooldown: new episodes are not blocked by another episode's key.
-            String episodePart = (episodeId == null || episodeId.isBlank()) ? "na" : episodeId.trim();
-            String cooldownKey = "live-fire:" + robotId + ":" + (smoke ? "smoke" : "fire") + ":" + episodePart;
+            String cooldownKey = fireCooldownKey(robotId, smoke, episodeId, eventKey.trim());
             final Long evidenceMediaId = mediaId;
             try {
                 var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
@@ -319,6 +312,7 @@ public class LiveFireIngestService {
         data.put("modelVersion", event.getModelVersion() == null ? "" : event.getModelVersion());
         data.put("latencyMs", event.getLatencyMs());
         data.put("hasEvidence", mediaId != null);
+        data.put("evidencePending", mediaId != null);
         data.put("mediaId", mediaId);
         data.put("thumbnailMediaId", thumbnailMediaId);
         data.put("capturedAt", event.getCapturedAt().toString());
@@ -328,6 +322,27 @@ public class LiveFireIngestService {
         data.put("lifecycle", event.getLifecycle());
         data.put("alertId", alertId);
         realtime.recognition(houseId, robotId, "fire.updated", data);
+
+        if (mediaId != null && evidenceBytes != null) {
+            if (mediaAdmission == null || durableMedia == null) {
+                throw new IllegalStateException("Durable Media ingestion is not configured");
+            }
+            String filename = evidence.getOriginalFilename() != null && !evidence.getOriginalFilename().isBlank()
+                    ? evidence.getOriginalFilename()
+                    : ("VIDEO".equals(mediaType) ? "evidence.mp4" : "evidence.jpg");
+            try {
+                uploadDurably(robotId, mediaId, filename, evidenceType, evidenceBytes);
+            } catch (RuntimeException uploadErr) {
+                log.warn("Live fire evidence upload deferred (mediaId={}): {}", mediaId, uploadErr.toString());
+            }
+        }
+        if (thumbnailMediaId != null && thumbnailBytes != null && thumbnailType != null) {
+            try {
+                uploadDurably(robotId, thumbnailMediaId, "thumbnail.jpg", thumbnailType, thumbnailBytes);
+            } catch (RuntimeException thumbErr) {
+                log.warn("Live fire thumbnail upload deferred (mediaId={}): {}", thumbnailMediaId, thumbErr.toString());
+            }
+        }
 
         return new IngestResponse(event.getLiveFireEventId(), false, event.getLabel(), alertId, resolvedLifecycle);
     }
@@ -482,11 +497,19 @@ public class LiveFireIngestService {
         }
     }
 
+    /** Episode-scoped cooldown; never a shared ":na" bucket when episodeId is missing. */
+    static String fireCooldownKey(long robotId, boolean smoke, String episodeId, String eventKey) {
+        String episodePart = (episodeId != null && !episodeId.isBlank())
+                ? episodeId.trim()
+                : ("ek:" + (eventKey == null ? "" : eventKey.trim()));
+        return "live-fire:" + robotId + ":" + (smoke ? "smoke" : "fire") + ":" + episodePart;
+    }
+
     private void resumeFireAlert(long robotId, LiveFireEvent event) {
         if (!alertEnabled) return;
         var robot = robots.findById(robotId).filter(r -> r.getHouse() != null).orElse(null);
-        if (robot == null || event.getMediaId() != null && mediaRepo.findById(event.getMediaId())
-                .filter(m -> "AVAILABLE".equals(m.getUploadStatus())).isEmpty()) return;
+        // Alert-first: do not gate resume on Media AVAILABLE.
+        if (robot == null) return;
         boolean smoke = event.getLabel() != null && "smoke".equalsIgnoreCase(event.getLabel());
         String alertType = smoke ? "SMOKE_DETECTED" : "FIRE_DETECTED";
         String title = smoke ? "Phát hiện khói" : "Phát hiện cháy";
@@ -495,8 +518,7 @@ public class LiveFireIngestService {
                 : "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
         String severity = smoke ? "WARNING" : "CRITICAL";
         String dedupe = "live-fire-event:" + robotId + ":" + event.getEventKey();
-        String episodePart = event.getEpisodeId() == null || event.getEpisodeId().isBlank() ? "na" : event.getEpisodeId();
-        String cooldownKey = "live-fire:" + robotId + ":" + (smoke ? "smoke" : "fire") + ":" + episodePart;
+        String cooldownKey = fireCooldownKey(robotId, smoke, event.getEpisodeId(), event.getEventKey());
         try {
             var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
                     severity, title, body,
