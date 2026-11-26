@@ -33,12 +33,24 @@ public class DurableMediaUploadService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final long maxBytes;
+    private final com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents;
+    private final com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DurableMediaUploadService(MediaRepository media,MediaStorage storage,MediaOperationLock mutex,
+            MediaStorageOperationTransitions transitions,MediaUploadFinalizer finalizer,JdbcTemplate jdbc,
+            PlatformTransactionManager manager,@Value("${app.media.max-size:26214400}") long maxBytes,
+            com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+            com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents){
+        this.media=media;this.storage=storage;this.mutex=mutex;this.transitions=transitions;this.finalizer=finalizer;
+        this.jdbc=jdbc;this.transaction=new TransactionTemplate(manager);this.maxBytes=maxBytes;
+        this.liveEvents=liveEvents;this.liveFireEvents=liveFireEvents;
+    }
 
     public DurableMediaUploadService(MediaRepository media,MediaStorage storage,MediaOperationLock mutex,
             MediaStorageOperationTransitions transitions,MediaUploadFinalizer finalizer,JdbcTemplate jdbc,
-            PlatformTransactionManager manager,@Value("${app.media.max-size:26214400}") long maxBytes){
-        this.media=media;this.storage=storage;this.mutex=mutex;this.transitions=transitions;this.finalizer=finalizer;
-        this.jdbc=jdbc;this.transaction=new TransactionTemplate(manager);this.maxBytes=maxBytes;
+            PlatformTransactionManager manager,long maxBytes){
+        this(media,storage,mutex,transitions,finalizer,jdbc,manager,maxBytes,null,null);
     }
 
     public MediaResponse upload(long robotId,UploadAttemptContext attempt,MultipartFile file) {
@@ -176,7 +188,7 @@ public class DurableMediaUploadService {
 
     private Media validateOwner(long robotId,long mediaId,String type){
         Media row=media.lockById(mediaId).orElseThrow(()->error(HttpStatus.NOT_FOUND,"MEDIA_NOT_FOUND"));
-        MediaOwnershipValidator.requireRobotHouse(row,robotId);
+        MediaOwnershipValidator.requireRobotHouse(row,robotId,liveEvents,liveFireEvents);
         if(row.getCaptureRequest()!=null && !Objects.equals(row.getCaptureRequest().getLocalMimeType(),type))
             throw error(HttpStatus.BAD_REQUEST,"MEDIA_TYPE_MISMATCH");
         if("DELETED".equals(row.getUploadStatus()))throw error(HttpStatus.CONFLICT,"MEDIA_DELETED");

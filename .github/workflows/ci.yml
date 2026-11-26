@@ -52,4 +52,212 @@ jobs:
       - name: Build and test
         run: |
           chmod +x mvnw
-          ./mvnw -B test
+          ./mvnw -B -ntp test
+
+  # Tier 1 of the PostgreSQL integration suite: the Flyway migration classes. H2 cannot validate
+  # these -- dialect, constraints, indexes and the migration history table all behave differently
+  # -- and `deploy_backend.py` runs `flyway migrate` against real PostgreSQL on the VPS, so this is
+  # the tier that guards the riskiest step of a deployment. 452 of 1083 tests had never run
+  # anywhere; this is the slice that earns its minutes first.
+  #
+  # These classes were written against a developer's local server, and running them for the first
+  # time (run 44017552826) showed exactly what they assume. They are not incidental details: each
+  # one is a deliberate safety assertion in the test, so the job is configured to satisfy them
+  # rather than the tests changed to accept this job.
+  #   * every class asserts `rolsuper` is false -- migrations must never run as a superuser;
+  #   * four classes pin their own disposable database name and refuse any other;
+  #   * IsolatedPostgresSchemaValidationTest connects as `lab` with ddl-auto=validate and Flyway
+  #     disabled, so flyway_full_test has to be migrated before it runs;
+  #   * PostgresMissionMigrationTest hard-codes the role `hau`, and it and
+  #     PostgresFaceGalleryAckMigrationTest hard-code an empty password, which is why this
+  #     loopback-only throwaway container uses trust authentication.
+  #
+  # All nine classes, 34 tests, required. Running them for the first time (runs 44017552826 and
+  # 44018510467) found pre-existing defects in five; every one was a test pinned to a snapshot of a
+  # migration chain that has since moved, not a defect in the migrations themselves. Each was fixed
+  # at its root rather than excluded, and no assertion was dropped or loosened:
+  #   * PostgresMqttMigrationTest -- read migration filenames as Flyway versions, so V17.1 no longer
+  #     throws NumberFormatException; referenced the core workflow seed at V44, where the repair
+  #     series moved it from V39; pinned the V39-era fixture at V44, the last version where the
+  #     workflow runtime still exists; and asserted the V17.1 repair instead of the breakage it cured.
+  #   * PostgresZoneEndpointMigrationIntegrationTest, PostgresEnvironmentMigrationTest -- asserted the
+  #     chain head as a literal ("55", "59"). They now assert the repository's actual head, so the
+  #     V51-V55 and V59 contracts are checked against the schema as it ships today.
+  #   * LegacySchemaMigrationTest, PostgresMissionMigrationTest -- assumed account and mission were
+  #     otherwise empty, which stopped being true when V47 began seeding demo data. They now name the
+  #     rows they own and additionally pin the V47 seed itself, which is stricter than counting rows.
+  #     The retained rows were verified to be the intended seed: three USER accounts, no ADMIN, no
+  #     orphan or duplicate. PostgresMissionMigrationTest also named the V45 archive schema by its
+  #     pre-renumbering name, so it asserted against a schema that never existed and leaked the real
+  #     one on every run.
+  # NOT run here: Tier 2, the concurrency classes; Tier 3, the seventeen classes that re-run their
+  # H2 suites on PostgreSQL; the ext4/ENOSPC tests; the long-lock-timeout and robot-agent opt-ins.
+  backend-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # Pinned to the production major version. Every database here is a throwaway for this job.
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: flyway_full_test
+          # Trust authentication, because two classes hard-code an empty password in their source.
+          # Safe here and only here: the container is reachable on loopback inside one ephemeral
+          # job, holds nothing but throwaway schemas, and the job carries no production credential.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        # 55440 because MISSION_MIGRATION_TEST_URL pins that port in its own JUnit gate regex.
+        ports: ['55440:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '55440'
+      PGUSER: postgres
+      # Every URL is loopback, on the pinned port, naming one of the disposable databases created
+      # below. The guard step re-checks all three properties before anything connects.
+      ISOLATED_SCHEMA_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
+      ISOLATED_SCHEMA_TEST_PASSWORD: trust-auth-ignores-this
+      PG_AUTH_TEST_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
+      PG_AUTH_TEST_USERNAME: hsmibot_ci
+      PG_AUTH_TEST_PASSWORD: trust-auth-ignores-this
+      ENV_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/hsmibot_env_migration_ci
+      ENV_MIGRATION_TEST_USERNAME: hsmibot_ci
+      ENV_MIGRATION_TEST_PASSWORD: trust-auth-ignores-this
+      MQTT_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/hsmibot_mqtt_integration_ci
+      MQTT_MIGRATION_TEST_USERNAME: hsmibot_ci
+      MQTT_MIGRATION_TEST_PASSWORD: trust-auth-ignores-this
+      GALLERY_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/hsmibot_gallery_test_ci
+      GALLERY_MIGRATION_TEST_USERNAME: hsmibot_ci
+      MISSION_MIGRATION_TEST_URL: jdbc:postgresql://127.0.0.1:55440/mission_migration_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # Refuses the job unless every configured URL is a loopback throwaway database on the pinned
+      # port, and unless the environment carries no production database variable at all -- the
+      # sixteen PG_AUTH_* classes fall back to those when their own are unset, and their JUnit gate
+      # is only `matches = ".+"`, so a non-empty URL proves nothing about where it points. Neither
+      # check implies the other, so both run before anything connects.
+      - name: Refuse any database that is not a loopback throwaway
+        run: |
+          python3 -B deploy/check-ci-database-env.py 55440             flyway_full_test hsmibot_env_migration_ci hsmibot_mqtt_integration_ci             hsmibot_gallery_test_ci mission_migration_ci
+
+      # The roles and databases the tests assert on. Every role is NOSUPERUSER on purpose: the
+      # tests refuse to migrate as a superuser, and that assertion is worth keeping.
+      - name: Create the disposable databases and non-superuser roles
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+          CREATE ROLE lab        LOGIN NOSUPERUSER CREATEDB;
+          CREATE ROLE hau        LOGIN NOSUPERUSER CREATEDB;
+          CREATE ROLE hsmibot_ci LOGIN NOSUPERUSER CREATEDB;
+          ALTER DATABASE flyway_full_test OWNER TO lab;
+          CREATE DATABASE hsmibot_env_migration_ci    OWNER hsmibot_ci;
+          CREATE DATABASE hsmibot_mqtt_integration_ci OWNER hsmibot_ci;
+          CREATE DATABASE hsmibot_gallery_test_ci     OWNER hsmibot_ci;
+          CREATE DATABASE mission_migration_ci        OWNER hau;
+          SQL
+          # CREATE SCHEMA needs CREATE on the *database*; the schema-level grant is not enough.
+          psql -v ON_ERROR_STOP=1 -d flyway_full_test \
+            -c 'GRANT CREATE ON DATABASE flyway_full_test TO hsmibot_ci, lab' \
+            -c 'GRANT CREATE, USAGE ON SCHEMA public TO hsmibot_ci, lab'
+          psql -At -d postgres -c "select rolname, rolsuper from pg_roles where rolname in ('lab','hau','hsmibot_ci')"
+
+      # IsolatedPostgresSchemaValidationTest runs Hibernate with ddl-auto=validate and Flyway
+      # switched off, so it validates an already-migrated database rather than building one.
+      - name: Migrate the validation database to the repository head
+        env:
+          FLYWAY_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
+          FLYWAY_USER: lab
+          FLYWAY_PASSWORD: trust-auth-ignores-this
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp flyway:migrate
+
+      - name: Tier 1 migration integration tests
+        run: |
+          # -Dtest makes Surefire fail when a named class does not exist, so a rename cannot
+          # quietly empty the tier. The manifest step below checks what actually ran.
+          rm -rf target/surefire-reports
+          time ./mvnw -B -ntp test -Dtest=IsolatedPostgresSchemaValidationTest,PostgresFaceGalleryAckMigrationTest,PostgresFinalMigrationIntegrationTest,PostgresMultiMapMigrationTest,PostgresMqttMigrationTest,PostgresZoneEndpointMigrationIntegrationTest,LegacySchemaMigrationTest,PostgresEnvironmentMigrationTest,PostgresMissionMigrationTest
+
+      # A gate whose variable is unset makes JUnit skip its tests in silence, which would turn this
+      # required tier into a green no-op: the same command without a database reports
+      # `Tests run: 34, Skipped: 34, BUILD SUCCESS`. A count alone would not catch a class that
+      # vanished either, so the manifest below names every class and the tests it must contribute.
+      # Adding a test to one of these classes is meant to fail here until the number is updated.
+      - name: Prove every Tier 1 class ran, with nothing skipped
+        run: |
+          set -euo pipefail
+          python3 - <<'CHECK'
+          import glob, sys, xml.etree.ElementTree as ET
+          MANIFEST = {
+              "IsolatedPostgresSchemaValidationTest": 16,
+              "LegacySchemaMigrationTest": 5,
+              "PostgresMqttMigrationTest": 4,
+              "PostgresEnvironmentMigrationTest": 2,
+              "PostgresFaceGalleryAckMigrationTest": 2,
+              "PostgresFinalMigrationIntegrationTest": 2,
+              "PostgresMissionMigrationTest": 1,
+              "PostgresMultiMapMigrationTest": 1,
+              "PostgresZoneEndpointMigrationIntegrationTest": 1,
+          }
+          seen, problems = {}, []
+          for path in glob.glob("target/surefire-reports/TEST-*.xml"):
+              suite = ET.parse(path).getroot()
+              name = suite.get("name", "").split(".")[-1]
+              seen[name] = int(suite.get("tests", 0))
+              for attribute in ("skipped", "failures", "errors"):
+                  if int(suite.get(attribute, 0)):
+                      problems.append("%s reported %s=%s" % (name, attribute, suite.get(attribute)))
+          for name, expected in sorted(MANIFEST.items()):
+              actual = seen.get(name)
+              if actual is None:
+                  problems.append("%s did not run at all" % name)
+              elif actual != expected:
+                  problems.append("%s ran %d tests, the manifest says %d" % (name, actual, expected))
+          for name in sorted(set(seen) - set(MANIFEST)):
+              problems.append("%s ran but is not in the manifest" % name)
+          print("TIER1 classes=%d/%d tests=%d/%d"
+                % (len(set(seen) & set(MANIFEST)), len(MANIFEST), sum(seen.values()), sum(MANIFEST.values())))
+          for name in sorted(MANIFEST):
+              print("  %-46s %s" % (name, seen.get(name, "MISSING")))
+          if problems:
+              sys.exit("TIER1=FAIL\n  " + "\n  ".join(problems))
+          CHECK
+
+  # The artifact the deployment gate trusts. It is produced only once every required job above has
+  # passed, so a tree can never be certified as tested while a required tier failed or was skipped.
+  # Deploy skips re-testing only when the tree it is about to ship is byte-identical to this one.
+  tested-tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [deploy-scripts, backend, backend-postgres]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+      - name: Record the tested source tree
+        run: |
+          set -euo pipefail
+          tree="$(git rev-parse HEAD^{tree})"
+          echo "$tree" > tested-tree.txt
+          echo "TESTED_TREE=$tree" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-tree-${{ env.TESTED_TREE }}
+          path: tested-tree.txt
+          retention-days: 5
+          if-no-files-found: error
+          # A re-run of the deployment workflow re-runs this job in the same run,
+          # where an existing artifact of the same name would otherwise conflict.
+          overwrite: true

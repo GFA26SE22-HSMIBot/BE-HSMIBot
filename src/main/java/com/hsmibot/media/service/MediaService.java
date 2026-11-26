@@ -37,16 +37,33 @@ public class MediaService {
     private final MediaStorageOperationRepository operations;
     private final MediaStorageOperationTransitions transitions;
     private final JdbcTemplate jdbc;
+    private final com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents;
+    private final com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents;
+    private final com.hsmibot.alert.repository.AlertEvidenceRepository alertEvidence;
     private final TransactionTemplate write;
     public MediaService(MediaRepository media, AlertRepository alerts, MissionEventRepository events,
                         com.hsmibot.house.service.HouseAccess access, com.hsmibot.house.service.HousePolicyService policies,
                         MediaStorage storage, MediaOperationLock operationLock, PlatformTransactionManager manager,
                         MediaUploadIntentRepository intents, MediaStorageOperationRepository operations,
                         MediaStorageOperationTransitions transitions, JdbcTemplate jdbc) {
+        this(media,alerts,events,access,policies,storage,operationLock,manager,intents,operations,transitions,jdbc,null,null,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public MediaService(MediaRepository media, AlertRepository alerts, MissionEventRepository events,
+                        com.hsmibot.house.service.HouseAccess access, com.hsmibot.house.service.HousePolicyService policies,
+                        MediaStorage storage, MediaOperationLock operationLock, PlatformTransactionManager manager,
+                        MediaUploadIntentRepository intents, MediaStorageOperationRepository operations,
+                        MediaStorageOperationTransitions transitions, JdbcTemplate jdbc,
+                        com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+                        com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents,
+                        com.hsmibot.alert.repository.AlertEvidenceRepository alertEvidence) {
         this.media=media;this.alerts=alerts;this.events=events;this.access=access;this.policies=policies;
         this.storage=storage;this.operationLock=operationLock;
         this.write=new TransactionTemplate(manager);this.intents=intents;this.operations=operations;
         this.transitions=transitions;this.jdbc=jdbc;
+        this.liveEvents=liveEvents;
+        this.liveFireEvents=liveFireEvents;
+        this.alertEvidence=alertEvidence;
     }
 
     private record DeletePlan(long mediaId, UUID operationId, long generation, UUID attemptToken,
@@ -64,10 +81,37 @@ public class MediaService {
         throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_HOUSE_UNRESOLVED","Không xác định được House của media.");
     }
     private void read(Long id,Long hid){policies.require(id,hid,com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);}
-    private Long owningHouse(Media m){return m.getCaptureRequest()!=null?m.getCaptureRequest().getHouse().getHouseId():
-        m.getMissionEvent()!=null?house(m.getMissionEvent().getMissionEventId()):alertHouse(m.getAlert().getAlertId());}
+    private Long owningHouse(Media m){
+        if(m.getCaptureRequest()!=null)return m.getCaptureRequest().getHouse().getHouseId();
+        if(m.getMissionEvent()!=null)return house(m.getMissionEvent().getMissionEventId());
+        if(m.getAlert()!=null)return alertHouse(m.getAlert().getAlertId());
+        if(liveEvents!=null) {
+            var house=liveEvents.findFirstByMediaId(m.getMediaId()).map(e->e.getHouseId()).orElse(null);
+            if(house!=null)return house;
+        }
+        if(liveFireEvents!=null) {
+            var house=liveFireEvents.findFirstByMediaId(m.getMediaId()).map(e->e.getHouseId()).orElse(null);
+            if(house!=null)return house;
+        }
+        throw new ResourceNotFoundException("Media not found");
+    }
 
-    @Transactional(readOnly=true) public List<MediaResponse> byAlert(Long accountId, Long alertId) { read(accountId,alertHouse(alertId)); return media.findByAlertAlertId(alertId).stream().map(MediaResponse::from).toList(); }
+    @Transactional(readOnly=true) public List<MediaResponse> byAlert(Long accountId, Long alertId) {
+        read(accountId, alertHouse(alertId));
+        // Phase-1 live alerts link media via alert_evidence (not media.alert_id FK).
+        java.util.LinkedHashMap<Long, MediaResponse> byId = new java.util.LinkedHashMap<>();
+        for (Media m : media.findByAlertAlertId(alertId)) {
+            byId.put(m.getMediaId(), MediaResponse.from(m));
+        }
+        if (alertEvidence != null) {
+            for (var link : alertEvidence.findByAlertAlertIdOrderBySortOrderAsc(alertId)) {
+                if (link.getMedia() == null) continue;
+                Long id = link.getMedia().getMediaId();
+                byId.putIfAbsent(id, MediaResponse.from(link.getMedia()));
+            }
+        }
+        return List.copyOf(byId.values());
+    }
     @Transactional(readOnly=true) public List<MediaResponse> byEvent(Long accountId, Long eventId) {
         read(accountId,house(eventId));
         return media.findByEventForAccount(eventId, accountId).stream().map(MediaResponse::from).toList();
@@ -94,7 +138,7 @@ public class MediaService {
         try {
             operationLock.withLock(id, () -> {
                 DeletePlan plan=write.execute(status->prepareDelete(accountId,id,false,LocalDateTime.now(ZoneOffset.UTC)));
-                if(plan!=null){awaitReaders(id);completeDelete(plan);}
+            if(plan!=null){awaitReaders(id);completeDelete(plan);}
                 return null;
             });
         } catch(UncheckedIOException e) {
@@ -137,7 +181,10 @@ public class MediaService {
     private DeletePlan prepareDelete(Long accountId,Long id,boolean retention,LocalDateTime now) {
         Media m=media.lockById(id).orElseThrow(()->new ResourceNotFoundException("Media not found"));
         if(retention) {
-            if(!MediaRetentionCleanup.eligible(m,now))return null;
+            boolean live=(liveEvents!=null && liveEvents.findFirstByMediaId(id).isPresent())
+                    || (liveFireEvents!=null && liveFireEvents.findFirstByMediaId(id).isPresent());
+            boolean linked=alertEvidence!=null && alertEvidence.countByMediaMediaId(id)>0;
+            if(!MediaRetentionCleanup.eligible(m,now,live,linked))return null;
         } else {
             Long hid=owningHouse(m);
             access.owner(accountId,hid);
@@ -161,6 +208,7 @@ public class MediaService {
             throw com.hsmibot.house.service.HouseAccess.error(410,"LEGACY_MEDIA_UNAVAILABLE","Media lịch sử chưa được chuyển sang VPS storage.");
         if(!"AVAILABLE".equals(m.getUploadStatus()) && !"MISSING".equals(m.getUploadStatus())) {
             m.setUploadStatus("DELETED");m.setDeletedAt(now);m.setStorageUrl(null);m.setUploadError(null);
+            if(alertEvidence!=null)alertEvidence.deleteByMediaMediaId(id);
             return null;
         }
         String key=m.getObjectKey();
@@ -231,8 +279,12 @@ public class MediaService {
             throw new UncheckedIOException(e);
         }
         var confirmed=new MediaStorage.DeleteEvidence(expectedObject,expected.deviceId(),expected.inode(),expected.mountIdentity());
-        Boolean finalized=write.execute(status->transitions.finalizeDelete(plan.mediaId(),plan.operationId(),
-                plan.generation(),plan.attemptToken(),confirmed,LocalDateTime.now(ZoneOffset.UTC)));
+        Boolean finalized=write.execute(status->{
+            boolean done=transitions.finalizeDelete(plan.mediaId(),plan.operationId(),plan.generation(),
+                    plan.attemptToken(),confirmed,LocalDateTime.now(ZoneOffset.UTC));
+            if(done && alertEvidence!=null)alertEvidence.deleteByMediaMediaId(plan.mediaId());
+            return done;
+        });
         if(!Boolean.TRUE.equals(finalized))
             throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_DELETE_FINALIZATION_PENDING","Media deletion is awaiting recovery.");
     }

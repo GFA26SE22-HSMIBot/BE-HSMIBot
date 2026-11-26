@@ -58,7 +58,11 @@ class FakeDeployment(deploy.Deployment):
         env_path.write_text("MAIL_PASSWORD=" + SECRET + "\n")
         env_path.chmod(0o600)
         c = {"state_dir": str(root), "backup_dir": str(root / "backups"), "env_file": str(env_path),
-             "backup_keep": 2, "allowed_config_sync_requests": [], "stability_seconds": 0}
+             "backup_keep": 2, "allowed_config_sync_requests": [], "stability_seconds": 0,
+             # Host-wide BuildKit lock, kept inside the fixture so the suite never touches
+             # /var/lock and never serialises against a real deployment.
+             "buildkit_lock_path": str(root / "buildkit.lock"),
+             "buildkit_lock_build_seconds": 0, "buildkit_lock_cache_seconds": 0}
         super().__init__(c, SHA)
         self.calls = []
         self.failure = failure
@@ -109,10 +113,10 @@ class FakeDeployment(deploy.Deployment):
     def docker(self, *args, **kwargs):
         self.calls.append(tuple(args))
         op = args[0]
-        if op == "build":
+        if args[:2] == ("buildx", "build"):
             if self.failure == "build":
                 raise deploy.DeployError("fake build failure")
-            return "build pass"
+            return "#8 CACHED\nbuild pass"
         if op == "update":
             self.containers[args[-1]]["HostConfig"]["RestartPolicy"]["Name"] = args[1].split("=", 1)[1]
         elif op == "stop":
@@ -136,6 +140,19 @@ class FakeDeployment(deploy.Deployment):
         elif args[:2] == ("image", "rm"):
             return self.fake_remove(self.images, args[-1], lambda i: len(i["RepoTags"]) > 1 or any(
                 c["Image"] == args[-1] for c in self.containers.values()))
+        elif args[:2] == ("system", "df"):
+            if self.failure == "system_df":
+                raise deploy.DeployError("Command failed: docker exit=1")
+            return "TYPE\tTOTAL\tACTIVE\tSIZE\tRECLAIMABLE\nImages\t4\t2\t900MB\t300MB\nBuild Cache\t12\t0\t1.5GB\t1.5GB\n"
+        elif args[:2] == ("buildx", "prune"):
+            if self.failure == "build_cache":
+                raise deploy.DeployError("Command failed: docker exit=1")
+            # Only the age pass fails, to prove the two passes succeed and fail independently.
+            if self.failure == "build_cache_age" and "--filter" in args:
+                raise deploy.DeployError("Command failed: docker exit=1")
+            if self.failure == "build_cache_ceiling" and any(a.startswith("--max-used-space=") for a in args):
+                raise deploy.DeployError("Command failed: docker exit=1")
+            return "ID\tRECLAIMABLE\tSIZE\nTotal:\t1.5GB\n"
         elif op == "rename":
             self.containers[args[1]]["Name"] = "/" + args[2]
         elif op == "logs":
@@ -176,7 +193,7 @@ class FakeDeployment(deploy.Deployment):
         result = {**copy.deepcopy(self.runtime), "history": copy.deepcopy(self.history)}
         if self.failure == "race" and self.old_stopped:
             result["pending_commands"] = 1
-        if self.failure == "busy_after_build" and any(call[0] == "build" for call in self.calls):
+        if self.failure == "busy_after_build" and any(call[:2] == ("buildx", "build") for call in self.calls):
             result["active_executions"] = 1
         if self.failure == "busy_at_cutover" and ("flyway", "migrate") in self.calls:
             result["pending_commands"] = 1
@@ -441,8 +458,9 @@ class LifecycleTests(unittest.TestCase):
             r, code, output = self.execute()
         self.assertEqual(code, 0)
         self.assertIn("DEPLOY_PREFLIGHT_ONLY=PASS", output)
-        self.assertEqual([c for c in r.calls if c[0] in ("build", "pg_dump", "stop", "create", "start", "update")]
-                         + [c for c in r.calls if c == ("flyway", "migrate")], [])
+        self.assertEqual([c for c in r.calls
+                          if c[:2] == ("buildx", "build") or c == ("flyway", "migrate")
+                          or c[0] in ("pg_dump", "stop", "create", "start", "update")], [])
         self.assertFalse((self.root / "active.json").exists())
 
     def test_duplicate_commit_does_no_build_backup_migrate_or_cutover(self):
@@ -486,9 +504,17 @@ def image(identifier, *tags, revision=None):
             "Config": {"Labels": {"org.opencontainers.image.revision": revision or tags[0].rpartition(":")[2]}}}
 
 
-class CleanupTests(unittest.TestCase):
-    """Automatic cleanup through the real execute()/cleanup() against the stateful fake Docker."""
+class CleanupHarness:
+    """Shared fixture for the cleanup and retention suites: a stateful fake Docker plus the
+    invariant that no deployment ever issues a broad or forced destructive command."""
     FORBIDDEN = {"prune", "-f", "--force", "-v", "--volumes", "volume", "system"}
+    # The only pruning calls the deployment may make: `buildx prune` against the BuildKit cache
+    # store, carrying exactly one of the two bounds and nothing else, after DEPLOY_SUCCESS. Each
+    # bound is a separate call because a single call carrying both cannot enforce the ceiling.
+    # Anything else -- a third argument, `--all`, an unbounded prune, a non-numeric bound -- stays
+    # banned by FORBIDDEN, which contains both "prune" and "--force".
+    CACHE_PRUNE = ("buildx", "prune", "--force")
+    CACHE_BOUNDS = (r"--filter\x00until=[0-9]+h", r"--max-used-space=[0-9]+")
 
     def runner(self, failure=None, compatible=True, **config):
         root = Path(tempfile.mkdtemp(dir=self.tmp.name))
@@ -512,6 +538,12 @@ class CleanupTests(unittest.TestCase):
 
     def assert_safe(self, r):
         for call in r.calls:
+            if tuple(call) == ("system", "df"):
+                continue  # read-only report; it cannot reclaim anything
+            if tuple(call[:3]) == self.CACHE_PRUNE:
+                bound = "\x00".join(call[3:])
+                self.assertTrue(any(re.fullmatch(shape, bound) for shape in self.CACHE_BOUNDS), call)
+                continue
             self.assertFalse(self.FORBIDDEN & set(call), call)
 
     def clean_after_success(self, r):
@@ -529,6 +561,9 @@ class CleanupTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+
+class CleanupTests(CleanupHarness, unittest.TestCase):
+    """Automatic cleanup through the real execute()/cleanup() against the stateful fake Docker."""
 
     def test_success_removes_obsolete_generations_and_their_images(self):
         r = self.runner()
@@ -1162,6 +1197,9 @@ class PreflightHarness(deploy.Deployment):
         self.containers, self.history, self.runtime, self.calls = containers, history, runtime, []
         self.pin_text = PIN_FILE.read_text()  # the tracked release pin unless a test replaces it
         self.files, self.policy, self.http_ok = ("V1__base.sql", "V53__endpoint_zone_order.sql"), {}, True
+        # Where `<image>:<sha>` resolves. None means the running Backend's own image, which is the
+        # normal case; a test sets it to model a tag re-pointed by a rebuild of the same commit.
+        self.tag_image_id = None
 
     def docker(self, *args, **kwargs):
         self.calls.append(args)
@@ -1171,7 +1209,7 @@ class PreflightHarness(deploy.Deployment):
             return "\n".join(c["Id"] for c in self.containers.values() if c["State"]["Running"])
         if args[:2] == ("image", "inspect"):
             current = next(c for c in self.containers.values() if c["Name"] == "/hsmibot-be")
-            return json.dumps([{"Id": current["Image"], "Config": IMAGE_CONFIG}])
+            return json.dumps([{"Id": self.tag_image_id or current["Image"], "Config": IMAGE_CONFIG}])
         raise AssertionError("preflight must not change Docker state: " + " ".join(args))
 
     def inspect(self, name):
@@ -1240,6 +1278,7 @@ class RealPreflightTests(unittest.TestCase):
         self.runtime = {"active_executions": 0, "pending_commands": 0, "enabled_schedules": 0,
                         "awaiting_analysis": 0, "sync_requests": []}
         self.files, self.policy, self.http_ok = ("V1__base.sql", "V53__endpoint_zone_order.sql"), {}, True
+        self.tag_image_id = None
 
     def deployed_current(self):
         current = container("current", "hsmibot-be:" + SHA,
@@ -1263,6 +1302,7 @@ class RealPreflightTests(unittest.TestCase):
         Path(self.config["state_dir"]).mkdir(exist_ok=True)
         r = PreflightHarness(self.config, self.containers, self.history, self.runtime)
         r.pin_text, r.files, r.policy, r.http_ok = self.pin_text, self.files, self.policy, self.http_ok
+        r.tag_image_id = self.tag_image_id
         out = io.StringIO()
         with patch.object(deploy.socket, "gethostname", return_value="vps-test"), \
                 patch.object(deploy.shutil, "which", return_value="/usr/bin/tool"), \
@@ -1327,6 +1367,17 @@ class RealPreflightTests(unittest.TestCase):
                 r = self.preflight()
                 self.assertFalse(r.already_current)
                 self.assertNotIn(SECRET, r.output)
+
+    def test_a_rebuilt_tag_resolving_elsewhere_is_not_already_current(self):
+        """BuildKit re-exports the image on every build, so rebuilding one commit produces a new
+        image ID under the same `<image>:<sha>` tag. If a build landed without a cutover, that tag
+        resolves to the new ID while the Backend still runs the old one. already_current compares
+        image IDs rather than tags, so it must answer no and let the full deployment run."""
+        self.deployed_current()
+        self.tag_image_id = "sha256:" + "b" * 64
+        r = self.preflight()
+        self.assertFalse(r.already_current)
+        self.assertNotIn(SECRET, r.output)
 
     def test_same_sha_ambiguous_runtime_metadata_fails_closed(self):
         current = self.deployed_current()
@@ -1452,3 +1503,477 @@ class RealPreflightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RetentionReportTests(CleanupHarness, unittest.TestCase):
+    """Build-cache retention and the post-cleanup storage report (deploy/README.md section 8).
+
+    These run through the real execute(), so they also prove the reports are advisory: they
+    cannot turn a successful deployment into a failure, and a failure in one does not
+    suppress the others.
+    """
+
+    def prunes(self, r):
+        return [c for c in r.calls if c[:2] == ("buildx", "prune")]
+
+    def successful(self, r):
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        return output
+
+    # --- build cache -------------------------------------------------------
+    def test_the_cache_is_bounded_by_default_without_any_configuration(self):
+        r = self.runner()
+        self.output = self.successful(r)
+        self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter", "until=168h"),
+                                          ("buildx", "prune", "--force", "--max-used-space=8589934592")])
+        self.assertIn("BE_BUILD_CACHE=PASS max_age_hours=168 max_used_bytes=8589934592"
+                      " age=PASS ceiling=PASS", self.output)
+
+    def test_the_vps_can_switch_the_policy_off(self):
+        r = self.runner(build_cache={"enabled": False})
+        output = self.successful(r)
+        self.assertIn("BE_BUILD_CACHE=SKIPPED reason=disabled", output)
+        self.assertEqual(self.prunes(r), [])
+
+    def test_each_bound_is_applied_as_its_own_call_so_the_ceiling_is_enforceable(self):
+        """Buildx turns `until=` into BuildKit's KeepDuration, which restricts *which* records may be
+        deleted. A cache the next deployment reuses is never older than the cut-off, so a single call
+        carrying both bounds would delete nothing and leave the ceiling unenforced however far over
+        it the store is. The ceiling therefore has to travel on its own."""
+        r = self.runner(build_cache={"enabled": True, "max_age_hours": 72, "max_used_bytes": 2 * 1024**3})
+        output = self.successful(r)
+        self.assertEqual(self.prunes(r), [("buildx", "prune", "--force", "--filter", "until=72h"),
+                                          ("buildx", "prune", "--force", "--max-used-space=2147483648")])
+        for call in self.prunes(r):
+            self.assertNotIn("--all", call)
+            self.assertNotIn("-a", call)
+            self.assertEqual(len([a for a in call if a.startswith("--max-used-space=") or a == "--filter"]), 1, call)
+        # Each pass reports its own status and its own reclaimed bytes.
+        for name in ("age", "ceiling"):
+            self.assertIn("BE_BUILD_CACHE_PASS pass=" + name + " status=PASS exit=0"
+                          " reclaimed=1.5GB reclaimed_bytes=1500000000", output)
+        self.assertIn("BE_BUILD_CACHE=PASS max_age_hours=72 max_used_bytes=2147483648"
+                      " age=PASS ceiling=PASS", output)
+
+    def test_the_age_pass_runs_before_the_ceiling_pass(self):
+        """Cheap first: evicting what is genuinely stale may already bring the store under the
+        ceiling, so the least-recently-used eviction has less to do."""
+        r = self.runner()
+        self.successful(r)
+        self.assertEqual(["--filter" in c for c in self.prunes(r)], [True, False])
+
+    def test_an_unbounded_or_tiny_policy_is_refused_and_prunes_nothing(self):
+        for policy in ({"max_age_hours": 0},
+                       {"max_age_hours": 99999},
+                       {"max_used_bytes": 1024},
+                       {"max_age_hours": "forever"},
+                       {"max_used_bytes": None}):
+            with self.subTest(policy=policy):
+                r = self.runner(build_cache=policy)
+                output = self.successful(r)
+                self.assertIn("BE_BUILD_CACHE_WARNING", output)
+                self.assertEqual(self.prunes(r), [])
+
+    def test_a_cache_prune_failure_leaves_the_deployment_successful(self):
+        r = self.runner(failure="build_cache", build_cache={"enabled": True})
+        output = self.successful(r)
+        self.assertIn("BE_BUILD_CACHE_WARNING", output)
+        # The report after it still runs, so one advisory failure never hides the rest.
+        self.assertIn("BE_RETAINED reason=current", output)
+        self.assertIn("BE_STORAGE_FS which=root", output)
+
+    def test_a_failed_deployment_never_touches_the_build_cache(self):
+        for failure in ("preflight", "build", "backup", "migration"):
+            with self.subTest(failure=failure):
+                r = self.runner(failure=failure, build_cache={"enabled": True})
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = r.execute()
+                self.assert_safe(r)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.prunes(r), [])
+                self.assertNotIn("BE_BUILD_CACHE=PASS", out.getvalue())
+
+    # --- storage report ----------------------------------------------------
+    def test_the_report_names_the_retained_current_and_previous_generation(self):
+        r = self.runner()
+        output = self.successful(r)
+        self.assertIn("BE_RETAINED reason=current container=hsmibot-be", output)
+        self.assertIn("BE_RETAINED reason=previous_rollback", output)
+        self.assertIn("image=sha256:new", output)
+
+    def test_the_report_covers_every_filesystem_the_deployment_uses(self):
+        r = self.runner()
+        output = self.successful(r)
+        for which in ("root", "docker", "state"):
+            self.assertIn("BE_STORAGE_FS which=" + which, output)
+        self.assertIn("free_bytes=", output)
+
+    def test_a_cleanup_failure_still_produces_the_storage_report(self):
+        r = self.runner(failure="cleanup")
+        output = self.successful(r)
+        self.assertIn("BE_CLEANUP_WARNING", output)
+        self.assertIn("BE_RETAINED reason=current", output)
+        self.assertIn("BE_STORAGE_FS which=docker", output)
+
+    def test_reports_never_remove_anything(self):
+        r = self.runner(build_cache={"enabled": True})
+        before = len(self.removals(r))
+        self.successful(r)
+        removals = self.removals(r)
+        # Only cleanup() removes, and only retired generations: g1 and g2 here.
+        self.assertEqual(len(removals) - before, 4, removals)
+        for call in removals:
+            self.assertNotIn("sha256:new", call)
+            self.assertNotIn("sha256:old", call)
+
+    def test_the_report_includes_dockers_own_storage_breakdown(self):
+        r = self.runner()
+        output = self.successful(r)
+        self.assertIn("BE_STORAGE_DOCKER Images 4 2 900MB 300MB", output)
+        self.assertIn("BE_STORAGE_DOCKER Build Cache 12 0 1.5GB 1.5GB", output)
+
+    def test_the_only_system_call_is_the_read_only_report(self):
+        r = self.runner(build_cache={"enabled": True})
+        self.successful(r)
+        self.assertEqual([c for c in r.calls if c and c[0] == "system"], [("system", "df")])
+
+    def test_an_unavailable_storage_report_leaves_the_deployment_successful(self):
+        r = self.runner(failure="system_df")
+        output = self.successful(r)
+        self.assertIn("BE_STORAGE_DOCKER=UNKNOWN", output)
+        self.assertIn("BE_STORAGE_FS which=root", output)
+
+
+class BuildxTests(CleanupHarness, unittest.TestCase):
+    """The build invocation itself: which builder runs, where the image lands, and what it is called."""
+
+    def builds(self, r):
+        return [c for c in r.calls if c[:2] == ("buildx", "build")]
+
+    def test_the_release_is_built_with_buildx_and_loaded_into_the_local_image_store(self):
+        r = self.runner()
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.builds(r), [(
+            "buildx", "build", "--progress", "plain", "--platform", "linux/amd64",
+            "--build-arg", "GIT_SHA=" + SHA, "--tag", r.image, "--load", str(r.release))])
+
+    def test_the_image_tag_stays_the_immutable_commit_tag(self):
+        r = self.runner()
+        self.run_deployment(r)
+        tag = self.builds(r)[0][self.builds(r)[0].index("--tag") + 1]
+        self.assertEqual(tag, "hsmibot-be:" + SHA)
+        self.assertNotIn("latest", tag)
+        # GIT_SHA is what the Dockerfile turns into org.opencontainers.image.revision, the label
+        # cleanup and rollback identify a deployed revision by.
+        self.assertIn("GIT_SHA=" + SHA, self.builds(r)[0])
+
+    def test_the_platform_is_explicit_and_only_a_linux_platform_is_accepted(self):
+        r = self.runner(build_platform="linux/arm64")
+        self.run_deployment(r)
+        self.assertIn("linux/arm64", self.builds(r)[0])
+        for invalid in ("", "windows/amd64", "linux/amd64; rm -rf /", "../../etc"):
+            with self.subTest(platform=invalid):
+                r = self.runner(build_platform=invalid)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = r.execute()
+                self.assertEqual(code, 1)
+                self.assertIn("Invalid build_platform", out.getvalue())
+                self.assertEqual(self.builds(r), [])
+
+    def test_a_build_failure_leaves_the_running_backend_and_skips_every_later_stage(self):
+        r = self.runner(failure="build")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = r.execute()
+        output = out.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("DEPLOY_FAILED stage=build", output)
+        self.assertIn("ROLLBACK=NOT_ATTEMPTED", output)
+        journal = json.loads((r.state_dir / "active.json").read_text())
+        self.assertEqual(journal["outcome"], "failed_before_migration")
+        self.assertTrue(r.containers["old"]["State"]["Running"])
+        self.assertEqual([c for c in r.calls if c[0] == "pg_dump" or c == ("flyway", "migrate")], [])
+        self.assertEqual(self.prunes_of(r), [])
+
+    def prunes_of(self, r):
+        return [c for c in r.calls if c[:2] == ("buildx", "prune")]
+
+    def test_the_build_never_prunes_and_the_prune_never_builds(self):
+        """Ordering invariant: nothing is reclaimed before the image, backup, migration and cutover."""
+        r = self.runner()
+        self.run_deployment(r)
+        order = [c[:2] for c in r.calls if c[:2] in (("buildx", "build"), ("buildx", "prune"))
+                 or c[0] == "pg_dump" or c == ("flyway", "migrate")]
+        self.assertEqual(order[0], ("buildx", "build"))
+        self.assertEqual(order[-1], ("buildx", "prune"))
+        self.assertIn(("pg_dump",), [(c,) for c in [o[0] for o in order]])
+
+    def test_a_digest_pinned_infrastructure_image_is_never_removed(self):
+        """The broker and database images are pinned by digest and carry no deployment labels."""
+        r = self.runner()
+        pinned = "sha256:" + "e" * 64
+        broker = container("broker", "eclipse-mosquitto@" + pinned, labels={})
+        broker["Name"] = "/hsmibot-c6-broker-broker-1"
+        r.containers["broker"] = broker
+        r.images[pinned] = {"Id": pinned, "RepoTags": ["eclipse-mosquitto@" + pinned],
+                            "Config": {"Labels": {}}}
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("broker", r.containers)
+        self.assertIn(pinned, r.images)
+        for call in self.removals(r):
+            self.assertNotIn(pinned, call)
+            self.assertNotIn("broker", call)
+
+
+class RebuiltImageTests(CleanupHarness, unittest.TestCase):
+    """Rebuilding one commit yields a new image ID under the same tag, which leaves the image the
+    Backend is actually running with no tags at all. Observed on the VPS on 2026-11-16: two builds
+    of the identical source produced different image IDs. Retention, already_current and rollback
+    must all key off identity, never off a tag still resolving to what a container runs."""
+
+    def rebuilt(self, r):
+        """`hsmibot-be:<sha>` and the previous generation's tag re-pointed at fresh rebuilds, so the
+        images the running and rollback containers use keep their IDs but lose their tags."""
+        r.images["sha256:new"]["RepoTags"] = []
+        r.images["sha256:prev"]["RepoTags"] = []
+        r.images["sha256:rebuild-current"] = image("sha256:rebuild-current", r.image, revision=SHA)
+        r.images["sha256:rebuild-prev"] = image("sha256:rebuild-prev", "hsmibot-be:" + REV2, revision=REV2)
+
+    def after_cutover(self, r):
+        r.containers = {"new": container("new", r.image), "prev": generation("prev", "20261102T000000Z", REV2),
+                        "g1": generation("g1", "20261101T000000Z", REV1)}
+        r.images = {"sha256:new": image("sha256:new", r.image, revision=SHA),
+                    "sha256:prev": image("sha256:prev", "hsmibot-be:" + REV2, revision=REV2),
+                    "sha256:g1": image("sha256:g1", "hsmibot-be:" + REV1, revision=REV1)}
+        return r
+
+    def test_an_untagged_image_a_container_still_uses_is_never_removed(self):
+        """The `<none>`-tagged image is the one in production: on the VPS the running broker's image
+        carries no tag. Cleanup must retain by image ID, and never reason from the absent tag."""
+        r = self.after_cutover(self.runner())
+        self.rebuilt(r)
+        output = self.clean_after_success(r)
+        for kept in ("sha256:new", "sha256:prev"):
+            self.assertIn(kept, r.images, output)
+            self.assertNotIn(("image", "rm", kept), r.calls)
+        self.assertEqual(set(r.containers), {"new", "prev"})
+        self.assertIn("BE_CLEANUP=PASS", output)
+
+    def test_the_rebuilt_tags_themselves_are_left_alone(self):
+        """Those rebuilds belong to no retired container, so cleanup has no claim on them. It only
+        removes an image a generation it just retired owned, proven by its revision label."""
+        r = self.after_cutover(self.runner())
+        self.rebuilt(r)
+        self.clean_after_success(r)
+        for untouched in ("sha256:rebuild-current", "sha256:rebuild-prev"):
+            self.assertIn(untouched, r.images)
+        self.assertEqual(self.removals(r), [("rm", "g1"), ("image", "rm", "sha256:g1")])
+
+    def test_a_retired_generation_image_is_removed_on_its_label_not_on_having_a_tag(self):
+        """The obsolete generation's own tag is gone too, so the only evidence left is the ownership
+        chain: a stopped, labelled generation this deployer retired, whose image carries the
+        revision label matching the tag that container ran. That is what authorises the removal --
+        the missing tag neither authorises nor blocks it."""
+        r = self.after_cutover(self.runner())
+        self.rebuilt(r)
+        r.images["sha256:g1"]["RepoTags"] = []
+        self.clean_after_success(r)
+        self.assertNotIn("sha256:g1", r.images)
+        # Same untagged image, wrong revision label: ownership is unproven, so it stays.
+        r = self.after_cutover(self.runner())
+        self.rebuilt(r)
+        r.images["sha256:g1"] = image("sha256:g1", "hsmibot-be:" + REV1, revision="development")
+        r.images["sha256:g1"]["RepoTags"] = []
+        output = self.clean_after_success(r)
+        self.assertIn("sha256:g1", r.images)
+        self.assertIn("retained_image=hsmibot-be:" + REV1 + " reason=unexpected_tags_or_revision", output)
+
+    def test_rollback_restarts_the_previous_container_and_resolves_no_tag(self):
+        """The rollback target is a stopped container, so a re-pointed tag cannot redirect it. The
+        rollback path must never turn a tag into an image ID."""
+        r = self.runner(failure="http")
+        before = len(r.calls)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = r.execute()
+        output = out.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("ROLLBACK=PASS", output)
+        rollback_calls = r.calls[before:]
+        self.assertIn(("start", r.old["Id"]), rollback_calls)
+        self.assertEqual([c for c in rollback_calls if c[:2] == ("image", "inspect")], [])
+        self.assertTrue(r.containers[r.old["Id"]]["State"]["Running"])
+
+
+class BuildKitLockTests(CleanupHarness, unittest.TestCase):
+    """The host-wide lock guarding the shared BuildKit store.
+
+    Backend and Frontend hold separate deployment locks, so without this one they could build and
+    prune the same cache store at once. The build refuses to run unserialised; the prune, which only
+    ever runs after a deployment has already succeeded, gives way instead."""
+
+    def held_elsewhere(self, r):
+        """Another deployment (in practice the Frontend) holding the shared lock right now."""
+        other = open(r.c["buildkit_lock_path"], "a")
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(other.close)
+        return other
+
+    def assert_nothing_was_mutated(self, r, output):
+        """The build is the last point where refusing is free. Prove it really was free."""
+        self.assertEqual([c for c in r.calls if c[:2] == ("buildx", "build")], [])
+        self.assertNotIn("DEPLOY_SUCCESS", output)
+        self.assertNotIn("FLYWAY", output)
+        self.assertFalse(any(c[0] in ("run", "start", "stop", "rm") for c in r.calls), r.calls)
+
+    def refused(self, r):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = r.execute()
+        self.assert_safe(r)
+        return code, out.getvalue()
+
+    def test_a_busy_lock_refuses_the_build_before_anything_is_mutated(self):
+        """The Frontend is building through the same daemon. Waiting out the timeout and then
+        building anyway would defeat the serialisation the lock exists to provide."""
+        r = self.runner()
+        self.held_elsewhere(r)
+        code, output = self.refused(r)
+        self.assertEqual(code, 1, output)
+        self.assertIn("BUILDKIT_LOCK=BUSY stage=build", output)
+        self.assertIn("refusing to build without the shared BuildKit lock", output)
+        self.assert_nothing_was_mutated(r, output)
+
+    def test_an_unavailable_lock_refuses_the_build_rather_than_bypassing_serialisation(self):
+        """An unopenable lock file is not evidence that nothing else is building -- it is evidence
+        that this host cannot serialise at all, which is the one case where proceeding is blind."""
+        r = self.runner(buildkit_lock_path=str(Path(self.tmp.name) / "no-such-dir" / "l.lock"))
+        code, output = self.refused(r)
+        self.assertEqual(code, 1, output)
+        self.assertIn("BUILDKIT_LOCK=UNAVAILABLE stage=build", output)
+        self.assert_nothing_was_mutated(r, output)
+
+    def test_a_lock_taken_before_the_prune_skips_it_without_failing_the_deployment(self):
+        """By prune time the deployment has already succeeded and been health checked, so the prune
+        gives way: evicting cache a running build is about to reuse is worse than pruning later."""
+        r = self.runner()
+        build = r.build
+
+        def build_then_let_the_frontend_take_the_lock():
+            result = build()
+            self.held_elsewhere(r)
+            return result
+
+        r.build = build_then_let_the_frontend_take_the_lock
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        self.assertIn("BUILDKIT_LOCK=BUSY stage=cache", output)
+        self.assertIn("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_busy", output)
+        self.assertEqual([c for c in r.calls if c[:2] == ("buildx", "prune")], [])
+
+    def test_an_unavailable_lock_skips_the_prune_with_a_warning(self):
+        """build_cache on its own, because the build refuses this case before the prune is reached."""
+        r = self.runner(buildkit_lock_path=str(Path(self.tmp.name) / "no-such-dir" / "l.lock"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r.build_cache()
+        output = out.getvalue()
+        self.assertIn("BUILDKIT_LOCK=UNAVAILABLE stage=cache", output)
+        self.assertIn("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_unavailable", output)
+        self.assertEqual([c for c in r.calls if c[:2] == ("buildx", "prune")], [])
+
+    def test_the_lock_is_released_after_the_build_so_the_prune_can_take_it(self):
+        r = self.runner()
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertEqual([line.split()[0] for line in output.splitlines() if "BUILDKIT_LOCK=" in line],
+                         ["BUILDKIT_LOCK=HELD", "BUILDKIT_LOCK=RELEASED",
+                          "BUILDKIT_LOCK=HELD", "BUILDKIT_LOCK=RELEASED"])
+        probe = open(r.c["buildkit_lock_path"], "a")
+        self.addCleanup(probe.close)
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_build_failure_releases_the_lock(self):
+        r = self.runner(failure="build")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(r.execute(), 1)
+        self.assertIn("BUILDKIT_LOCK=RELEASED stage=build", out.getvalue())
+        probe = open(r.c["buildkit_lock_path"], "a")
+        self.addCleanup(probe.close)
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_backend_and_frontend_contend_for_one_file_across_processes(self):
+        """The serialisation is only real if both repositories name the same file and if the lock
+        holds across processes, not just across threads. A separate process takes it here, exactly
+        as the Frontend's `flock` on the same path would."""
+        self.assertEqual(deploy.BUILDKIT_LOCK_PATH, "/var/lock/hsmibot-buildkit.lock")
+        frontend = (Path(__file__).resolve().parents[3] / "FE-Web-HSMIBot"
+                    / "deploy" / "deploy-hsmibot-frontend")
+        if frontend.exists():
+            self.assertIn("/var/lock/hsmibot-buildkit.lock", frontend.read_text(),
+                          "the Frontend must contend for the same file or neither side is serialised")
+
+        # A separate process, taking the lock the same way the Frontend's `flock` does.
+        taker = ("import fcntl, sys\n"
+                 "handle = open(sys.argv[1], 'a')\n"
+                 "try:\n"
+                 "    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                 "except BlockingIOError:\n"
+                 "    sys.exit(3)\n")
+        r = self.runner()
+        path = r.c["buildkit_lock_path"]
+        handle, status = deploy.buildkit_lock(path, 0, lambda line: None, "build")
+        self.assertEqual(status, "HELD")
+        self.assertEqual(subprocess.run([sys.executable, "-c", taker, path]).returncode, 3,
+                         "another process took a lock this deployment holds")
+        handle.close()
+        self.assertEqual(subprocess.run([sys.executable, "-c", taker, path]).returncode, 0,
+                         "the lock was not released")
+
+
+class CachePassReportingTests(CleanupHarness, unittest.TestCase):
+    """Each prune pass reports its own status and reclaimed bytes, and fails on its own."""
+
+    def successful(self, r):
+        code, output = self.run_deployment(r)
+        self.assertEqual(code, 0, output)
+        self.assertIn("DEPLOY_SUCCESS", output)
+        return output
+
+    def test_one_failing_pass_never_hides_the_other_s_result(self):
+        for failing, surviving in (("age", "ceiling"), ("ceiling", "age")):
+            with self.subTest(failing=failing):
+                r = self.runner(failure="build_cache_" + failing)
+                output = self.successful(r)
+                self.assertIn("BE_BUILD_CACHE_WARNING pass=" + failing + " status=FAIL exit=nonzero"
+                              " reclaimed_bytes=0", output)
+                self.assertIn("BE_BUILD_CACHE_PASS pass=" + surviving + " status=PASS exit=0"
+                              " reclaimed=1.5GB reclaimed_bytes=1500000000", output)
+                self.assertIn("BE_BUILD_CACHE=PARTIAL", output)
+                # The surviving pass really ran: both bounds were attempted.
+                self.assertEqual(len([c for c in r.calls if c[:2] == ("buildx", "prune")]), 2)
+
+    def test_both_passes_failing_is_reported_as_a_failure_not_a_pass(self):
+        r = self.runner(failure="build_cache")
+        output = self.successful(r)
+        self.assertIn("BE_BUILD_CACHE=FAIL", output)
+        self.assertNotIn("BE_BUILD_CACHE=PASS", output)
+        # Still advisory: the later reports run and the deployment stays successful.
+        self.assertIn("BE_RETAINED reason=current", output)
+
+    def test_sizes_docker_may_print_are_converted_to_bytes_and_bad_ones_are_not_invented(self):
+        for text, expected in (("1.5GB", 1500000000), ("0B", 0), ("512MB", 512000000),
+                               ("1.5GiB", 1610612736), ("2kB", 2000), ("1TB", 1000**4)):
+            with self.subTest(text=text):
+                self.assertEqual(deploy.size_bytes(text), expected)
+        for text in ("unreported", "", None, "lots", "1.5", "GB", "1.5 ZB"):
+            with self.subTest(text=text):
+                self.assertIsNone(deploy.size_bytes(text))

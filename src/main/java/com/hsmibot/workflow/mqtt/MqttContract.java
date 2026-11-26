@@ -14,6 +14,12 @@ public class MqttContract {
     public static final String ROBOT = "hsmibot";
     /** The only FAILED error a Robot emits for a Backend CANCEL; it maps to CANCELLED, never to a wire status. */
     public static final String CANCELED_BY_BACKEND = "CANCELED_BY_BACKEND";
+    public static final String PATH_BLOCKED = "PATH_BLOCKED";
+    public static final String PATROL_ALL_BLOCKED = "PATROL_ALL_BLOCKED";
+    public static final String STUCK_NO_ESCAPE = "STUCK_NO_ESCAPE";
+    public static final java.util.Set<String> NAVIGATION_OBSTACLE_ERRORS = java.util.Set.of(
+            PATH_BLOCKED, PATROL_ALL_BLOCKED, STUCK_NO_ESCAPE,
+            "NAVIGATION_EXECUTION_TIMEOUT", "NAV2_EXECUTION_FAILED", "PATROL_NAVIGATION_NOT_READY");
     private static final Set<String> TELEMETRY = Set.of("schemaVersion","type","robotId","bootId","sequence","sentAt",
             "pose","batteryMillivolts","navigation");
     // The robot omits "plan" (never null) when Nav2 has no fresh global plan, and "environment"
@@ -130,18 +136,27 @@ public class MqttContract {
     }
     public static final int PATROL_MAX_STOPS = 16;
     private static final Set<String> PATROL_STOP = Set.of("smoke","temperature","humidity","air_quality_raw","person_count","media_id");
+    private static final Set<String> PATROL_STOP_STATUS = Set.of("REACHED", "SKIPPED_BLOCKED");
     /**
      * One entry per patrol waypoint, in order: its environment sample and person check (null where the Robot could not
-     * read them) and the uploaded image, which exists only where a person was seen.
+     * read them) and the uploaded image, which exists only where a person was seen. Optional status marks a skipped stop.
      */
     private static boolean patrolStops(JsonNode stops, boolean detected) {
         if (!stops.isArray() || stops.isEmpty() || stops.size() > PATROL_MAX_STOPS) return false;
         boolean seen = false;
         for (var s : stops) {
-            if (!s.isObject() || !s.propertyNames().equals(PATROL_STOP)
-                    || !integer(s.path("smoke"), 0, 65535, true) || !number(s.path("temperature"), -50, 150, true)
+            if (!s.isObject()) return false;
+            var names = s.propertyNames();
+            if (!names.containsAll(PATROL_STOP) || names.size() > PATROL_STOP.size() + 1) return false;
+            if (names.size() == PATROL_STOP.size() + 1 && (!names.contains("status") || !s.path("status").isTextual()
+                    || !PATROL_STOP_STATUS.contains(s.path("status").asText()))) return false;
+            if (!integer(s.path("smoke"), 0, 65535, true) || !number(s.path("temperature"), -50, 150, true)
                     || !number(s.path("humidity"), 0, 100, true) || !integer(s.path("air_quality_raw"), 0, 65535, true)
                     || !integer(s.path("person_count"), 0, 1000, true) || !integer(s.path("media_id"), 1, Long.MAX_VALUE, true)) return false;
+            String status = s.path("status").isTextual() ? s.path("status").asText() : "REACHED";
+            if ("SKIPPED_BLOCKED".equals(status) && (s.path("smoke").isIntegralNumber() || s.path("temperature").isNumber()
+                    || s.path("humidity").isNumber() || s.path("air_quality_raw").isIntegralNumber()
+                    || s.path("person_count").isIntegralNumber() || s.path("media_id").isIntegralNumber())) return false;
             boolean person = s.path("person_count").isIntegralNumber() && s.path("person_count").asLong() > 0;
             if (!s.path("media_id").isNull() && !person) return false;
             seen |= person;

@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -50,7 +51,9 @@ public class LiveGalleryService {
         this.ai = ai;
         read = new TransactionTemplate(manager);
         read.setReadOnly(true);
+        // Same as FaceGallery: visitor lazy-embed must not join the read-only gallery TX.
         write = new TransactionTemplate(manager);
+        write.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public record Snapshot(String version, String modelFingerprint, List<LiveGalleryEntry> entries) {}
@@ -65,21 +68,26 @@ public class LiveGalleryService {
             entries.add(new LiveGalleryEntry("MEMBER", person.memberId(), person.name(), person.vector()));
         }
 
-        var active = Objects.requireNonNull(read.execute(s -> visitors.activeForHouse(houseId, Instant.now())));
+        var active = Objects.requireNonNull(read.execute(s -> visitors.activeForHouse(houseId)));
         if (!active.isEmpty()) {
-            var stored = new HashMap<Long, FaceVisitorEmbedding>();
+            var stored = new HashMap<Long, List<FaceVisitorEmbedding>>();
             read.executeWithoutResult(s -> visitorEmbeddings
                     .findByFaceVisitorIdInAndModelFingerprint(
                             active.stream().map(FaceVisitor::getFaceVisitorId).toList(), fingerprint)
-                    .forEach(e -> stored.put(e.getFaceVisitorId(), e)));
+                    .forEach(e -> stored.computeIfAbsent(e.getFaceVisitorId(), ignored -> new ArrayList<>()).add(e)));
             for (var v : active) {
-                var emb = stored.get(v.getFaceVisitorId());
-                if (emb == null) {
-                    emb = embedVisitor(v.getFaceVisitorId(), v.getStorageKey(), v.getContentType(), fingerprint);
+                var personEmbeddings = stored.getOrDefault(v.getFaceVisitorId(), List.of());
+                personEmbeddings = personEmbeddings.stream()
+                        .sorted(Comparator.comparingInt(FaceVisitorEmbedding::getSourceSlot)).toList();
+                if (personEmbeddings.isEmpty()) {
+                    var legacy = embedVisitor(v.getFaceVisitorId(), v.getStorageKey(), v.getContentType(), fingerprint);
+                    personEmbeddings = legacy == null ? List.of() : List.of(legacy);
                 }
-                if (emb != null && "READY".equals(emb.getStatus()) && emb.getVector() != null) {
-                    entries.add(new LiveGalleryEntry("VISITOR", v.getFaceVisitorId(), v.getDisplayName(),
-                            FaceAiClient.decode(emb.getVector())));
+                for (var emb : personEmbeddings) {
+                    if ("READY".equals(emb.getStatus()) && emb.getVector() != null) {
+                        entries.add(new LiveGalleryEntry("VISITOR", v.getFaceVisitorId(), v.getDisplayName(),
+                                FaceAiClient.decode(emb.getVector()), null));
+                    }
                 }
             }
         }
@@ -87,29 +95,13 @@ public class LiveGalleryService {
     }
 
     private String resolveFingerprint(Long houseId) {
-        var cached = read.execute(s -> memberEmbeddings.findLatestReadyFingerprint()
-                .or(() -> visitorEmbeddings.findLatestReadyFingerprint())
-                .orElse(null));
-        if (cached != null && !cached.isBlank()) return cached;
-
-        var probe = read.execute(s -> {
-            var active = visitors.activeForHouse(houseId, Instant.now());
-            if (!active.isEmpty()) {
-                var v = active.getFirst();
-                return new AbstractMap.SimpleEntry<>(v.getStorageKey(), v.getContentType());
-            }
-            var images = memberImages.galleryImages(houseId);
-            if (!images.isEmpty()) {
-                var img = images.getFirst();
-                return new AbstractMap.SimpleEntry<>(img.getStorageKey(), img.getContentType());
-            }
-            return null;
-        });
-        if (probe == null) return "";
+        // Ask the live service which model it runs, never a stored "latest" fingerprint, so
+        // vectors from another model rollout are never served. A per-refresh image probe
+        // would cost one full inference every gallery refresh.
         try {
-            return ai.analyze(storage.read(probe.getKey()), probe.getValue()).fingerprint();
+            return ai.modelFingerprint();
         } catch (RuntimeException e) {
-            log.debug("Live gallery fingerprint probe failed: {}", e.getClass().getSimpleName());
+            log.warn("Live gallery fingerprint unavailable for house {} ({})", houseId, e.getMessage());
             return "";
         }
     }
@@ -126,6 +118,7 @@ public class LiveGalleryService {
         var usable = analysis.faces().stream().filter(FaceAiClient.Face::usable).toList();
         var e = new FaceVisitorEmbedding();
         e.setFaceVisitorId(visitorId);
+        e.setSourceSlot(1);
         e.setModelFingerprint(fingerprint);
         e.setCreatedAt(Instant.now());
         if (usable.size() == 1) {
@@ -153,6 +146,7 @@ public class LiveGalleryService {
                 digest.update(e.subjectKind().getBytes(StandardCharsets.UTF_8));
                 digest.update(Long.toString(e.subjectId()).getBytes(StandardCharsets.UTF_8));
                 digest.update(e.displayName().getBytes(StandardCharsets.UTF_8));
+                digest.update((e.validUntil() == null ? "" : e.validUntil().toString()).getBytes(StandardCharsets.UTF_8));
                 var buf = ByteBuffer.allocate(e.vector().length * 4);
                 for (float f : e.vector()) buf.putFloat(f);
                 digest.update(buf.array());

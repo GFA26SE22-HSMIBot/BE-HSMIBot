@@ -24,7 +24,10 @@ public class FaceAiClient {
     public static final int EMBEDDING_SIZE = 512;
     public record Face(List<Integer> bbox, double score, boolean usable, double quality, List<String> reasons, float[] embedding) {}
     public record Analysis(String fingerprint, int width, int height, List<Face> faces) {}
-    /** Five L2-normalized enrollment vectors for the exact model fingerprint that produced them. */
+    /**
+     * One enrollment vector per submitted photo (1 or 5) for the model fingerprint.
+     * A null entry means that slot had no usable face (NO_FACE) — never a seeded fake vector.
+     */
     public record Enrollment(String fingerprint, List<float[]> embeddings) {}
     /** A registration photo failed a published rule. The message is safe to show. */
     public static class RejectedException extends RuntimeException {
@@ -40,8 +43,9 @@ public class FaceAiClient {
     }
     private static final java.util.Set<String> ENROLLMENT_CODES = java.util.Set.of(
             "FACE_ENROLLMENT_COUNT", "FACE_IMAGE_INVALID", "FACE_COUNT_INVALID", "FACE_DET_SCORE_LOW",
-            "FACE_TOO_SMALL", "FACE_BLURRY", "FACE_LANDMARKS_INVALID", "FACE_NOT_FRONTAL",
-            "FACE_ANGLE_MISSING", "FACE_IDENTITY_MISMATCH", "FACE_DUPLICATE", "FACE_EMBEDDING_INVALID");
+            "FACE_TOO_SMALL", "FACE_BLURRY", "FACE_TOO_DARK", "FACE_OVEREXPOSED", "FACE_LANDMARKS_INVALID", "FACE_NOT_FRONTAL",
+            "FACE_ANGLE_MISSING", "FACE_ANGLE_TOO_SMALL", "FACE_ANGLE_TOO_LARGE", "FACE_ANGLE_WRONG_SIDE",
+            "FACE_IDENTITY_MISMATCH", "FACE_DUPLICATE", "FACE_EMBEDDING_INVALID");
     /** The service is not configured, unreachable or answered outside its contract; never an identity result. */
     public static class UnavailableException extends RuntimeException {
         public UnavailableException(String code) { super(code); }
@@ -67,10 +71,13 @@ public class FaceAiClient {
         this.baseUrl = url;
         this.token = token == null ? "" : token.trim();
         this.json = json;
-        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectMs)).build());
+        // The default HTTP/2 client sends an h2c upgrade over http://, which uvicorn answers with 500.
+        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(connectMs)).build());
         factory.setReadTimeout(Duration.ofMillis(readMs));
         this.client = RestClient.builder().requestFactory(factory).build();
-        var enrollFactory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectMs)).build());
+        var enrollFactory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(connectMs)).build());
         enrollFactory.setReadTimeout(Duration.ofMillis(Math.max(readMs, 60_000)));
         this.enrollClient = RestClient.builder().requestFactory(enrollFactory).build();
     }
@@ -93,11 +100,39 @@ public class FaceAiClient {
         return parse(body);
     }
 
-    /** Five JPEG/PNG payloads already normalized by storage. Identity rules run in the AI service. */
+    /** Fingerprint of the model the service has loaded, without running an inference. */
+    public String modelFingerprint() {
+        if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
+        byte[] body;
+        try {
+            var request = client.get().uri(baseUrl + "/internal/v1/models").accept(MediaType.APPLICATION_JSON);
+            if (!token.isEmpty()) request.header("Authorization", "Bearer " + token);
+            body = request.retrieve().body(byte[].class);
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+        try {
+            var model = json.readTree(body).path("models").path(0);
+            var fingerprint = model.path("fingerprint").asText("");
+            if (!model.path("loaded").asBoolean(false) || !fingerprint.matches("[0-9a-f]{16,64}"))
+                throw new IllegalArgumentException();
+            return fingerprint;
+        } catch (RuntimeException e) {
+            throw new UnavailableException("AI_UNAVAILABLE");
+        }
+    }
+
+    /**
+     * JPEG/PNG payloads already normalized by storage: three for a visitor, five for a household member.
+     * Identity rules run in the AI service, which answers with one vector per photo.
+     */
     public Enrollment enroll(List<byte[]> images) {
         if (!configured()) throw new UnavailableException("AI_NOT_CONFIGURED");
-        if (images == null || images.size() != 5 || images.stream().anyMatch(image -> image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES))
-            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0, "Cần đúng 5 ảnh JPEG hoặc PNG, mỗi ảnh tối đa 5MB.");
+        if (images == null || !validSetSize(images.size()) || images.stream()
+                .anyMatch(image -> image == null || image.length == 0 || image.length > MAX_IMAGE_BYTES)) {
+            throw new RejectedException("FACE_ENROLLMENT_COUNT", 0,
+                    "Cần đúng 3 ảnh (visitor) hoặc 5 ảnh (thành viên) hợp lệ.");
+        }
         var root = json.createObjectNode();
         var array = root.putArray("images");
         for (byte[] image : images) array.add(Base64.getEncoder().encodeToString(image));
@@ -131,11 +166,23 @@ public class FaceAiClient {
             if (node.path("ok").asBoolean(false) && status == 200) {
                 var fingerprint = node.path("model").path("fingerprint").asText("");
                 var encoded = node.path("embeddings");
-                if (!fingerprint.matches("[0-9a-f]{16,64}") || !encoded.isArray() || encoded.size() != 5)
+                if (!fingerprint.matches("[0-9a-f]{16,64}") || !encoded.isArray() || !validSetSize(encoded.size()))
                     throw new IllegalArgumentException();
                 var vectors = new ArrayList<float[]>();
-                for (var item : encoded) vectors.add(decode(Base64.getDecoder().decode(item.asText())));
-                return new Enrollment(fingerprint, List.copyOf(vectors));
+                for (var item : encoded) {
+                    if (item == null || item.isNull() || item.isMissingNode()) {
+                        vectors.add(null);
+                        continue;
+                    }
+                    var text = item.asText("");
+                    if (text == null || text.isBlank()) {
+                        vectors.add(null);
+                        continue;
+                    }
+                    vectors.add(decode(Base64.getDecoder().decode(text)));
+                }
+                // List.copyOf rejects nulls; null slots mean NO_FACE.
+                return new Enrollment(fingerprint, Collections.unmodifiableList(vectors));
             }
             var code = node.path("code").asText("");
             var message = node.path("message").asText("");
@@ -149,6 +196,8 @@ public class FaceAiClient {
         }
         throw new UnavailableException("AI_UNAVAILABLE");
     }
+    /** A visitor is enrolled from three photos (front/left/right); a member from five. */
+    public static boolean validSetSize(int count) { return count == 3 || count == 5; }
     private static boolean safeText(String message) {
         return message != null && message.length() >= 8 && message.length() <= 200 && message.chars().allMatch(ch -> ch >= 0x20);
     }

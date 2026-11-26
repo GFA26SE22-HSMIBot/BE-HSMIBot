@@ -42,6 +42,76 @@ def require(condition, message):
         raise DeployError(message)
 
 
+BUILDKIT_LOCK_PATH = "/var/lock/hsmibot-buildkit.lock"
+# Docker prints sizes in decimal units; accept the binary spellings too in case a client differs.
+SIZE_UNITS = {"b": 1, "kb": 1000, "mb": 1000**2, "gb": 1000**3, "tb": 1000**4,
+              "kib": 1024, "mib": 1024**2, "gib": 1024**3, "tib": 1024**4}
+
+
+def size_bytes(text):
+    """`1.5GB` back to a byte count, or None when the text is not a size.
+
+    Docker rounds to one decimal before printing, so this recovers the rounded figure rather than
+    the exact byte count. Reporting only; nothing branches on the result."""
+    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgGtT]i?[bB]|[bB])\s*", text or "")
+    return int(float(match.group(1)) * SIZE_UNITS[match.group(2).lower()]) if match else None
+
+
+def buildkit_lock(path, seconds, log, stage):
+    """Take the host-wide lock guarding the shared BuildKit store, or report why not.
+
+    Backend and Frontend hold *separate* deployment locks (`<state_dir>/deploy.lock` here,
+    `/var/lock/hsmibot-frontend-deploy.lock` there), so nothing stopped them from building and
+    pruning the same BuildKit cache store at the same time. BuildKit keeps that store consistent
+    itself and never prunes a record an in-flight build holds, so concurrency cannot corrupt an
+    image or a cache entry; what it can do is evict cache the other build was about to reuse, and
+    run two Maven builds at once on a three-core host with 4 GB of RAM. This lock serialises those
+    two windows across the repositories.
+
+    Returns `(handle, status)`, where status is HELD, BUSY or UNAVAILABLE, and the caller decides.
+    Closing the handle releases the lock. This function itself never raises for a lock it cannot
+    take; refusing is the caller's decision, taken differently at each of the two call sites.
+
+    The build refuses on either failure. BUSY means the other repository is building right now, and
+    building anyway after waiting out the timeout would defeat the serialisation entirely;
+    UNAVAILABLE means the lock file could not be opened at all -- an unwritable or missing
+    /var/lock -- so this host cannot serialise, which is the one case where proceeding is blind.
+    Refusing costs nothing there: the build is the last step before anything is mutated.
+
+    The prune gives way on either failure instead, because by then the deployment has already
+    succeeded and passed its health checks, and pruning late is harmless. An unavailable lock
+    cannot leave the cache permanently unbounded, because a build on such a host never ran."""
+    try:
+        handle = open(path, "a")
+    except OSError as exc:
+        log("BUILDKIT_LOCK=UNAVAILABLE stage=" + stage + " path=" + str(path) + " reason=" + str(exc))
+        return None, "UNAVAILABLE"
+    deadline = time.monotonic() + max(0, seconds)
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            log("BUILDKIT_LOCK=HELD stage=" + stage + " path=" + str(path))
+            return handle, "HELD"
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                log("BUILDKIT_LOCK=BUSY stage=" + stage + " path=" + str(path)
+                    + " waited_seconds=" + str(int(max(0, seconds))))
+                return None, "BUSY"
+            time.sleep(1)
+
+
+def human(value):
+    """Byte count as `df -h` would print it. Reporting only; nothing branches on this."""
+    if type(value) is not int or value < 0:
+        return "unknown"
+    size = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return ("%d%s" if unit == "B" else "%.1f%s") % (size, unit)
+        size /= 1024
+
+
 def version(value):
     require(bool(re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value)), "Invalid migration version")
     return tuple(int(n) for n in value.split("."))
@@ -778,6 +848,152 @@ COMMIT;"""
         self.log("BE_CLEANUP_STORAGE after_free_bytes=" + str(after) + " reclaimed_bytes=" + str(max(0, after - before)))
         self.log("BE_CLEANUP=PASS removed_containers=" + str(removed) + " removed_images=" + str(removed_images))
 
+    def build(self):
+        """Build the release image with Buildx explicitly.
+
+        `docker build` picks its builder from CLI and daemon defaults, so which builder ran was a
+        property of the host rather than of this script: production logs from 2026-11-15 show
+        classic-builder output on a host that now ships Buildx. Naming `buildx build` makes the
+        builder, the platform and the destination of the image deterministic. `--load` puts the
+        result in the local image store, which every later step (inspect, run, cleanup) depends on,
+        and is what a non-`docker` driver would otherwise skip. The immutable `<image>:<sha>` tag,
+        the GIT_SHA build argument behind the revision label, and the 30 minute ceiling are
+        unchanged, so the image this produces is the same artifact as before."""
+        platform = self.c.get("build_platform", "linux/amd64")
+        require(bool(re.fullmatch(r"linux/[a-z0-9]+(?:/v[0-9]+)?", platform)), "Invalid build_platform")
+        # Serialised against a Frontend deployment building through the same daemon. The build does
+        # not start without the lock: neither a busy lock (the other repository is building) nor an
+        # unavailable one (no lock file, so no serialisation at all) may be bypassed silently. This
+        # is the last point where refusing costs nothing -- nothing has been built, backed up,
+        # migrated or restarted yet -- so the deployment stops here rather than running unserialised.
+        # The command below is unchanged by the lock, so the 2026-11-16 VPS validation still covers
+        # exactly this invocation.
+        handle, status = buildkit_lock(self.c.get("buildkit_lock_path", BUILDKIT_LOCK_PATH),
+                                       self.c.get("buildkit_lock_build_seconds", 900), self.log, "build")
+        require(handle is not None,
+                "BUILDKIT_LOCK=" + str(status) + " stage=build; refusing to build without the shared"
+                " BuildKit lock. Nothing was built, backed up, migrated or restarted.")
+        try:
+            return self.docker("buildx", "build",
+                               "--progress", "plain",
+                               "--platform", platform,
+                               "--build-arg", "GIT_SHA=" + self.sha,
+                               "--tag", self.image,
+                               "--load",
+                               str(self.release), timeout=1800)
+        finally:
+            handle.close()
+            self.log("BUILDKIT_LOCK=RELEASED stage=build")
+
+    def filesystems(self):
+        """Free space per filesystem this deployment uses, the `df -h /` of the report,
+        plus Docker's own storage breakdown. `system df` is read-only: it reports and
+        reclaims nothing, and it is the only `system` call this deployment may make."""
+        try:
+            for line in self.docker("system", "df").splitlines():
+                if line.strip():
+                    self.log("BE_STORAGE_DOCKER " + " ".join(line.split()))
+        except DeployError as exc:
+            self.log("BE_STORAGE_DOCKER=UNKNOWN reason=" + str(exc))
+        seen = []
+        for label, path in (("root", "/"), ("docker", self.docker_root), ("state", self.state_dir)):
+            try:
+                usage = shutil.disk_usage(path)
+            except OSError as exc:
+                self.log("BE_STORAGE_FS=UNKNOWN which=" + label + " reason=" + str(exc))
+                continue
+            key = (usage.total, usage.free)
+            self.log("BE_STORAGE_FS which=" + label + " path=" + str(path)
+                     + " total=" + human(usage.total) + " used=" + human(usage.total - usage.free)
+                     + " free=" + human(usage.free) + " free_bytes=" + str(usage.free)
+                     + (" (same filesystem as an earlier line)" if key in seen else ""))
+            seen.append(key)
+
+    def retained(self):
+        """Name the Current and Previous generation the VPS keeps, by container and image identity."""
+        for reason, identifier in (("current", self.new_id), ("previous_rollback", self.old["Id"] if self.old else None)):
+            if not identifier:
+                self.log("BE_RETAINED=NONE reason=" + reason)
+                continue
+            try:
+                container = self.inspect(identifier)
+                size = json.loads(self.docker("image", "inspect", container["Image"]))[0].get("Size")
+            except (DeployError, ValueError, KeyError, IndexError) as exc:
+                self.log("BE_RETAINED=UNKNOWN reason=" + reason + " detail=" + str(exc))
+                continue
+            self.log("BE_RETAINED reason=" + reason + " container=" + container["Name"].lstrip("/")
+                     + " tag=" + str(container["Config"].get("Image"))
+                     + " image=" + str(container["Image"])
+                     + " image_size=" + (human(size) if type(size) is int else "unknown"))
+
+    def build_cache(self):
+        """Bounded build-cache retention, so the shared BuildKit cache store cannot grow without
+        limit. Cache only: `buildx prune` addresses the build cache and can never reach an image,
+        container, volume or backup, whatever the arguments.
+
+        The two bounds are applied as two separate calls, because combining them into one disables
+        the ceiling. Buildx lifts `until=<h>h` out of the filter set into BuildKit's KeepDuration,
+        and BuildKit's pruner only considers a record for deletion when its last-used time is older
+        than that cut-off; it then stops as soon as a pass frees nothing, however far over the
+        ceiling the store still is. A cache reused by every deployment is never that old, so a
+        single call carrying both bounds can never enforce the ceiling. Passing the ceiling alone
+        puts BuildKit in its space-reclaiming mode instead, deleting least-recently-used records one
+        at a time until the store fits -- which evicts the dependency layer last, since every build
+        reuses it and it is therefore both the most recently used and the most used record.
+
+        The ceiling is a budget for the whole BuildKit store on the host, not for this repository:
+        the Frontend deployment builds through the same daemon and the same default builder, so it
+        prunes the same cache. The two ceilings have to agree; see deploy/README.md section 9."""
+        policy = self.c.get("build_cache") or {}
+        if policy.get("enabled") is False:
+            self.log("BE_BUILD_CACHE=SKIPPED reason=disabled")
+            return
+        hours, cap = policy.get("max_age_hours", 168), policy.get("max_used_bytes", 8 * 1024**3)
+        require(type(hours) is int and 1 <= hours <= 8760, "build_cache.max_age_hours out of range")
+        require(type(cap) is int and cap >= 512 * 1024**2, "build_cache.max_used_bytes must allow at least 512 MiB")
+        # Never prune while the other repository builds through the same store: that is exactly the
+        # window where a prune would evict cache a running build is about to reuse. Pruning is
+        # advisory and the deployment has already succeeded by now, so a lock that cannot be held --
+        # busy or unavailable -- skips the prune with a warning instead of failing anything. The
+        # build already refused to run unserialised, so an unavailable lock cannot reach this far
+        # and leave the cache permanently unbounded.
+        handle, status = buildkit_lock(self.c.get("buildkit_lock_path", BUILDKIT_LOCK_PATH),
+                                       self.c.get("buildkit_lock_cache_seconds", 60), self.log, "cache")
+        if handle is None:
+            self.log("BE_BUILD_CACHE=SKIPPED reason=buildkit_lock_" + str(status).lower()
+                     + "; nothing pruned, the next deployment applies the same bounds")
+            return
+        # `--max-used-space` is the ceiling allowed to remain. It is NOT the renamed `--keep-storage`:
+        # Buildx renamed that one to `--reserved-space`, a floor to keep rather than a ceiling to
+        # enforce, so it would never bound growth. `--force` only answers the confirmation prompt.
+        # Each pass is reported and fails on its own, so one failure never hides the other's result.
+        outcomes = []
+        try:
+            for name, bound in (("age", ("--filter", "until=" + str(hours) + "h")),
+                                ("ceiling", ("--max-used-space=" + str(cap),))):
+                try:
+                    output = self.docker("buildx", "prune", "--force", *bound)
+                except DeployError as exc:
+                    outcomes.append(name + "=FAIL")
+                    self.log("BE_BUILD_CACHE_WARNING pass=" + name + " status=FAIL exit=nonzero"
+                             + " reclaimed_bytes=0 reason=" + str(exc)
+                             + "; the other pass still runs and the deployment stays successful")
+                    continue
+                total = re.search(r"(?im)^Total:\s*(.+)$", output or "")
+                text = total.group(1).strip() if total else "unreported"
+                size = size_bytes(text)
+                outcomes.append(name + "=PASS")
+                self.log("BE_BUILD_CACHE_PASS pass=" + name + " status=PASS exit=0"
+                         + " reclaimed=" + text
+                         + " reclaimed_bytes=" + (str(size) if size is not None else "unreported"))
+        finally:
+            handle.close()
+            self.log("BUILDKIT_LOCK=RELEASED stage=cache")
+        statuses = [outcome.rpartition("=")[2] for outcome in outcomes]
+        overall = "PASS" if statuses == ["PASS", "PASS"] else ("FAIL" if "PASS" not in statuses else "PARTIAL")
+        self.log("BE_BUILD_CACHE=" + overall + " max_age_hours=" + str(hours)
+                 + " max_used_bytes=" + str(cap) + " " + " ".join(outcomes))
+
     def execute(self):
         try:
             self.preflight()
@@ -792,7 +1008,7 @@ COMMIT;"""
                 self.log("BE_CLEANUP=SKIPPED reason=already_current")
                 return 0
             self.stage = "build"
-            self.log(self.docker("build", "--build-arg", "GIT_SHA=" + self.sha, "--tag", self.image, str(self.release), timeout=1800))
+            self.log(self.build())
             self.stage = "backup"
             self.backup()
             self.migrate()
@@ -830,10 +1046,14 @@ COMMIT;"""
             self.save(outcome)
             return 1
         # Outside the deployment's try block: a cleanup failure can never reach the rollback above.
-        try:
-            self.cleanup()
-        except Exception as exc:
-            self.log("BE_CLEANUP_WARNING reason=" + str(exc) + "; deployment stays successful, remaining objects kept")
+        # Each step below is independent and advisory: the deployment has already succeeded, so a
+        # failure here is reported and nothing is retried, rolled back or removed.
+        for step, warning in ((self.cleanup, "BE_CLEANUP_WARNING"), (self.build_cache, "BE_BUILD_CACHE_WARNING"),
+                              (self.retained, "BE_RETAINED_WARNING"), (self.filesystems, "BE_STORAGE_FS_WARNING")):
+            try:
+                step()
+            except Exception as exc:
+                self.log(warning + " reason=" + str(exc) + "; deployment stays successful, remaining objects kept")
         return 0
 
 

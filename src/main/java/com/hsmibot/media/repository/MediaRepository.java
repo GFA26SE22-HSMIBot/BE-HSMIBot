@@ -25,6 +25,7 @@ public interface MediaRepository extends JpaRepository<Media, Long> {
             + " and m.objectKey is not null and m.expiresAt<=:now"
             + " and exists (select o.operationId from MediaStorageOperation o where o.mediaId=m.mediaId"
             + " and o.operationType='UPLOAD' and o.status='FINALIZED' and o.accountingStatus='APPLIED')"
+            + " and not exists (select ae.media.mediaId from AlertEvidence ae where ae.media=m)"
             + " order by m.cleanupAttemptedAt asc nulls first, m.expiresAt asc, m.mediaId asc")
     List<Long> retentionDue(@Param("now") java.time.LocalDateTime now, org.springframework.data.domain.Pageable page);
 }

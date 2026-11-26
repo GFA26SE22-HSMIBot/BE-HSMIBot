@@ -53,6 +53,8 @@ class MissionNavigationIntegrationTest {
  @Autowired MqttInbound inbound; @Autowired MqttCancelPublisher cancels; @Autowired MqttContract contract;
  @Autowired MqttSettings settings; @Autowired RobotTelemetryService status; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
+ @Autowired com.hsmibot.mission.repository.MissionEventRepository missionEvents;
+ @Autowired com.hsmibot.mission.repository.MissionRepository missionRows;
  @MockitoBean MqttWire wire;
  @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  @Autowired com.hsmibot.configsync.service.ConfigurationSyncService configurations;
@@ -213,6 +215,37 @@ class MissionNavigationIntegrationTest {
   assertThatThrownBy(()->execution.start(owner,id)).hasMessageContaining("Endpoint");
   assertThat(commands.forMission(id)).isEmpty();
   assertThat(missionStatus(id)).isEqualTo("QUEUED");
+ }
+ @Test void pathBlockedAlertsAndStartsRecoveryDockWhenChargerExists() throws Exception{
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   var map=maps.findAll().stream().filter(m->m.getHouse().getHouseId().equals(house)).findFirst().orElseThrow();
+   var charger=new Endpoint();charger.setMap(map);charger.setEndpointKey("EP_CHARGER");charger.setEndpointName("Sạc");
+   charger.setEndpointType("CHARGER");charger.setFrameId("map");charger.setStatus("ACTIVE");
+   charger.setPositionX(new BigDecimal("0.2"));charger.setPositionY(new BigDecimal("0.1"));charger.setOrientation(BigDecimal.ZERO);
+   endpoints.saveAndFlush(charger);
+  });
+  var id=started();var c=command(id);mqtt.prepare(id);
+  inbound.accept(settings.results(),result(id,c,false,MqttContract.PATH_BLOCKED),false,1,wire);
+  assertThat(missionStatus(id)).isEqualTo("FAILED");
+  assertThat(missionEvents.findByIdempotencyKey("obstacle-mission:"+id+":"+MqttContract.PATH_BLOCKED)).isPresent();
+  BooleanSupplier recovery=()->missionRows.findAll().stream().anyMatch(m->
+    robot.equals(m.getRobot().getRobotId())&&"OBSTACLE_RECOVERY".equals(m.getTriggerType())
+      &&m.getExecutionSnapshot()!=null&&id.equals(((Number)((Map<?,?>)m.getExecutionSnapshot().get("obstacleRecovery")).get("fromMissionId")).longValue()));
+  await(recovery);
+  var dock=missionRows.findAll().stream().filter(m->"OBSTACLE_RECOVERY".equals(m.getTriggerType())
+    &&id.equals(((Number)((Map<?,?>)m.getExecutionSnapshot().get("obstacleRecovery")).get("fromMissionId")).longValue()))
+    .findFirst().orElseThrow();
+  assertThat(dock.getStatus()).isIn("QUEUED","RUNNING","COMPLETED","FAILED","CANCEL_REQUESTED","RECONCILING");
+  assertThat(commands.forMission(dock.getMissionId())).isNotEmpty();
+ }
+ @Test void stuckNoEscapeAlertsWithoutRecoveryDock(){
+  var id=started();var c=command(id);mqtt.prepare(id);
+  inbound.accept(settings.results(),result(id,c,false,MqttContract.STUCK_NO_ESCAPE),false,1,wire);
+  assertThat(missionStatus(id)).isEqualTo("FAILED");
+  assertThat(missionEvents.findByIdempotencyKey("obstacle-mission:"+id+":"+MqttContract.STUCK_NO_ESCAPE)).isPresent();
+  assertThat(missionRows.findAll().stream().noneMatch(m->"OBSTACLE_RECOVERY".equals(m.getTriggerType())
+    &&m.getExecutionSnapshot()!=null&&m.getExecutionSnapshot().get("obstacleRecovery") instanceof Map<?,?> rec
+    &&id.equals(((Number)rec.get("fromMissionId")).longValue()))).isTrue();
  }
 
  String telemetryJson(String bootId,long sequence,String pose,String battery,String nav){

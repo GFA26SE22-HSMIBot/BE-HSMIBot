@@ -99,7 +99,6 @@ public class MapActivationService {
 
     private Result apply(House house, RobotMap map) {
         Long houseId = house.getHouseId();
-        if (Objects.equals(house.getActiveMapId(), map.getMapId())) throw error(409, "MAP_ALREADY_ACTIVE", "Map đã là Map đang dùng của House.");
         if (!"READY".equals(map.getStatus())) throw error(409, "MAP_NOT_READY", "Chỉ Map READY mới được kích hoạt.");
         String sha = activeMaps.imageSha256(map);
         if (sha == null) throw error(409, "MAP_HASH_UNKNOWN", "Chưa xác định được SHA-256 của file bản đồ; không thể kích hoạt an toàn.");
@@ -107,6 +106,8 @@ public class MapActivationService {
         var houseRobots = robots.findByHouseHouseIdOrderByRobotId(houseId);
         // No Robot to confirm anything: the Map only becomes the House's working Map in the Backend.
         if (houseRobots.isEmpty()) {
+            if (Objects.equals(house.getActiveMapId(), map.getMapId()))
+                throw error(409, "MAP_ALREADY_ACTIVE", "Map đã là Map đang dùng của House.");
             switchActive(house, map.getMapId());
             return new Result(view(house), null);
         }
@@ -116,6 +117,10 @@ public class MapActivationService {
         Long robotId = mqtt.isEnabled() ? mqtt.getRobotDatabaseId() : null;
         if (robotId == null || houseRobots.stream().noneMatch(r -> r.getRobotId().equals(robotId)))
             throw error(503, "ROBOT_OPERATION_UNAVAILABLE", "Kênh MQTT tới Robot của House chưa sẵn sàng.");
+        // Already the House Active Map: refuse unless live telemetry proves the Robot is on another map/hash,
+        // so OWNER can re-send APPLY_MAP after registry drift (e.g. git reset restored the default map).
+        if (Objects.equals(house.getActiveMapId(), map.getMapId()) && !robotNeedsResync(robotId, map, sha))
+            throw error(409, "MAP_ALREADY_ACTIVE", "Map đã là Map đang dùng của House.");
         if (teleop.controlActive(robotId)) throw error(409, "TELEOP_ACTIVE", "Robot đang được điều khiển Teleop.");
         modes.requireNavigation(robotId);
         var params = json.createObjectNode().put("name", map.getRobotMapKey()).put("imageSha256", sha);
@@ -125,6 +130,14 @@ public class MapActivationService {
             latest.put(houseId, new Request(houseId, robotId, map.getMapId(), sent.requestId(), sent.sentAt(), "PENDING", null));
             return new Result(view(house), sent.requestId());
         }
+    }
+
+    /** True when a live mode sample names a different map or PGM hash than the candidate Active Map. */
+    private boolean robotNeedsResync(Long robotId, RobotMap map, String sha) {
+        var mode = telemetry.liveMode(robotId);
+        if (mode == null || mode.activeMap() == null) return false;
+        if (!map.getRobotMapKey().equals(mode.activeMap())) return true;
+        return mode.activeMapSha256() != null && !mode.activeMapSha256().equals(sha);
     }
 
     /** Idempotent: a repeated confirming sample finds the request already CONFIRMED and changes nothing. */

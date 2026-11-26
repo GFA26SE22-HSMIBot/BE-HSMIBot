@@ -38,4 +38,29 @@ class AlertDistributionServiceTest {
         assertEquals(10L,result.houseId()); assertEquals(1,result.recipientCount());
         verify(recipients,times(1)).save(any());
     }
+
+    @Test void environmentAlertCooldownSuppressesSameSubjectToken() {
+        var alerts=mock(AlertRepository.class); var recipients=mock(AlertRecipientRepository.class);
+        var members=mock(HouseMemberRepository.class); var events=mock(MissionEventRepository.class);
+        var service=new AlertDistributionService(alerts,recipients,members,events,
+                mock(com.hsmibot.house.service.HouseAccess.class),
+                mock(com.hsmibot.house.service.HousePolicyService.class),
+                mock(com.hsmibot.realtime.HouseRealtimePublisher.class),
+                java.time.Duration.ofMinutes(5));
+        var house=new House(); house.setHouseId(10L);
+        var robot=new Robot(); robot.setRobotId(7L); robot.setHouse(house);
+        String cooldownKey="live-unknown-person:7:abc";
+        var prior=new Alert(); prior.setAlertId(99L); prior.setHouse(house);
+        when(alerts.findByDedupeKey(anyString())).thenReturn(Optional.empty());
+        when(alerts.findTopByHouseHouseIdAndCooldownKeyAndCreatedAtAfterOrderByCreatedAtDesc(
+                eq(10L), eq(cooldownKey), any())).thenReturn(Optional.of(prior));
+        when(recipients.countByAlertAlertId(99L)).thenReturn(1);
+        var result=service.distributeEnvironmentAlert(robot, "UNKNOWN_PERSON", "WARNING",
+                "Phát hiện người lạ", "msg", "dedupe-new", cooldownKey,
+                java.time.LocalDateTime.now().plusSeconds(60));
+        assertTrue(result.cooldownSuppressed());
+        assertEquals(99L, result.alertId());
+        verify(alerts, never()).save(any());
+        verify(recipients, never()).save(any());
+    }
 }

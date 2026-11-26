@@ -195,7 +195,7 @@ public class EnvironmentMonitoringService {
                     + " liên tục quá " + settings.getDebounce().toSeconds() + " giây.";
             var dispatch = alerts.distributeEnvironmentAlert(robot, metric.anomaly(), episode.getSeverity(),
                     metric.title(), message, dedupeKey(episode), cooldownKey(episode),
-                    stamp(now.plus(settings.getCooldown())));
+                    stamp(now), stamp(now.plus(settings.getCooldown())));
             episode.setAlertId(dispatch.alertId());
             episode.setLastNotifiedAt(stamp(now));
         }
@@ -239,7 +239,7 @@ public class EnvironmentMonitoringService {
                     "Cảm biến môi trường mất tín hiệu",
                     "Cảm biến " + reading.metric() + " đang ở trạng thái " + reading.status()
                             + " quá " + settings.getSensorOfflineAfter().toSeconds() + " giây.",
-                    dedupeKey(episode), cooldownKey(episode), stamp(now.plus(settings.getSensorOfflineCooldown())));
+                    dedupeKey(episode), cooldownKey(episode), stamp(now), stamp(now.plus(settings.getSensorOfflineCooldown())));
             episode.setAlertId(dispatch.alertId());
             episode.setLastNotifiedAt(stamp(now));
         }

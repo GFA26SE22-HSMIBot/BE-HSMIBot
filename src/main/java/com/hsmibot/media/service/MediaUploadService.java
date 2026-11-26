@@ -39,13 +39,27 @@ public class MediaUploadService {
     private final MissionEventRepository events;
     private final MediaOperationLock operationLock;
     private final TransactionTemplate write;
+    private final com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents;
+    private final com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents;
 
     public MediaUploadService(MediaRepository media, MediaStorage storage, AlertRepository alerts, MissionEventRepository events,
                               com.hsmibot.house.service.HousePolicyService policies, MediaOperationLock operationLock,
                               PlatformTransactionManager manager,
                               @Value("${app.media.max-size:26214400}") long maxSize) {
+        this(media,storage,alerts,events,policies,operationLock,manager,maxSize,null,null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public MediaUploadService(MediaRepository media, MediaStorage storage, AlertRepository alerts, MissionEventRepository events,
+                              com.hsmibot.house.service.HousePolicyService policies, MediaOperationLock operationLock,
+                              PlatformTransactionManager manager,
+                              @Value("${app.media.max-size:26214400}") long maxSize,
+                              com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+                              com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents) {
         this.media = media; this.storage = storage; this.alerts = alerts; this.events = events; this.policies = policies; this.maxSize = maxSize;
         this.operationLock = operationLock; this.write = new TransactionTemplate(manager);
+        this.liveEvents = liveEvents;
+        this.liveFireEvents = liveFireEvents;
     }
 
     public MediaResponse uploadFromGateway(Long robotId, Long mediaId, MultipartFile file) {
@@ -150,6 +164,15 @@ public class MediaUploadService {
     private void authorizeRead(Media current, Long accountId) {
         if(current.getCaptureRequest()!=null) {
             policies.require(accountId,house(current),com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);
+            return;
+        }
+        if(current.getMissionEvent()==null && current.getAlert()==null) {
+            Long houseId=liveEvents==null?null:liveEvents.findFirstByMediaId(current.getMediaId()).map(e->e.getHouseId()).orElse(null);
+            if(houseId==null && liveFireEvents!=null) {
+                houseId=liveFireEvents.findFirstByMediaId(current.getMediaId()).map(e->e.getHouseId()).orElse(null);
+            }
+            if(houseId==null)throw notFound();
+            policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);
             return;
         }
         boolean allowed = current.getAlert() != null && alerts.findAccessible(current.getAlert().getAlertId(), accountId).isPresent();

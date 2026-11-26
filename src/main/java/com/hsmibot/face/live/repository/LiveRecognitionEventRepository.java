@@ -10,4 +10,5 @@ public interface LiveRecognitionEventRepository extends JpaRepository<LiveRecogn
     Optional<LiveRecognitionEvent> findByEventKey(String eventKey);
     List<LiveRecognitionEvent> findByHouseIdOrderByCreatedAtDesc(Long houseId, Pageable pageable);
     Optional<LiveRecognitionEvent> findByLiveRecognitionEventIdAndHouseId(Long id, Long houseId);
+    Optional<LiveRecognitionEvent> findFirstByMediaId(Long mediaId);
 }

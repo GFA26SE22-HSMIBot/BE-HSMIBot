@@ -157,10 +157,46 @@ file_lacks "workflow: deploy has no push trigger (no duplicate deploy)" "$DEPLOY
 # shellcheck disable=SC2016 # literal text searched in the workflow, not expanded here
 file_has "workflow: deploy runs the exact release script" "$DEPLOY_YML" 'DEPLOY_GIT_SHA="$target"'
 file_has "workflow: first rollout is explicitly gated" "$DEPLOY_YML" "BE_VPS_DEPLOY_ENABLED"
-file_has "workflow: deployment requires offline checks" "$DEPLOY_YML" "needs: checks"
-file_has "workflow: CI builds and tests pull requests" "$CI_YML" "./mvnw -B test"
+file_has "workflow: deployment requires the proof gate and offline checks" "$DEPLOY_YML" "needs: [gate, checks]"
+file_has "workflow: deployment refuses a failed re-run" "$DEPLOY_YML" "(needs.checks.result == 'success' || needs.checks.result == 'skipped')"
+file_has "workflow: the proof gate fails closed" "$DEPLOY_YML" "echo 'retest=true' >> \"\$GITHUB_OUTPUT\""
+file_has "workflow: CI builds and tests pull requests" "$CI_YML" "./mvnw -B -ntp test"
+file_has "workflow: CI records the tree it tested" "$CI_YML" "tested-tree-\${{ env.TESTED_TREE }}"
 file_lacks "workflow: CI never runs on merge/close" "$CI_YML" "closed"
 file_lacks "workflow: CI uses no deployment secrets" "$CI_YML" "secrets."
+
+# The artifact is what the deployment gate trusts, so it must be unreachable until every required
+# job has passed. If this assertion ever has to be relaxed, the gate stops meaning anything.
+file_has "workflow: the tested-tree artifact needs every required job" "$CI_YML" \
+  "needs: [deploy-scripts, backend, backend-postgres]"
+file_has "workflow: Tier 1 runs the migration classes" "$CI_YML" \
+  "-Dtest=IsolatedPostgresSchemaValidationTest,PostgresFaceGalleryAckMigrationTest,"
+# All nine classes are required. Each name is asserted separately so that dropping one from the
+# command is a failure here rather than a quietly smaller tier.
+for tier1_class in PostgresMqttMigrationTest PostgresZoneEndpointMigrationIntegrationTest \
+                   LegacySchemaMigrationTest PostgresEnvironmentMigrationTest \
+                   PostgresMissionMigrationTest PostgresFinalMigrationIntegrationTest \
+                   PostgresMultiMapMigrationTest; do
+  file_has "workflow: Tier 1 includes $tier1_class" "$CI_YML" "$tier1_class"
+done
+# The manifest is what makes the tier countable: a class that vanishes, or one that grows a test
+# nobody declared, has to fail rather than pass quietly.
+file_has "workflow: Tier 1 pins a class-level manifest" "$CI_YML" \
+  "MANIFEST = {"
+file_has "workflow: Tier 1 fails on a class that did not run" "$CI_YML" \
+  "did not run at all"
+file_has "workflow: Tier 1 refuses a non-loopback database" "$CI_YML" \
+  "deploy/check-ci-database-env.py 55440"
+# The guard is only as good as the allowlist it is handed, so the names travel with the assertion.
+file_has "workflow: Tier 1 names its disposable databases explicitly" "$CI_YML" \
+  "flyway_full_test hsmibot_env_migration_ci hsmibot_mqtt_integration_ci"
+# Every role the tier creates must be NOSUPERUSER: the tests assert it, and that is the point.
+file_lacks "workflow: Tier 1 creates no superuser role" "$CI_YML" "LOGIN SUPERUSER"
+file_has "workflow: Tier 1 refuses to pass while skipping" "$CI_YML" \
+  "reported %s=%s"
+# The sixteen PG_AUTH_* classes fall back to SUPABASE_DB_USERNAME/PASSWORD when their own
+# variables are unset, so no SUPABASE_ variable may exist anywhere in this workflow.
+file_lacks "workflow: CI never mentions a production database variable" "$CI_YML" "SUPABASE_DB"
 
 echo "passed=$passed failed=$failed"
 [[ "$failed" == 0 ]]

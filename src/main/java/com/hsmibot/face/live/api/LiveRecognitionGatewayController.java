@@ -15,6 +15,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import jakarta.validation.Valid;
 import java.time.Instant;
 
 @RestController
@@ -51,6 +52,35 @@ public class LiveRecognitionGatewayController {
         return ApiResponse.of(service.workerGallery(robotId));
     }
 
+    @Operation(operationId = "relayLiveRecognitionTracks",
+            summary = "Relay metadata nhiều khuôn mặt tới FE; không ghi DB/ảnh/Alert")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Track batch relayed over STOMP",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = TrackRelayEnvelope.class),
+                    examples = @ExampleObject(value = "{\"data\":{\"acceptedTracks\":2,\"relayedAt\":\"2026-11-19T05:00:00Z\"}}")))
+    @PostMapping(value = "/tracks", consumes = MediaType.APPLICATION_JSON_VALUE, produces = "application/json")
+    public ApiResponse<TrackRelayResponse> tracks(
+            @Parameter(description = "Provisioned Robot ID", required = true) @PathVariable Long robotId,
+            @Parameter(description = "Gateway shared secret", required = true)
+            @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key,
+            @Valid @RequestBody TrackBatch batch) {
+        credentials.validateKey(key);
+        return ApiResponse.of(service.relayTracks(robotId, batch));
+    }
+
+    @Operation(operationId = "heartbeatLiveRecognitionEpisodes",
+            summary = "Cập nhật lastSeen Episode, không lưu ảnh hay Event")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Episode heartbeats accepted",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = TrackRelayEnvelope.class),
+                    examples = @ExampleObject(value = "{\"data\":{\"acceptedTracks\":1,\"relayedAt\":\"2026-11-19T05:00:00Z\"}}")))
+    @PostMapping(value = "/presence", consumes = MediaType.APPLICATION_JSON_VALUE, produces = "application/json")
+    public ApiResponse<TrackRelayResponse> presence(
+            @PathVariable Long robotId,
+            @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key,
+            @Valid @RequestBody PresenceBatch batch) {
+        credentials.validateKey(key);
+        return ApiResponse.of(service.heartbeat(robotId, batch));
+    }
+
     @Operation(operationId = "ingestLiveRecognitionEvent", summary = "Nhận kết quả nhận diện + ảnh chứng cứ")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Ingested or duplicate",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = IngestEnvelope.class),
@@ -61,6 +91,8 @@ public class LiveRecognitionGatewayController {
             @Parameter(description = "Gateway shared secret", required = true)
             @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key,
             @RequestPart("eventKey") String eventKey,
+            @RequestPart(value = "trackId", required = false) String trackId,
+            @RequestPart(value = "subjectToken", required = false) String subjectToken,
             @RequestPart("status") String status,
             @RequestPart(value = "reason", required = false) String reason,
             @RequestPart(value = "subjectKind", required = false) String subjectKind,
@@ -73,7 +105,7 @@ public class LiveRecognitionGatewayController {
             @RequestPart(value = "capturedAt", required = false) String capturedAt,
             @RequestPart(value = "evidence", required = false) MultipartFile evidence) {
         credentials.validateKey(key);
-        return ApiResponse.of(service.ingest(robotId, eventKey, status, reason, subjectKind,
+        return ApiResponse.of(service.ingest(robotId, eventKey, trackId, subjectToken, status, reason, subjectKind,
                 parseLong(subjectId), displayName, parseDouble(similarity), parseDouble(margin),
                 bboxJson, modelFingerprint, parseInstant(capturedAt), evidence));
     }
@@ -83,6 +115,9 @@ public class LiveRecognitionGatewayController {
 
     @Schema(name = "LiveRecognitionIngestEnvelope")
     public record IngestEnvelope(IngestResponse data) {}
+
+    @Schema(name = "LiveRecognitionTrackRelayEnvelope")
+    public record TrackRelayEnvelope(TrackRelayResponse data) {}
 
     private static Long parseLong(String v) {
         if (v == null || v.isBlank()) return null;

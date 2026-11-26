@@ -2,31 +2,50 @@
   "V51__media_filesystem_storage.sql": {
     "sha256": "505aa2b9f40d147004831ba1dbfbe6446910c0bfc34ec2d5b3f3608853e06bdb",
     "backward_compatible": true,
-    "compatible_from": ["50"],
+    "compatible_from": [
+      "50"
+    ],
     "reason": "Nullable media metadata, no old mapped fields removed or changed."
   },
   "V52__endpoint_zone_link.sql": {
     "sha256": "9af7882d8b00894282fa01cc3f3cd9f34128b4e382fbcdb501e52bdc8b6649fa",
     "backward_compatible": true,
-    "compatible_from": ["50", "51"],
+    "compatible_from": [
+      "50",
+      "51"
+    ],
     "reason": "Nullable Zone link; old Endpoint writers keep null and do not address the new relationship."
   },
   "V53__endpoint_zone_order.sql": {
     "sha256": "a83113b3e208f585c0e3ec37ef77c9d7bd9e23f8735054f4b993fca4411cd4c2",
     "backward_compatible": true,
-    "compatible_from": ["50", "51"],
+    "compatible_from": [
+      "50",
+      "51"
+    ],
     "reason": "Old pre-V52 writers leave both new Zone fields null; ordered relation writers supply both."
   },
   "V54__safety_evaluation.sql": {
     "sha256": "86a99b67930df9cafedce8f85542612dbae0e4c8e58c013f2e7c43a43d0913e3",
     "backward_compatible": true,
-    "compatible_from": ["50", "51", "52", "53"],
+    "compatible_from": [
+      "50",
+      "51",
+      "52",
+      "53"
+    ],
     "reason": "New safety_evaluation table only. Running images do not read or write it, and no existing column or constraint changes."
   },
   "V55__map_key_sequences.sql": {
     "sha256": "8892b058570ad7cea2b6afdc1685476207671c0cfbc5d63bb2f5b12d4e1e6e50",
     "backward_compatible": true,
-    "compatible_from": ["50", "51", "52", "53", "54"],
+    "compatible_from": [
+      "50",
+      "51",
+      "52",
+      "53",
+      "54"
+    ],
     "reason": "Two new map counters with NOT NULL DEFAULT 1. Running images do not read or write them, and existing map inserts still succeed through the default."
   },
   "V56__media_upload_intent.sql": {
@@ -78,7 +97,9 @@
   "V62__gateway_command_deadline_extension.sql": {
     "sha256": "d52ee48c1a373f77a6c3467ef7860e2b6b376e0e98ca1dd884ee9ac9e63d5eda",
     "backward_compatible": true,
-    "compatible_from": ["61"],
+    "compatible_from": [
+      "61"
+    ],
     "reason": "Replaces the gateway_command trigger function only: an unacknowledged command's expires_at may move forward (MissionExecutionService.keepLaterDeadlines after a long MOVE_TO_POINT); identity, payload and ACKED outcomes stay immutable. No column changed; the previous app version keeps working."
   },
   "V63__multi_map_per_house.sql": {
@@ -90,25 +111,104 @@
   "V64__face_gallery_sync_ack.sql": {
     "sha256": "638cff350c61536113fab4ee91afcabd4b5fe098e7d30bf3c460b1e354ed6c7e",
     "backward_compatible": true,
-    "compatible_from": ["63"],
+    "compatible_from": [
+      "63"
+    ],
     "reason": "Adds only per-Robot gallery acknowledgement metadata. Existing V63 images do not access the new table; existing columns, writes and ownership guards are unchanged."
   },
   "V65__mission_route_plan.sql": {
     "sha256": "583de9f700cfe72940c2a3bb57752cdd596b21a03ce484ef413abb71eb80caf5",
     "backward_compatible": true,
-    "compatible_from": ["63", "64"],
+    "compatible_from": [
+      "63",
+      "64"
+    ],
     "reason": "Adds only the nullable mission.route_plan jsonb. Older images do not map the column and keep inserting Missions with null; existing columns, constraints and writes are unchanged."
   },
   "V66__map_2d_blueprint.sql": {
     "sha256": "fa690a32eee84a564810019b598c6dcd7a41a2e1dbc099a9787db09c707729a9",
     "backward_compatible": true,
-    "compatible_from": ["63", "64", "65"],
+    "compatible_from": [
+      "63",
+      "64",
+      "65"
+    ],
     "reason": "Adds only the nullable map.blueprint_data column and the new map_blueprint_version table. Older images do not access the new table or column and keep reading and writing map rows with null blueprint_data; existing columns, constraints and writes are unchanged."
   },
   "V67__live_recognition_and_visitors.sql": {
     "sha256": "71d27594f7f1370f45a021137d8f9bacb0182b8ddb3eddb78485e9840880b0d1",
     "backward_compatible": true,
-    "compatible_from": ["63", "64", "65", "66"],
+    "compatible_from": [
+      "63",
+      "64",
+      "65",
+      "66"
+    ],
     "reason": "Adds only face_visitor, face_visitor_embedding and live_recognition_event tables. Older images do not read or write them; existing face_profile/face_image/face_embedding columns and FACE-04 Mission analysis are unchanged."
+  },
+  "V68__face_recognition_episode.sql": {
+    "sha256": "055f84b392c297cecd66d389e3073c3f1798cbb27042ba3180f342c48b3f6d14",
+    "backward_compatible": true,
+    "compatible_from": [
+      "67"
+    ],
+    "reason": "Adds the unknown-person episode table and nullable episode/track evidence fields. The V67 application does not access these additions, so its existing reads and writes remain valid."
+  },
+  "V69__visitor_five_photo_enrollment.sql": {
+    "sha256": "f3a19e3a15d01ae04fe98c0f9ec8021d1ee099d84e501c4efb0f632cfd4b3ed1",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Extends Visitor enrollment to five retained images and multiple embedding rows. The V67 entity assumes one embedding row per Visitor, so rollback to that application is unsafe after migration and requires release-scoped maintenance approval."
+  },
+  "V70__durable_member_face_enrollment.sql": {
+    "sha256": "cf3e884c7ce9ed97550bb58f6ed5df6b07f6465b222cbe1b9b3c83ce9bdb1320",
+    "backward_compatible": true,
+    "compatible_from": [
+      "67",
+      "68",
+      "69"
+    ],
+    "reason": "Adds durable Member enrollment attempt and retained candidate-image tables. Older applications ignore these new tables, so this migration itself remains compatible from V67 onward; V69 independently keeps the overall release rollback-unsafe."
+  },
+  "V71__robot_system_alert_without_location.sql": {
+    "sha256": "9098851d942f4a11187f654e8813fd7358b6af6fcbaf137697e196547c57a35c",
+    "backward_compatible": true,
+    "compatible_from": [
+      "67",
+      "68",
+      "69",
+      "70"
+    ],
+    "reason": "Only relaxes ck_alert_location_reference so ROBOT-sourced alerts may omit zone and mission event. Every row an older application writes still satisfies the new check; no column or table changes."
+  },
+  "V72__drop_face_visitor_valid_until.sql": {
+    "sha256": "168282b5f4929ac880b8579403d1c00fc55d5f818c9c893ad72288413eb9a43b",
+    "backward_compatible": false,
+    "compatible_from": [],
+    "reason": "Drops face_visitor.valid_until. Older images still map that column on FaceVisitor, so they must not serve traffic after this schema change; requires release-scoped maintenance approval."
+  },
+  "V73__alert_evidence.sql": {
+    "sha256": "3ace7aa2b8b601f83ec8743df7a9e6021d969755fa219844205fa181c9d4bb7e",
+    "backward_compatible": true,
+    "compatible_from": [
+      "72"
+    ],
+    "reason": "Adds only the alert_evidence junction table linking alerts to media evidence rows. Older images do not read or write it; existing alert and media columns, constraints and writers are unchanged."
+  },
+  "V74__live_fire_event.sql": {
+    "sha256": "3cc3a0a55e8bb7ecf0309ebe0828ab02281fe3f4ad5913f3386dc87a42b2a88b",
+    "backward_compatible": true,
+    "compatible_from": [
+      "73"
+    ],
+    "reason": "Adds only the live_fire_event table for camera fire-detection ingest. Older images do not access it; face live recognition, environment monitoring and existing tables are unchanged."
+  },
+  "V75__live_fire_episode_lifecycle.sql": {
+    "sha256": "fe5c68152908fe96cb04effefa5d9e552a50d9ece0cad514d267f3d5ad290b99",
+    "backward_compatible": true,
+    "compatible_from": [
+      "74"
+    ],
+    "reason": "Adds nullable episode/lifecycle/frame/thumbnail metadata columns to live_fire_event only. Older V74 images ignore the new columns and keep writing the existing live fire ingest fields; no drops or constraint hardenings."
   }
 }

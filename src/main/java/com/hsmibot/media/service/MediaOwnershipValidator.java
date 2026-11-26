@@ -42,6 +42,31 @@ final class MediaOwnershipValidator {
         if(robotHouse==null || (alert!=null && (alertHouse==null || !Objects.equals(robotHouse,alertHouse))))throw invalid();
         return robotHouse;
     }
+    static long requireRobotHouse(Media media,long robotId,
+            com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents) {
+        return requireRobotHouse(media, robotId, liveEvents, null);
+    }
+
+    static long requireRobotHouse(Media media,long robotId,
+            com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+            com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents) {
+        if(media.getCaptureRequest()==null && media.getMissionEvent()==null && media.getAlert()==null) {
+            if(liveEvents!=null) {
+                var event=liveEvents.findFirstByMediaId(media.getMediaId()).orElse(null);
+                if(event!=null) {
+                    if(!Objects.equals(event.getRobotId(),robotId) || event.getHouseId()==null)throw mismatch();
+                    return event.getHouseId();
+                }
+            }
+            if(liveFireEvents!=null) {
+                var fire=liveFireEvents.findFirstByMediaId(media.getMediaId()).orElseThrow(MediaOwnershipValidator::invalid);
+                if(!Objects.equals(fire.getRobotId(),robotId) || fire.getHouseId()==null)throw mismatch();
+                return fire.getHouseId();
+            }
+            if(liveEvents!=null) throw invalid();
+        }
+        return requireRobotHouse(media,robotId);
+    }
     private static ApiException mismatch(){return new ApiException(HttpStatus.FORBIDDEN,"MEDIA_ROBOT_MISMATCH","Media không thuộc Robot này.");}
     private static ApiException invalid(){return new ApiException(HttpStatus.FORBIDDEN,"MEDIA_ASSOCIATION_INVALID","Không xác minh được quan hệ ownership của media.");}
 }
