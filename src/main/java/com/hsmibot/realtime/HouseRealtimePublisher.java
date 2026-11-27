@@ -96,6 +96,26 @@ public class HouseRealtimePublisher {
         afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, null, data));
     }
 
+    public void alertRead(Long houseId, Long alertId, Long accountId, boolean read, java.time.LocalDateTime readAt) {
+        if (houseId == null || alertId == null) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("alertId", alertId);
+        data.put("accountId", accountId);
+        data.put("read", read);
+        data.put("readAt", readAt == null ? null : readAt.toString());
+        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.read", null, null, data));
+    }
+
+    public void alertReadAll(Long houseId, Long accountId, java.time.LocalDateTime readAt, int markedCount) {
+        if (houseId == null) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("houseId", houseId);
+        data.put("accountId", accountId);
+        data.put("readAt", readAt == null ? null : readAt.toString());
+        data.put("markedCount", markedCount);
+        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.read_all", null, null, data));
+    }
+
     public void memberEvent(Long houseId, String eventType, Map<String, Object> data) {
         if (houseId == null) return;
         afterCommit(() -> send(houseId, StompDestinations.MEMBERS, eventType, null, null, data));
