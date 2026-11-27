@@ -1,0 +1,38 @@
+package com.hsmibot.alert.engine;
+
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.time.Instant;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class PoseHistoryServiceTest {
+    @Test
+    void nearestUsesCaptureTimeNotLatest() {
+        AlertEngineSettings settings = new AlertEngineSettings(
+                true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(5),
+                Duration.ofSeconds(2), 2.0, 64, Duration.ofMinutes(5));
+        PoseHistoryService history = new PoseHistoryService(settings);
+        Instant t0 = Instant.now().minusSeconds(4);
+        Instant t1 = Instant.now().minusSeconds(2);
+        history.record(1L, new PoseHistoryService.PoseSample(t0, 15L, "home", 2.4, 3.7, 1.2, true));
+        history.record(1L, new PoseHistoryService.PoseSample(t1, 15L, "home", 5.0, 1.0, 0.0, true));
+
+        var pose = history.nearest(1L, t0.plusMillis(200));
+        assertThat(pose).isPresent();
+        assertThat(pose.get().x()).isEqualTo(2.4);
+        assertThat(pose.get().y()).isEqualTo(3.7);
+    }
+
+    @Test
+    void rejectsPoseOutsideInterpolationGap() {
+        AlertEngineSettings settings = new AlertEngineSettings(
+                true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(5),
+                Duration.ofMillis(500), 2.0, 64, Duration.ofMinutes(5));
+        PoseHistoryService history = new PoseHistoryService(settings);
+        Instant t0 = Instant.now().minusSeconds(1);
+        history.record(1L, new PoseHistoryService.PoseSample(t0, 15L, "home", 1, 1, 0, true));
+        assertThat(history.nearest(1L, t0.plusSeconds(3))).isEmpty();
+    }
+}

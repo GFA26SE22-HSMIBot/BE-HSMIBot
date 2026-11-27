@@ -92,9 +92,35 @@ public class HouseRealtimePublisher {
         data.put("severity", String.valueOf(alert.getSeverity()));
         data.put("title", alert.getTitle() == null ? "" : alert.getTitle());
         data.put("status", String.valueOf(alert.getStatus()));
+        putLocation(data, alert);
         Long missionId = alert.getMissionEvent() == null || alert.getMissionEvent().getMission() == null
                 ? null : alert.getMissionEvent().getMission().getMissionId();
         afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, null, data));
+    }
+
+    /** Severity escalation or evidence-only update for an existing alert (same alertId). */
+    public void alertUpdated(Alert alert, Long houseId, String previousSeverity, String newSeverity, String reason) {
+        if (alert == null || houseId == null) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("alertId", alert.getAlertId());
+        data.put("type", String.valueOf(alert.getAlertType()));
+        data.put("severity", String.valueOf(alert.getSeverity()));
+        data.put("previousSeverity", previousSeverity);
+        data.put("newSeverity", newSeverity);
+        data.put("reason", reason == null ? "" : reason);
+        data.put("title", alert.getTitle() == null ? "" : alert.getTitle());
+        data.put("status", String.valueOf(alert.getStatus()));
+        data.put("message", alert.getMessage() == null ? "" : alert.getMessage());
+        putLocation(data, alert);
+        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.updated", null, alert.getRobotId(), data));
+    }
+
+    private static void putLocation(Map<String, Object> data, Alert alert) {
+        if (alert.getZoneNameSnapshot() != null) data.put("zoneNameSnapshot", alert.getZoneNameSnapshot());
+        if (alert.getLocationStatus() != null) data.put("locationStatus", alert.getLocationStatus());
+        if (alert.getPositionX() != null) data.put("positionX", alert.getPositionX());
+        if (alert.getPositionY() != null) data.put("positionY", alert.getPositionY());
+        if (alert.getCategory() != null) data.put("category", alert.getCategory());
     }
 
     public void alertRead(Long houseId, Long alertId, Long accountId, boolean read, java.time.LocalDateTime readAt) {

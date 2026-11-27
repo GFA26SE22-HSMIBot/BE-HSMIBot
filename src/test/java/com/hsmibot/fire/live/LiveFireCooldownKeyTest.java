@@ -7,22 +7,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LiveFireCooldownKeyTest {
 
     @Test
-    void usesEpisodeIdWhenPresent() {
-        assertThat(LiveFireIngestService.fireCooldownKey(7, "ep-1", "ek-a"))
-                .isEqualTo("live-fire:7:fire:ep-1");
-        assertThat(LiveFireIngestService.fireCooldownKey(7, "ep-2", "ek-b"))
-                .isEqualTo("live-fire:7:fire:ep-2");
+    void notificationKeyIsRobotScopedNotEpisodeScoped() {
+        // Different AI episodes from the same robot must share one notify bucket so bbox drift
+        // / look-away cannot mint a second FIRE_DETECTED alert one second later.
+        assertThat(LiveFireIngestService.fireIncidentNotifyKey(9))
+                .isEqualTo("live-fire:9:fire-incident");
+        assertThat(LiveFireIngestService.fireCooldownKey(9, "ep-ff01adf38ecf", "ek-a"))
+                .isEqualTo("live-fire:9:fire-incident");
+        assertThat(LiveFireIngestService.fireCooldownKey(9, "ep-57c08075a1bb", "ek-b"))
+                .isEqualTo(LiveFireIngestService.fireCooldownKey(9, "ep-c81008adca17", "ek-c"));
     }
 
     @Test
-    void fallsBackToEventKeyNotSharedNaBucket() {
-        assertThat(LiveFireIngestService.fireCooldownKey(7, null, "evt-1"))
-                .isEqualTo("live-fire:7:fire:ek:evt-1");
-        assertThat(LiveFireIngestService.fireCooldownKey(7, "  ", "evt-2"))
-                .isEqualTo("live-fire:7:fire:ek:evt-2");
-        assertThat(LiveFireIngestService.fireCooldownKey(7, null, "evt-1"))
-                .isNotEqualTo(LiveFireIngestService.fireCooldownKey(7, null, "evt-2"));
-        assertThat(LiveFireIngestService.fireCooldownKey(7, null, "evt-1"))
-                .doesNotContain(":na");
+    void differentRobotsStayIsolated() {
+        assertThat(LiveFireIngestService.fireIncidentNotifyKey(9))
+                .isNotEqualTo(LiveFireIngestService.fireIncidentNotifyKey(10));
     }
 }

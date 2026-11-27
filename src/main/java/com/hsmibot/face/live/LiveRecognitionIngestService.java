@@ -1,5 +1,9 @@
 package com.hsmibot.face.live;
 
+import com.hsmibot.alert.engine.AlertCategory;
+import com.hsmibot.alert.engine.AlertEngineService;
+import com.hsmibot.alert.engine.AlertObservation;
+import com.hsmibot.alert.engine.AlertSourceType;
 import com.hsmibot.alert.service.AlertDistributionService;
 import com.hsmibot.face.live.dto.LiveRecognitionDtos.EventView;
 import com.hsmibot.face.live.dto.LiveRecognitionDtos.GalleryWorkerEntry;
@@ -47,6 +51,7 @@ public class LiveRecognitionIngestService {
     private final PrivateFaceStorage storage;
     private final HouseRealtimePublisher realtime;
     private final AlertDistributionService alerts;
+    private final AlertEngineService alertEngine;
     private final HousePolicyService policies;
     private final Duration cooldown;
     private final boolean alertOnUnknown;
@@ -70,7 +75,8 @@ public class LiveRecognitionIngestService {
             PlatformTransactionManager transactionManager,
             @Value("${app.face.live.alert-cooldown:PT60S}") Duration cooldown,
             @Value("${app.face.live.alert-on-unknown:true}") boolean alertOnUnknown,
-            @Value("${app.face.live.episode-absence:PT30S}") Duration episodeAbsence) {
+            @Value("${app.face.live.episode-absence:PT30S}") Duration episodeAbsence,
+            @org.springframework.beans.factory.annotation.Autowired(required = false) AlertEngineService alertEngine) {
         this.robots = robots;
         this.gallery = gallery;
         this.events = events;
@@ -78,6 +84,7 @@ public class LiveRecognitionIngestService {
         this.storage = storage;
         this.realtime = realtime;
         this.alerts = alerts;
+        this.alertEngine = alertEngine;
         this.policies = policies;
         this.mediaRepo = mediaRepo;
         this.mediaStorage = mediaStorage;
@@ -99,7 +106,7 @@ public class LiveRecognitionIngestService {
             com.hsmibot.media.service.MediaStorage mediaStorage,
             PlatformTransactionManager transactionManager, Duration cooldown, boolean alertOnUnknown, Duration episodeAbsence) {
         this(robots,gallery,events,episodes,storage,realtime,alerts,policies,mediaRepo,mediaStorage,null,null,null,
-                transactionManager,cooldown,alertOnUnknown,episodeAbsence);
+                transactionManager,cooldown,alertOnUnknown,episodeAbsence,null);
     }
 
     public LiveRecognitionIngestService(RobotRepository robots, LiveGalleryService gallery,
@@ -305,21 +312,40 @@ public class LiveRecognitionIngestService {
             final Long evidenceMediaId = mediaId;
             try {
                 // A failed alert insert marks its transaction rollback-only; keep it out of the event's.
-                com.hsmibot.alert.api.AlertDispatchResponse dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "UNKNOWN_PERSON", "WARNING",
-                        "Phát hiện người lạ",
-                        "Camera robot nhận diện khuôn mặt chưa có trong gallery.",
-                        dedupe, cooldownKey,
-                        LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
-                        evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
-                if (dispatch != null) {
-                    alertId = dispatch.alertId();
-                    event.setAlertId(alertId);
-                    if (episode != null) {
-                        episode.setAlertId(alertId);
-                        episodes.save(episode);
+                Instant observedAt = event.getCapturedAt() != null ? event.getCapturedAt() : Instant.now();
+                if (alertEngine != null && alertEngine.enabled()) {
+                    var result = alertTransaction.execute(tx -> alertEngine.accept(new AlertObservation(
+                            AlertCategory.INTRUSION, AlertSourceType.AI_UNKNOWN, robotId, robot.getHouse().getHouseId(),
+                            dedupe, observedAt, "UNKNOWN_PERSON", "Phát hiện người lạ",
+                            "Camera robot nhận diện khuôn mặt chưa có trong gallery.",
+                            event.getSimilarity(), null, null, null,
+                            evidenceMediaId != null ? List.of(evidenceMediaId) : List.of(),
+                            cooldownKey, Instant.now().plus(cooldown), "HIGH")));
+                    if (result != null) {
+                        alertId = result.alertId();
+                        event.setAlertId(alertId);
+                        if (episode != null) {
+                            episode.setAlertId(alertId);
+                            episodes.save(episode);
+                        }
+                        events.save(event);
                     }
-                    event.setAlertId(alertId);
-                    events.save(event);
+                } else {
+                    com.hsmibot.alert.api.AlertDispatchResponse dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "UNKNOWN_PERSON", "HIGH",
+                            "Phát hiện người lạ",
+                            "Camera robot nhận diện khuôn mặt chưa có trong gallery.",
+                            dedupe, cooldownKey,
+                            LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
+                            evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
+                    if (dispatch != null) {
+                        alertId = dispatch.alertId();
+                        event.setAlertId(alertId);
+                        if (episode != null) {
+                            episode.setAlertId(alertId);
+                            episodes.save(episode);
+                        }
+                        events.save(event);
+                    }
                 }
             } catch (RuntimeException ignored) {
                 // Alert path must not drop the recognition event.
@@ -385,10 +411,37 @@ public class LiveRecognitionIngestService {
         String subject=episode==null||episode.getSubjectToken()==null?episodeKey:episode.getSubjectToken();
         String cooldownKey="live-unknown-person:"+robotId+":"+subject;
         try {
-            var dispatch=alertTransaction.execute(tx->alerts.distributeEnvironmentAlert(robot,"UNKNOWN_PERSON","WARNING",
-                    "Phát hiện người lạ","Camera robot nhận diện khuôn mặt chưa có trong gallery.",dedupe,cooldownKey,
-                    LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),event.getMediaId()==null?List.of():List.of(event.getMediaId())));
-            if(dispatch!=null){event.setAlertId(dispatch.alertId());events.save(event);if(episode!=null){episode.setAlertId(dispatch.alertId());episodes.save(episode);}}
+            Instant observedAt = event.getCapturedAt() != null ? event.getCapturedAt() : Instant.now();
+            if (alertEngine != null && alertEngine.enabled()) {
+                var result = alertTransaction.execute(tx -> alertEngine.accept(new AlertObservation(
+                        AlertCategory.INTRUSION, AlertSourceType.AI_UNKNOWN, robotId, robot.getHouse().getHouseId(),
+                        dedupe, observedAt, "UNKNOWN_PERSON", "Phát hiện người lạ",
+                        "Camera robot nhận diện khuôn mặt chưa có trong gallery.",
+                        event.getSimilarity(), null, null, null,
+                        event.getMediaId() == null ? List.of() : List.of(event.getMediaId()),
+                        cooldownKey, Instant.now().plus(cooldown), "HIGH")));
+                if (result != null) {
+                    event.setAlertId(result.alertId());
+                    events.save(event);
+                    if (episode != null) {
+                        episode.setAlertId(result.alertId());
+                        episodes.save(episode);
+                    }
+                }
+            } else {
+                var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "UNKNOWN_PERSON", "HIGH",
+                        "Phát hiện người lạ", "Camera robot nhận diện khuôn mặt chưa có trong gallery.", dedupe, cooldownKey,
+                        LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),
+                        event.getMediaId() == null ? List.of() : List.of(event.getMediaId())));
+                if (dispatch != null) {
+                    event.setAlertId(dispatch.alertId());
+                    events.save(event);
+                    if (episode != null) {
+                        episode.setAlertId(dispatch.alertId());
+                        episodes.save(episode);
+                    }
+                }
+            }
         } catch(RuntimeException ignored) { /* retrying the same event retries alert delivery */ }
     }
 
