@@ -28,6 +28,40 @@ class AlertLocationResponseTest {
     }
 
     @Test
+    void usesZoneNameSnapshotWhenPresent() {
+        House house = house(12L, "Nhà A");
+        RobotMap map = map(22L, "Tầng 1", house);
+        Zone zone = zone(32L, "kitchen", map);
+        zone.setZoneName("Bếp mới");
+        Alert alert = new Alert();
+        alert.setZone(zone);
+        alert.setZoneNameSnapshot("Nhà bếp");
+        alert.setLocationStatus("RESOLVED");
+
+        AlertLocationResponse location = AlertLocationResponse.from(alert);
+
+        assertThat(location.zoneName()).isEqualTo("Nhà bếp");
+    }
+
+    @Test
+    void snapshotWithoutZoneFkStillReturnsLocation() {
+        House house = house(13L, "Nhà B");
+        Alert alert = new Alert();
+        alert.setHouse(house);
+        alert.setMapId(23L);
+        alert.setMapVersion("v3");
+        alert.setZoneNameSnapshot("Hành lang");
+        alert.setLocationStatus("RESOLVED");
+
+        AlertLocationResponse location = AlertLocationResponse.from(alert);
+
+        assertThat(location).isNotNull();
+        assertThat(location.mapId()).isEqualTo(23L);
+        assertThat(location.zoneName()).isEqualTo("Hành lang");
+        assertThat(location.houseId()).isEqualTo(13L);
+    }
+
+    @Test
     void fallsBackToLegacyMissionEventZone() {
         House house = house(11L, "Nhà phụ");
         RobotMap map = map(21L, "Tầng 2", house);

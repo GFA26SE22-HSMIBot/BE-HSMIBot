@@ -157,6 +157,7 @@ public class RobotTelemetryService {
     private final com.hsmibot.environment.EnvironmentSettings environment;
     private final com.hsmibot.environment.service.EnvironmentMonitoringService monitoring;
     private final org.springframework.context.ApplicationEventPublisher events;
+    private final com.hsmibot.alert.engine.PoseHistoryService poseHistory;
     /** Published from the telemetry worker (never the MQTT callback thread) for every accepted sample with a non-null mode. */
     public record ModeObserved(Long robotId, Mode mode) {}
     /** Robots whose telemetry has carried the optional environment field at least once. */
@@ -175,9 +176,12 @@ public class RobotTelemetryService {
             com.hsmibot.realtime.HouseRealtimePublisher realtime,
             com.hsmibot.environment.EnvironmentSettings environment,
             com.hsmibot.environment.service.EnvironmentMonitoringService monitoring,
-            org.springframework.context.ApplicationEventPublisher events) {
+            org.springframework.context.ApplicationEventPublisher events,
+            @org.springframework.beans.factory.annotation.Autowired(required = false)
+            com.hsmibot.alert.engine.PoseHistoryService poseHistory) {
         this.settings=settings; this.contract=contract; this.robots=robots; this.history=history; this.access=access; this.tx=new TransactionTemplate(tm);
         this.realtime=realtime; this.environment=environment; this.monitoring=monitoring; this.events=events;
+        this.poseHistory = poseHistory;
         environment.validate();
     }
 
@@ -202,6 +206,7 @@ public class RobotTelemetryService {
         if (snapshot.environmentReported()) environmentSeen.add(robotId);
         latest.put(robotId, snapshot);
         worker.execute(() -> {
+            recordPoseHistory(robotId, snapshot);
             record(robotId, snapshot);
             if (snapshot.mode() != null) observed(robotId, snapshot);
             Long houseId = houses.get(robotId);
@@ -340,6 +345,19 @@ public class RobotTelemetryService {
         for (var e : latest.entrySet())
             if (e.getValue().receivedAt().isBefore(cutoff) && offline.add(e.getKey())) worker.execute(() -> markOffline(e.getKey(), cutoff));
         for (Long robotId : latest.keySet()) worker.execute(() -> environmentSweep(robotId));
+    }
+
+    private void recordPoseHistory(Long robotId, Snapshot s) {
+        if (poseHistory == null || s.pose() == null) return;
+        Instant at = s.sentAt() != null ? s.sentAt() : s.receivedAt();
+        if (s.pose().ageMs() != null && s.pose().ageMs() >= 0) {
+            at = s.receivedAt().minusMillis(s.pose().ageMs());
+        }
+        boolean ready = s.localizationReported() && s.localization() != null
+                && "READY".equalsIgnoreCase(s.localization().status());
+        String mapKey = s.mode() != null ? s.mode().activeMap() : null;
+        poseHistory.record(robotId, new com.hsmibot.alert.engine.PoseHistoryService.PoseSample(
+                at, null, mapKey, s.pose().x(), s.pose().y(), s.pose().yaw(), ready));
     }
 
     private void record(Long robotId, Snapshot s) {

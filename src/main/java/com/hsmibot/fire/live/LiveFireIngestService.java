@@ -1,5 +1,9 @@
 package com.hsmibot.fire.live;
 
+import com.hsmibot.alert.engine.AlertCategory;
+import com.hsmibot.alert.engine.AlertEngineService;
+import com.hsmibot.alert.engine.AlertObservation;
+import com.hsmibot.alert.engine.AlertSourceType;
 import com.hsmibot.alert.service.AlertDistributionService;
 import com.hsmibot.face.service.PrivateFaceStorage;
 import com.hsmibot.fire.live.dto.LiveFireDtos.EventView;
@@ -52,6 +56,9 @@ public class LiveFireIngestService {
     private final com.hsmibot.environment.repository.EnvironmentEpisodeRepository environmentEpisodes;
     private final com.hsmibot.alert.repository.AlertEvidenceRepository alertEvidence;
     private final com.hsmibot.alert.repository.AlertRepository alertRepo;
+    private final AlertEngineService alertEngine;
+    /** How long an OPEN fire alert remains eligible to absorb new AI episodes from the same robot. */
+    private final Duration incidentCorrelationWindow;
 
     @Autowired
     public LiveFireIngestService(RobotRepository robots, LiveFireEventRepository events, PrivateFaceStorage storage,
@@ -65,7 +72,9 @@ public class LiveFireIngestService {
             @Autowired(required = false) com.hsmibot.environment.repository.EnvironmentEpisodeRepository environmentEpisodes,
             @Autowired(required = false) com.hsmibot.alert.repository.AlertEvidenceRepository alertEvidence,
             @Autowired(required = false) com.hsmibot.alert.repository.AlertRepository alertRepo,
+            @Autowired(required = false) AlertEngineService alertEngine,
             @Value("${app.fire.live.alert-cooldown:PT120S}") Duration cooldown,
+            @Value("${app.fire.live.incident-correlation-window:PT10M}") Duration incidentCorrelationWindow,
             @Value("${app.fire.live.alert-enabled:true}") boolean alertEnabled) {
         this.robots = robots;
         this.events = events;
@@ -81,7 +90,10 @@ public class LiveFireIngestService {
         this.environmentEpisodes = environmentEpisodes;
         this.alertEvidence = alertEvidence;
         this.alertRepo = alertRepo;
+        this.alertEngine = alertEngine;
         this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ofSeconds(120) : cooldown;
+        this.incidentCorrelationWindow = incidentCorrelationWindow == null || incidentCorrelationWindow.isNegative()
+                ? Duration.ofMinutes(10) : incidentCorrelationWindow;
         this.alertEnabled = alertEnabled;
         this.alertTransaction = new TransactionTemplate(transactionManager);
         this.alertTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -285,27 +297,68 @@ public class LiveFireIngestService {
         }
 
         // Alert-first: event + PENDING media are durable before STOMP; upload must not gate the alert.
+        // EpisodeId is an AI observation span — Backend correlates into one OPEN fire incident when possible.
         Long alertId = null;
         if (alertEnabled) {
-            String alertType = "FIRE_DETECTED";
-            String title = "Phát hiện cháy";
-            String body = "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
-            String severity = "CRITICAL";
-            String dedupe = "live-fire-event:" + robotId + ":" + eventKey.trim();
-            String cooldownKey = fireCooldownKey(robotId, episodeId, eventKey.trim());
             final Long evidenceMediaId = mediaId;
+            Instant observedAt = event.getCapturedAt() != null ? event.getCapturedAt()
+                    : (event.getDetectedAt() != null ? event.getDetectedAt() : Instant.now());
+            String notifyCooldownKey = fireIncidentNotifyKey(robotId);
             try {
-                var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
-                        severity, title, body,
-                        dedupe, cooldownKey, LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
-                        evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
-                if (dispatch != null) {
-                    alertId = dispatch.alertId();
+                // Prefer absorbing into an existing OPEN/ACKNOWLEDGED fire incident for this robot
+                // even when AI minted a new episodeId (bbox drift / look-away / look-back).
+                Long correlated = alertTransaction.execute(tx -> correlateIntoOpenFire(
+                        robot.getHouse().getHouseId(), robotId, evidenceMediaId, observedAt));
+                if (correlated != null) {
+                    alertId = correlated;
                     event.setAlertId(alertId);
                     events.save(event);
+                    log.info("FIRE_INCIDENT_CORRELATED alertId={} robotId={} episodeId={} eventKey={} reason=open_fire_same_robot",
+                            alertId, robotId, episodeId, eventKey.trim());
+                } else if (alertEngine != null && alertEngine.enabled()) {
+                    var result = alertTransaction.execute(tx -> alertEngine.accept(new AlertObservation(
+                            AlertCategory.FIRE_SAFETY,
+                            AlertSourceType.AI_FIRE,
+                            robotId,
+                            robot.getHouse().getHouseId(),
+                            "live-fire-event:" + robotId + ":" + eventKey.trim(),
+                            observedAt,
+                            "FIRE_DETECTED",
+                            "Phát hiện dấu hiệu cháy",
+                            "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.",
+                            event.getConfidence(),
+                            null, null, null,
+                            evidenceMediaId != null ? List.of(evidenceMediaId) : List.of(),
+                            notifyCooldownKey,
+                            Instant.now().plus(cooldown),
+                            null)));
+                    if (result != null && result.alertId() != null) {
+                        alertId = result.alertId();
+                        event.setAlertId(alertId);
+                        events.save(event);
+                        log.info("FIRE_INCIDENT_CREATED alertId={} robotId={} episodeId={} eventKey={} severity={}",
+                                alertId, robotId, episodeId, eventKey.trim(), result.severity());
+                    }
+                } else {
+                    var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "FIRE_DETECTED",
+                            "HIGH", "Phát hiện dấu hiệu cháy",
+                            "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.",
+                            "live-fire-event:" + robotId + ":" + eventKey.trim(),
+                            notifyCooldownKey,
+                            LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
+                            evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
+                    if (dispatch != null) {
+                        alertId = dispatch.alertId();
+                        event.setAlertId(alertId);
+                        events.save(event);
+                        log.info("FIRE_INCIDENT_CREATED alertId={} robotId={} episodeId={} eventKey={} dedup={} cooldownSuppressed={}",
+                                alertId, robotId, episodeId, eventKey.trim(),
+                                dispatch.deduplicated(), dispatch.cooldownSuppressed());
+                    }
                 }
-            } catch (RuntimeException ignored) {
-                // Alert path must not drop the fire event.
+            } catch (RuntimeException ex) {
+                log.warn("FIRE_INCIDENT_DISPATCH_FAILED robotId={} eventKey={}: {}",
+                        robotId, eventKey, ex.toString());
             }
         }
 
@@ -507,12 +560,43 @@ public class LiveFireIngestService {
         }
     }
 
-    /** Episode-scoped cooldown; never a shared ":na" bucket when episodeId is missing. */
+    /**
+     * Notification cooldown key for fire incidents.
+     * Intentionally NOT episode-scoped: AI may mint a new episodeId when the bbox drifts or the
+     * robot looks away/back, but those observations still belong to one OPEN fire incident.
+     * Independent fires after RESOLVED still create a new alert (correlation only sees OPEN/ACK).
+     */
+    static String fireIncidentNotifyKey(long robotId) {
+        return "live-fire:" + robotId + ":fire-incident";
+    }
+
+    /** @deprecated use {@link #fireIncidentNotifyKey(long)} — kept for test/compat naming. */
     static String fireCooldownKey(long robotId, String episodeId, String eventKey) {
-        String episodePart = (episodeId != null && !episodeId.isBlank())
-                ? episodeId.trim()
-                : ("ek:" + (eventKey == null ? "" : eventKey.trim()));
-        return "live-fire:" + robotId + ":fire:" + episodePart;
+        return fireIncidentNotifyKey(robotId);
+    }
+
+    /**
+     * Absorb a new AI fire observation into an existing OPEN/ACKNOWLEDGED fire alert for this robot.
+     * Returns the correlated alert id, or null when a new incident should be created.
+     */
+    private Long correlateIntoOpenFire(Long houseId, long robotId, Long evidenceMediaId, Instant observedAt) {
+        if (alertRepo == null || houseId == null) return null;
+        LocalDateTime since = LocalDateTime.ofInstant(
+                Instant.now().minus(incidentCorrelationWindow), ZoneOffset.UTC);
+        var open = alertRepo.findOpenFireForRobot(houseId, Long.toString(robotId), since);
+        if (open == null || open.isEmpty()) return null;
+        var target = open.getFirst();
+        if (evidenceMediaId != null) {
+            alerts.linkEvidenceToAlert(target.getAlertId(), List.of(evidenceMediaId));
+        }
+        // Touch cooldown window so subsequent episode-scoped leftovers still suppress spam creates.
+        target.setCooldownKey(fireIncidentNotifyKey(robotId));
+        target.setCooldownUntil(LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC));
+        if (target.getMessage() == null || target.getMessage().isBlank()) {
+            target.setMessage("Camera robot phát hiện dấu hiệu cháy trên hình ảnh.");
+        }
+        alertRepo.save(target);
+        return target.getAlertId();
     }
 
     private void resumeFireAlert(long robotId, LiveFireEvent event) {
@@ -523,12 +607,33 @@ public class LiveFireIngestService {
         // Skip legacy camera-smoke rows; vision alerts are fire-only.
         if (event.getLabel() != null && !"fire".equalsIgnoreCase(event.getLabel())) return;
         String alertType = "FIRE_DETECTED";
-        String title = "Phát hiện cháy";
+        String title = "Phát hiện dấu hiệu cháy";
         String body = "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
-        String severity = "CRITICAL";
+        String severity = "HIGH";
         String dedupe = "live-fire-event:" + robotId + ":" + event.getEventKey();
-        String cooldownKey = fireCooldownKey(robotId, event.getEpisodeId(), event.getEventKey());
+        String cooldownKey = fireIncidentNotifyKey(robotId);
         try {
+            Instant observedAt = event.getCapturedAt() != null ? event.getCapturedAt() : Instant.now();
+            Long correlated = alertTransaction.execute(tx -> correlateIntoOpenFire(
+                    robot.getHouse().getHouseId(), robotId, event.getMediaId(), observedAt));
+            if (correlated != null) {
+                event.setAlertId(correlated);
+                events.save(event);
+                return;
+            }
+            if (alertEngine != null && alertEngine.enabled()) {
+                var result = alertTransaction.execute(tx -> alertEngine.accept(new AlertObservation(
+                        AlertCategory.FIRE_SAFETY, AlertSourceType.AI_FIRE, robotId, robot.getHouse().getHouseId(),
+                        dedupe, observedAt, alertType, title, body, event.getConfidence(),
+                        null, null, null,
+                        event.getMediaId() != null ? List.of(event.getMediaId()) : List.of(),
+                        cooldownKey, Instant.now().plus(cooldown), null)));
+                if (result != null && result.alertId() != null) {
+                    event.setAlertId(result.alertId());
+                    events.save(event);
+                }
+                return;
+            }
             var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
                     severity, title, body,
                     dedupe, cooldownKey, LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),

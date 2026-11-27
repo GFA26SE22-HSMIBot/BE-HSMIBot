@@ -1,0 +1,64 @@
+package com.hsmibot.alert.engine;
+
+import com.hsmibot.mapping.entity.RobotMap;
+import com.hsmibot.mapping.entity.Zone;
+import com.hsmibot.mapping.repository.ZoneRepository;
+import com.hsmibot.mapping.service.ActiveMaps;
+import com.hsmibot.mapping.service.MapGeometry;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class ZoneResolverOverlapTest {
+    @Mock ZoneRepository zones;
+    @Mock ActiveMaps activeMaps;
+
+    @Test
+    void smallestAreaWinsOnOverlap() {
+        AlertEngineSettings settings = new AlertEngineSettings(
+                true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(30),
+                Duration.ofSeconds(5), 2.0, 64, Duration.ofMinutes(5));
+        ZoneResolverService resolver = new ZoneResolverService(
+                zones, activeMaps, new MapGeometry(), settings, JsonMapper.builder().build());
+
+        RobotMap map = new RobotMap();
+        map.setMapId(15L);
+        map.setMapVersion("v1");
+        when(activeMaps.find(10L)).thenReturn(Optional.of(map));
+
+        Zone large = zone(1L, "Phòng khách",
+                "[{\"x\":0,\"y\":0},{\"x\":10,\"y\":0},{\"x\":10,\"y\":10},{\"x\":0,\"y\":10}]");
+        Zone small = zone(2L, "Nhà bếp",
+                "[{\"x\":2,\"y\":2},{\"x\":4,\"y\":2},{\"x\":4,\"y\":4},{\"x\":2,\"y\":4}]");
+        when(zones.findByMapMapIdOrderByZoneId(15L)).thenReturn(List.of(large, small));
+
+        var pose = new PoseHistoryService.PoseSample(Instant.now(), 15L, "home", 3.0, 3.0, 0, true);
+        LocationResolution hit = resolver.resolve(10L, 1L, Instant.now(), pose);
+        assertThat(hit.locationStatus()).isEqualTo("RESOLVED");
+        assertThat(hit.zoneNameSnapshot()).isEqualTo("Nhà bếp");
+        assertThat(hit.zone().getZoneId()).isEqualTo(2L);
+    }
+
+    private static Zone zone(Long id, String name, String boundary) {
+        Zone z = new Zone();
+        z.setZoneId(id);
+        z.setZoneName(name);
+        z.setZoneKey("z" + id);
+        z.setStatus("ACTIVE");
+        z.setBoundaryData(boundary);
+        z.setFrameId("map");
+        return z;
+    }
+}

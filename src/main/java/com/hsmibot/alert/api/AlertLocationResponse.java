@@ -27,16 +27,27 @@ public record AlertLocationResponse(
     public static AlertLocationResponse from(Alert alert) {
         Zone zone = alert.getZone();
         if (zone == null && alert.getMissionEvent() != null) zone = alert.getMissionEvent().getDetectedZone();
-        if (zone == null) return null;
-        RobotMap map = zone.getMap();
-        House house = map == null ? null : map.getHouse();
-        return new AlertLocationResponse(
-                house == null ? null : house.getHouseId(), house == null ? null : house.getHouseName(),
-                map == null ? null : map.getMapId(), map == null ? null : map.getMapName(),
-                map == null ? null : map.getMapVersion(), map == null ? null : map.getResolution(),
-                map == null ? null : map.getOriginX(), map == null ? null : map.getOriginY(),
-                map == null ? null : map.getOriginYaw(), zone.getFrameId() != null ? zone.getFrameId() : map == null ? null : map.getFrameId(),
-                zone.getZoneId(), zone.getZoneKey(), zone.getZoneName(), zone.getBoundaryData());
+        if (zone != null) {
+            RobotMap map = zone.getMap();
+            House house = map == null ? null : map.getHouse();
+            String zoneName = alert.getZoneNameSnapshot() != null ? alert.getZoneNameSnapshot() : zone.getZoneName();
+            return new AlertLocationResponse(
+                    house == null ? null : house.getHouseId(), house == null ? null : house.getHouseName(),
+                    map == null ? null : map.getMapId(), map == null ? null : map.getMapName(),
+                    map == null ? null : map.getMapVersion(), map == null ? null : map.getResolution(),
+                    map == null ? null : map.getOriginX(), map == null ? null : map.getOriginY(),
+                    map == null ? null : map.getOriginYaw(), zone.getFrameId() != null ? zone.getFrameId() : map == null ? null : map.getFrameId(),
+                    zone.getZoneId(), zone.getZoneKey(), zoneName, zone.getBoundaryData());
+        }
+        // Engine snapshot without live Zone FK (zone renamed/deleted or outside polygon).
+        if (alert.getZoneNameSnapshot() != null || alert.getMapId() != null || alert.getLocationStatus() != null) {
+            House house = alert.getHouse();
+            return new AlertLocationResponse(
+                    house == null ? null : house.getHouseId(), house == null ? null : house.getHouseName(),
+                    alert.getMapId(), null, alert.getMapVersion(), null, null, null, null, "map",
+                    null, null, alert.getZoneNameSnapshot(), null);
+        }
+        return null;
     }
 
     public static AlertLocationResponse from(AlertLocationSnapshot snapshot) {

@@ -187,7 +187,11 @@ public class AlertDistributionService {
             if (!window.isZero() && !window.isNegative()) {
                 var cooled = alerts.findTopByHouseHouseIdAndCooldownKeyAndCreatedAtAfterOrderByCreatedAtDesc(
                         house.getHouseId(), cooldownKey, now.minus(window));
-                if (cooled.isPresent()) return result(cooled.get(), house.getHouseId(), false, true);
+                if (cooled.isPresent()) {
+                    // Cooldown reuses the OPEN alert — still attach new evidence (never drop JPEG/MP4).
+                    linkEvidence(cooled.get(), mediaIds);
+                    return result(cooled.get(), house.getHouseId(), false, true);
+                }
             }
         }
         Alert alert = new Alert();
@@ -214,16 +218,17 @@ public class AlertDistributionService {
 
     private void linkEvidence(Alert alert, List<Long> mediaIds) {
         if (evidenceRepo == null || mediaRepo == null || mediaIds == null || mediaIds.isEmpty()) return;
-        int order = 0;
+        int order = (int) evidenceRepo.countByAlertAlertId(alert.getAlertId());
         for (Long mId : mediaIds) {
             if (mId == null) continue;
             var mediaOpt = mediaRepo.findById(mId);
             if (mediaOpt.isPresent()) {
                 var media = mediaOpt.get();
+                if (evidenceRepo.existsByAlertAlertIdAndMediaMediaId(alert.getAlertId(), mId)) continue;
                 var evidence = new AlertEvidence();
                 evidence.setAlert(alert);
                 evidence.setMedia(media);
-                evidence.setEvidenceRole("PRIMARY");
+                evidence.setEvidenceRole(order == 0 ? "PRIMARY" : "SUPPORTING");
                 evidence.setSortOrder(order++);
                 evidence.setCreatedAt(alert.getCreatedAt() != null ? alert.getCreatedAt() : LocalDateTime.now());
                 evidenceRepo.save(evidence);
@@ -231,11 +236,25 @@ public class AlertDistributionService {
         }
     }
 
-    /** Closes the alert an environment episode opened once the readings recovered. */
+    /** Attach additional media evidence to an existing alert (escalation / multi-source). */
+    @Transactional
+    public void linkEvidenceToAlert(Long alertId, List<Long> mediaIds) {
+        if (alertId == null || mediaIds == null || mediaIds.isEmpty()) return;
+        alerts.findById(alertId).ifPresent(alert -> linkEvidence(alert, mediaIds));
+    }
+
+    /**
+     * Closes the alert an environment episode opened once the readings recovered.
+     * FIRE_SAFETY / INTRUSION alerts from the Alert Engine are never auto-resolved here —
+     * sensor recovery must not clear a fused fire incident.
+     */
     @Transactional
     public void resolveEnvironmentAlert(Long alertId, LocalDateTime resolvedAt) {
         if (alertId == null) return;
         alerts.findById(alertId).filter(a -> !"RESOLVED".equals(a.getStatus())).ifPresent(a -> {
+            String category = a.getCategory();
+            if ("FIRE_SAFETY".equals(category) || "INTRUSION".equals(category)) return;
+            if (a.isHasAiFire() || a.isHasSmoke() || a.isHasTemperature()) return;
             a.setStatus("RESOLVED"); a.setResolvedAt(resolvedAt);
         });
     }

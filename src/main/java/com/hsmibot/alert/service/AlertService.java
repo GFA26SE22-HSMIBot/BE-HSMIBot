@@ -16,6 +16,7 @@ public class AlertService {
     private final AlertRepository alerts;
     private final AlertRecipientRepository recipients;
     private final AlertEvidenceRepository evidenceRepo;
+    private final AlertSeverityHistoryRepository severityHistory;
     private final com.hsmibot.house.service.HousePolicyService policies;
     private final com.hsmibot.security.SystemAccess access;
     private final com.hsmibot.house.service.HouseAccess houseAccess;
@@ -24,6 +25,8 @@ public class AlertService {
     @org.springframework.beans.factory.annotation.Autowired
     public AlertService(AlertRepository alerts, AlertRecipientRepository recipients,
                         AlertEvidenceRepository evidenceRepo,
+                        @org.springframework.beans.factory.annotation.Autowired(required = false)
+                        AlertSeverityHistoryRepository severityHistory,
                         com.hsmibot.house.service.HousePolicyService policies,
                         com.hsmibot.security.SystemAccess access,
                         com.hsmibot.house.service.HouseAccess houseAccess,
@@ -31,6 +34,7 @@ public class AlertService {
         this.alerts = alerts;
         this.recipients = recipients;
         this.evidenceRepo = evidenceRepo;
+        this.severityHistory = severityHistory;
         this.policies = policies;
         this.access = access;
         this.houseAccess = houseAccess;
@@ -42,14 +46,14 @@ public class AlertService {
                         com.hsmibot.house.service.HousePolicyService policies,
                         com.hsmibot.security.SystemAccess access,
                         com.hsmibot.house.service.HouseAccess houseAccess) {
-        this(alerts, recipients, evidenceRepo, policies, access, houseAccess, null);
+        this(alerts, recipients, evidenceRepo, null, policies, access, houseAccess, null);
     }
 
     public AlertService(AlertRepository alerts, AlertRecipientRepository recipients,
                         com.hsmibot.house.service.HousePolicyService policies,
                         com.hsmibot.security.SystemAccess access,
                         com.hsmibot.house.service.HouseAccess houseAccess) {
-        this(alerts, recipients, null, policies, access, houseAccess, null);
+        this(alerts, recipients, null, null, policies, access, houseAccess, null);
     }
 
     @Transactional(readOnly = true)
@@ -74,7 +78,10 @@ public class AlertService {
         var recipientMap = recipients.findByAlertAlertIdInAndHouseMemberAccountAccountId(alertIds, accountId)
                 .stream().collect(Collectors.toMap(r -> r.getAlert().getAlertId(), r -> r, (r1, r2) -> r1));
         Map<Long, List<AlertEvidenceItem>> evidenceMap = loadEvidenceMap(alertIds);
-        return alertPage.map(a -> AlertResponse.from(a, recipientMap.get(a.getAlertId()), evidenceMap.getOrDefault(a.getAlertId(), List.of())));
+        Map<Long, List<AlertSeverityHistoryItem>> historyMap = loadSeverityHistoryMap(alertIds);
+        return alertPage.map(a -> AlertResponse.from(a, recipientMap.get(a.getAlertId()),
+                evidenceMap.getOrDefault(a.getAlertId(), List.of()),
+                historyMap.getOrDefault(a.getAlertId(), List.of())));
     }
 
     @Transactional(readOnly = true)
@@ -87,7 +94,8 @@ public class AlertService {
             throw new ResourceNotFoundException("Alert not found");
         }
         List<AlertEvidenceItem> evidence = loadEvidence(alertId);
-        return AlertResponse.from(a, recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(alertId, accountId).orElse(null), evidence);
+        return AlertResponse.from(a, recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(alertId, accountId).orElse(null),
+                evidence, loadSeverityHistory(alertId));
     }
 
     @Transactional
@@ -112,7 +120,7 @@ public class AlertService {
             realtime.alertRead(hid, alertId, accountId, read, r.getReadAt());
         }
         List<AlertEvidenceItem> evidence = loadEvidence(alertId);
-        return AlertResponse.from(r.getAlert(), r, evidence);
+        return AlertResponse.from(r.getAlert(), r, evidence, loadSeverityHistory(alertId));
     }
 
     @Transactional
@@ -188,6 +196,22 @@ public class AlertService {
                         ae -> ae.getAlert().getAlertId(),
                         Collectors.mapping(AlertEvidenceItem::from, Collectors.toList())
                 ));
+    }
+
+    private List<AlertSeverityHistoryItem> loadSeverityHistory(Long alertId) {
+        if (severityHistory == null || alertId == null) return List.of();
+        return severityHistory.findByAlertAlertIdOrderByChangedAtAsc(alertId).stream()
+                .map(AlertSeverityHistoryItem::from).toList();
+    }
+
+    private Map<Long, List<AlertSeverityHistoryItem>> loadSeverityHistoryMap(List<Long> alertIds) {
+        if (severityHistory == null || alertIds == null || alertIds.isEmpty()) return Map.of();
+        Map<Long, List<AlertSeverityHistoryItem>> out = new java.util.HashMap<>();
+        for (Long id : alertIds) {
+            List<AlertSeverityHistoryItem> rows = loadSeverityHistory(id);
+            if (!rows.isEmpty()) out.put(id, rows);
+        }
+        return out;
     }
 
     private Long houseId(com.hsmibot.alert.entity.Alert alert) {

@@ -1,5 +1,9 @@
 package com.hsmibot.environment.service;
 
+import com.hsmibot.alert.engine.AlertCategory;
+import com.hsmibot.alert.engine.AlertEngineService;
+import com.hsmibot.alert.engine.AlertObservation;
+import com.hsmibot.alert.engine.AlertSourceType;
 import com.hsmibot.alert.service.AlertDistributionService;
 import com.hsmibot.environment.EnvironmentSettings;
 import com.hsmibot.environment.entity.EnvironmentEpisode;
@@ -12,6 +16,7 @@ import com.hsmibot.safety.SafetyRules;
 import com.hsmibot.safety.service.SafetyEvaluationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -64,11 +69,19 @@ public class EnvironmentMonitoringService {
     private final AlertDistributionService alerts;
     private final EnvironmentSettings settings;
     private final SafetyRules rules;
+    /** ObjectProvider breaks AlertEngine → ZoneResolver → ActiveMaps → Telemetry → Env → AlertEngine. */
+    private final ObjectProvider<AlertEngineService> alertEngine;
 
     public EnvironmentMonitoringService(EnvironmentEpisodeRepository episodes, SensorThresholdRepository thresholds,
-            RobotRepository robots, AlertDistributionService alerts, EnvironmentSettings settings, SafetyRules rules) {
+            RobotRepository robots, AlertDistributionService alerts, EnvironmentSettings settings, SafetyRules rules,
+            ObjectProvider<AlertEngineService> alertEngine) {
         this.episodes = episodes; this.thresholds = thresholds; this.robots = robots;
         this.alerts = alerts; this.settings = settings; this.rules = rules;
+        this.alertEngine = alertEngine;
+    }
+
+    private AlertEngineService engine() {
+        return alertEngine.getIfAvailable();
     }
 
     /**
@@ -170,6 +183,14 @@ public class EnvironmentMonitoringService {
             episode.setSeverity(severity(reading.value(), stored, direction));
             if (breach || !cleared) {
                 episode.setRecoverySince(null);
+                // Even while the episode notification cooldown is active, feed smoke/temperature into
+                // the Alert Engine so an OPEN FIRE_SAFETY incident can escalate (TC52).
+                AlertEngineService eng = engine();
+                if (breach && eng != null && eng.enabled()
+                        && ("SMOKE".equals(reading.metric()) || "SMOKE_PPM".equals(reading.metric())
+                        || "TEMPERATURE".equals(reading.metric()))) {
+                    feedActiveSensorEvidence(robot, reading, metric, stored, episode, now);
+                }
                 save(episode, now);
                 return;
             }
@@ -196,13 +217,59 @@ public class EnvironmentMonitoringService {
             String message = metric.title() + ": " + reading.value() + " " + metric.display()
                     + " vượt ngưỡng " + stored.getWarningValue() + " " + metric.display()
                     + " liên tục quá " + settings.getDebounce().toSeconds() + " giây.";
-            var dispatch = alerts.distributeEnvironmentAlert(robot, metric.anomaly(), episode.getSeverity(),
-                    metric.title(), message, dedupeKey(episode), cooldownKey(episode),
-                    stamp(now), stamp(now.plus(settings.getCooldown())));
-            episode.setAlertId(dispatch.alertId());
+            Long alertId = dispatchSensorAlert(robot, reading, metric, stored, episode, message, now);
+            episode.setAlertId(alertId);
             episode.setLastNotifiedAt(stamp(now));
         }
         save(episode, now);
+    }
+
+    private Long dispatchSensorAlert(Robot robot, Reading reading, Metric metric, SensorThreshold stored,
+                                     EnvironmentEpisode episode, String message, Instant now) {
+        AlertEngineService eng = engine();
+        if (eng != null && eng.enabled()) {
+            return feedEngine(eng, robot, reading, metric, stored, episode, message, now, dedupeKey(episode));
+        }
+        var dispatch = alerts.distributeEnvironmentAlert(robot, metric.anomaly(), episode.getSeverity(),
+                metric.title(), message, dedupeKey(episode), cooldownKey(episode),
+                stamp(now), stamp(now.plus(settings.getCooldown())));
+        return dispatch.alertId();
+    }
+
+    /** Throttled evidence feed for ACTIVE episodes — unique observation keys, no notification spam. */
+    private void feedActiveSensorEvidence(Robot robot, Reading reading, Metric metric, SensorThreshold stored,
+                                          EnvironmentEpisode episode, Instant now) {
+        String obsKey = dedupeKey(episode) + ":t:" + (now.getEpochSecond() / 10);
+        String message = metric.title() + ": " + reading.value() + " " + metric.display()
+                + " vẫn vượt ngưỡng " + stored.getWarningValue() + " " + metric.display() + ".";
+        Long alertId = feedEngine(robot, reading, metric, stored, episode, message, now, obsKey);
+        if (alertId != null) episode.setAlertId(alertId);
+    }
+
+    private Long feedEngine(Robot robot, Reading reading, Metric metric, SensorThreshold stored,
+                            EnvironmentEpisode episode, String message, Instant now, String observationKey) {
+        AlertEngineService eng = engine();
+        if (eng == null || !eng.enabled()) return null;
+        return feedEngine(eng, robot, reading, metric, stored, episode, message, now, observationKey);
+    }
+
+    private Long feedEngine(AlertEngineService eng, Robot robot, Reading reading, Metric metric, SensorThreshold stored,
+                            EnvironmentEpisode episode, String message, Instant now, String observationKey) {
+        AlertSourceType source = switch (reading.metric()) {
+            case "SMOKE", "SMOKE_PPM" -> AlertSourceType.SMOKE_SENSOR;
+            case "TEMPERATURE" -> AlertSourceType.TEMPERATURE_SENSOR;
+            case "HUMIDITY" -> AlertSourceType.HUMIDITY_SENSOR;
+            default -> AlertSourceType.ENVIRONMENT_SENSOR;
+        };
+        AlertCategory category = (source == AlertSourceType.SMOKE_SENSOR || source == AlertSourceType.TEMPERATURE_SENSOR)
+                ? AlertCategory.FIRE_SAFETY : AlertCategory.ENVIRONMENTAL;
+        var result = eng.accept(new AlertObservation(
+                category, source, robot.getRobotId(), robot.getHouse().getHouseId(),
+                observationKey, now, metric.anomaly(), metric.title(), message,
+                null, reading.value(), metric.unit(), stored.getWarningValue(),
+                List.of(), cooldownKey(episode), now.plus(settings.getCooldown()),
+                episode.getSeverity()));
+        return result.alertId();
     }
 
     /**
