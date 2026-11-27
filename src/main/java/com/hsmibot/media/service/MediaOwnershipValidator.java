@@ -59,7 +59,9 @@ final class MediaOwnershipValidator {
                 }
             }
             if(liveFireEvents!=null) {
-                var fire=liveFireEvents.findFirstByMediaId(media.getMediaId()).orElseThrow(MediaOwnershipValidator::invalid);
+                var fire=liveFireEvents.findFirstByAnyLinkedMediaId(media.getMediaId())
+                        .or(()->liveFireEvents.findFirstByMediaId(media.getMediaId()))
+                        .orElseThrow(MediaOwnershipValidator::invalid);
                 if(!Objects.equals(fire.getRobotId(),robotId) || fire.getHouseId()==null)throw mismatch();
                 return fire.getHouseId();
             }

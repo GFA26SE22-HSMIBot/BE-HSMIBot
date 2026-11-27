@@ -11,4 +11,13 @@ public interface LiveFireEventRepository extends JpaRepository<LiveFireEvent, Lo
     List<LiveFireEvent> findByHouseIdOrderByCreatedAtDesc(Long houseId, Pageable pageable);
     Optional<LiveFireEvent> findByLiveFireEventIdAndHouseId(Long id, Long houseId);
     Optional<LiveFireEvent> findFirstByMediaId(Long mediaId);
+    Optional<LiveFireEvent> findFirstByThumbnailMediaId(Long thumbnailMediaId);
+    Optional<LiveFireEvent> findFirstByVideoMediaId(Long videoMediaId);
+
+    /** JPEG evidence, thumbnail, or async MP4 — any media linked to the fire event. */
+    default Optional<LiveFireEvent> findFirstByAnyLinkedMediaId(Long mediaId) {
+        return findFirstByMediaId(mediaId)
+                .or(() -> findFirstByThumbnailMediaId(mediaId))
+                .or(() -> findFirstByVideoMediaId(mediaId));
+    }
 }
