@@ -102,6 +102,43 @@ public class AlertService {
     }
 
     @Transactional
+    public int markAllRead(Long accountId, Long houseId) {
+        access.user(accountId);
+        if (houseId != null) {
+            policies.require(accountId, houseId, com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);
+        }
+        var unreadPage = alerts.findUnreadForAccount(accountId, houseId, null, null, null, null, null, Pageable.unpaged());
+        var unreadList = unreadPage.getContent();
+        if (unreadList.isEmpty()) {
+            return 0;
+        }
+        var alertIds = unreadList.stream().map(com.hsmibot.alert.entity.Alert::getAlertId).toList();
+        var existing = recipients.findByAlertAlertIdInAndHouseMemberAccountAccountId(alertIds, accountId)
+                .stream().collect(Collectors.toMap(r -> r.getAlert().getAlertId(), r -> r, (r1, r2) -> r1));
+        LocalDateTime now = LocalDateTime.now();
+        int updated = 0;
+        for (var a : unreadList) {
+            var r = existing.get(a.getAlertId());
+            if (r == null) {
+                var membership = houseAccess.member(accountId, houseId(a));
+                r = new AlertRecipient();
+                r.setAlert(a);
+                r.setHouseMember(membership);
+                r.setDeliveryChannel("IN_APP");
+                r.setDeliveryOrder(recipients.countByAlertAlertId(a.getAlertId()));
+                r.setDeliveryStatus("DELIVERED");
+                r.setDeliveredAt(now);
+            }
+            if (r.getReadAt() == null) {
+                r.setReadAt(now);
+                recipients.save(r);
+                updated++;
+            }
+        }
+        return updated;
+    }
+
+    @Transactional
     public void unlinkEvidence(Long accountId, Long alertId, Long mediaId) {
         access.user(accountId);
         var a = alerts.findById(alertId).orElseThrow(() -> new ResourceNotFoundException("Alert not found"));
