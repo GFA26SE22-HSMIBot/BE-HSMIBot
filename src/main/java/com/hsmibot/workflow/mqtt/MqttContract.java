@@ -43,9 +43,13 @@ public class MqttContract {
     /** Additive MQ ppm estimates; omit when the Robot has no calibration config. */
     private static final Set<String> ENVIRONMENT_OPTIONAL = Set.of("mq2","mq135");
     private static final Set<String> GAS_ESTIMATE = Set.of("gas","calibrationStatus","ppm");
-    private static final Set<String> GAS_ESTIMATE_OPTIONAL = Set.of("rsOhm","rsOverR0");
+    private static final Set<String> GAS_ESTIMATE_OPTIONAL = Set.of(
+            "rsOhm","rsOverR0","measurementStatus");
     private static final Set<String> GAS_CALIBRATION = Set.of(
-            "READY","UNCALIBRATED","WARMING_UP","MISSING_HARDWARE_CONFIG","INVALID_ADC","OUT_OF_RANGE");
+            "READY","CALIBRATED","UNCALIBRATED","WARMING_UP","INVALID",
+            "MISSING_HARDWARE_CONFIG","INVALID_ADC","OUT_OF_RANGE","BELOW_RANGE");
+    private static final Set<String> GAS_MEASUREMENT = Set.of(
+            "READY","BELOW_RANGE","OUT_OF_RANGE","UNAVAILABLE");
     private final JsonMapper json;
     public MqttContract(JsonMapper json) { this.json = json; }
 
@@ -208,9 +212,24 @@ public class MqttContract {
         String gas = v.path("gas").asText();
         if (gas.isEmpty() || gas.length() > 32) return false;
         if (!text(v.path("calibrationStatus"), GAS_CALIBRATION)) return false;
-        boolean ready = "READY".equals(v.path("calibrationStatus").asText());
+        String cal = v.path("calibrationStatus").asText();
+        String measurement = null;
+        if (v.has("measurementStatus") && !v.path("measurementStatus").isNull()) {
+            if (!text(v.path("measurementStatus"), GAS_MEASUREMENT)) return false;
+            measurement = v.path("measurementStatus").asText();
+        }
+        // In-band READY or extrapolated BELOW/OUT_OF_RANGE may carry a calculated ppm.
+        boolean displayablePpm = "READY".equals(cal)
+                || ("CALIBRATED".equals(cal) && (measurement == null
+                || "READY".equals(measurement)
+                || "BELOW_RANGE".equals(measurement)
+                || "OUT_OF_RANGE".equals(measurement)));
+        boolean requirePpm = "READY".equals(cal)
+                || ("CALIBRATED".equals(cal) && (measurement == null || "READY".equals(measurement)));
         var ppm = v.path("ppm");
-        if (ready) {
+        if (requirePpm) {
+            if (!number(ppm, 0, 1_000_000, false)) return false;
+        } else if (displayablePpm && !ppm.isNull()) {
             if (!number(ppm, 0, 1_000_000, false)) return false;
         } else if (!ppm.isNull()) {
             return false;
