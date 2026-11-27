@@ -90,7 +90,7 @@ public class MediaService {
             if(house!=null)return house;
         }
         if(liveFireEvents!=null) {
-            var house=liveFireEvents.findFirstByMediaId(m.getMediaId()).map(e->e.getHouseId()).orElse(null);
+            var house=liveFireEvents.findFirstByAnyLinkedMediaId(m.getMediaId()).map(e->e.getHouseId()).orElse(null);
             if(house!=null)return house;
         }
         throw new ResourceNotFoundException("Media not found");
@@ -182,7 +182,7 @@ public class MediaService {
         Media m=media.lockById(id).orElseThrow(()->new ResourceNotFoundException("Media not found"));
         if(retention) {
             boolean live=(liveEvents!=null && liveEvents.findFirstByMediaId(id).isPresent())
-                    || (liveFireEvents!=null && liveFireEvents.findFirstByMediaId(id).isPresent());
+                    || (liveFireEvents!=null && liveFireEvents.findFirstByAnyLinkedMediaId(id).isPresent());
             boolean linked=alertEvidence!=null && alertEvidence.countByMediaMediaId(id)>0;
             if(!MediaRetentionCleanup.eligible(m,now,live,linked))return null;
         } else {

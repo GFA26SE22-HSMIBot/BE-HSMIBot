@@ -56,19 +56,43 @@ public class LiveGalleryService {
         write.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    public record Snapshot(String version, String modelFingerprint, List<LiveGalleryEntry> entries) {}
+    public record Snapshot(
+            String version,
+            String modelFingerprint,
+            List<LiveGalleryEntry> entries,
+            String readiness,
+            int memberImagesExpected,
+            int memberEmbeddingsReady,
+            int visitorsExpected,
+            int visitorEmbeddingsReady) {
+        public Snapshot(String version, String modelFingerprint, List<LiveGalleryEntry> entries) {
+            this(version, modelFingerprint, entries, "READY", 0, 0, 0, 0);
+        }
+    }
 
     public Snapshot snapshot(Long houseId) {
-        if (!ai.configured()) return new Snapshot("empty", "", List.of());
+        if (!ai.configured()) return new Snapshot("empty", "", List.of(), "UNAVAILABLE", 0, 0, 0, 0);
         String fingerprint = resolveFingerprint(houseId);
-        if (fingerprint == null || fingerprint.isBlank()) return new Snapshot("empty", "", List.of());
+        if (fingerprint == null || fingerprint.isBlank()) {
+            return new Snapshot("empty", "", List.of(), "UNAVAILABLE", 0, 0, 0, 0);
+        }
 
+        var registered = Objects.requireNonNull(read.execute(s -> memberImages.galleryImages(houseId)));
+        int memberExpected = registered.size();
         var entries = new ArrayList<LiveGalleryEntry>();
+        // Lazy re-embed for current fingerprint; prior fingerprint rows are left intact for rollback.
         for (var person : members.load(houseId, fingerprint)) {
             entries.add(new LiveGalleryEntry("MEMBER", person.memberId(), person.name(), person.vector()));
         }
+        int memberReady = (int) entries.stream().filter(e -> "MEMBER".equals(e.subjectKind())).count();
+        var memberIds = registered.stream().map(i -> i.getImageId()).toList();
+        int memberAttempted = memberExpected == 0 ? 0 : Objects.requireNonNull(read.execute(s ->
+                memberEmbeddings.findByFaceImageIdInAndModelFingerprint(memberIds, fingerprint))).size();
 
         var active = Objects.requireNonNull(read.execute(s -> visitors.activeForHouse(houseId)));
+        int visitorExpected = active.size();
+        int visitorReady = 0;
+        int visitorAttempted = 0;
         if (!active.isEmpty()) {
             var stored = new HashMap<Long, List<FaceVisitorEmbedding>>();
             read.executeWithoutResult(s -> visitorEmbeddings
@@ -83,15 +107,23 @@ public class LiveGalleryService {
                     var legacy = embedVisitor(v.getFaceVisitorId(), v.getStorageKey(), v.getContentType(), fingerprint);
                     personEmbeddings = legacy == null ? List.of() : List.of(legacy);
                 }
+                if (!personEmbeddings.isEmpty()) visitorAttempted++;
                 for (var emb : personEmbeddings) {
                     if ("READY".equals(emb.getStatus()) && emb.getVector() != null) {
+                        visitorReady++;
                         entries.add(new LiveGalleryEntry("VISITOR", v.getFaceVisitorId(), v.getDisplayName(),
                                 FaceAiClient.decode(emb.getVector()), null));
+                        break;
                     }
                 }
             }
         }
-        return new Snapshot(versionOf(entries, fingerprint), fingerprint, List.copyOf(entries));
+        // REBUILDING only while some enrollment still lacks a fingerprint row (retry next refresh).
+        boolean membersDone = memberExpected == 0 || memberAttempted >= memberExpected;
+        boolean visitorsDone = visitorExpected == 0 || visitorAttempted >= visitorExpected;
+        String readiness = (membersDone && visitorsDone) ? "READY" : "REBUILDING";
+        return new Snapshot(versionOf(entries, fingerprint), fingerprint, List.copyOf(entries),
+                readiness, memberExpected, memberReady, visitorExpected, visitorReady);
     }
 
     private String resolveFingerprint(Long houseId) {

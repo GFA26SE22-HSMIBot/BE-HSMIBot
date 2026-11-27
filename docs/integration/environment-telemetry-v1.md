@@ -79,8 +79,9 @@ có nguồn, để Backend cũ vẫn chấp nhận payload.
 | `mq135RawAdc` | integer | 0..65535 | có | `analogRead(A1)` nguyên bản, không scale |
 | `temperatureC` | number | −50..150 | có | DHT22 `readTemperature()`, °C |
 | `humidityPct` | number | 0..100 | có | DHT22 `readHumidity()`, % |
+| `mq2` / `mq135` | object | — | **tùy chọn** | Ước tính ppm Robot (`gas`, `calibrationStatus`, `ppm`). Chỉ có khi cấu hình MQ; `ppm` khác null **chỉ** khi `calibrationStatus=READY`. Xem `HSMIBot/docs/mq-gas-ppm-conversion.md`. |
 
-`additionalProperties: false`, **đủ cả 5 key** khi object có mặt (thiếu một key → reject). Validation
+`additionalProperties: false`, **đủ 5 key bắt buộc** khi object có mặt; `mq2`/`mq135` là additive. Validation
 strict hiện hành giữ nguyên: duplicate key, trailing token, coercion chuỗi→số đều bị từ chối;
 payload ≤ 4096 byte; retained bị từ chối.
 

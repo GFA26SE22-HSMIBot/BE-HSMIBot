@@ -22,6 +22,7 @@ public class LiveFireEvent {
     @Column(name = "evidence_size_bytes") private Long evidenceSizeBytes;
     @Column(name = "media_id") private Long mediaId;
     @Column(name = "thumbnail_media_id") private Long thumbnailMediaId;
+    @Column(name = "video_media_id") private Long videoMediaId;
     @Column(name = "alert_id") private Long alertId;
     @Column(name = "model_version", length = 128) private String modelVersion;
     @Column(name = "latency_ms") private Integer latencyMs;
