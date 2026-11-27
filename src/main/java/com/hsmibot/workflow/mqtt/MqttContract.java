@@ -40,6 +40,12 @@ public class MqttContract {
     /** Same bound as the READ_ENVIRONMENT output: the wire carries the raw ADC count unscaled. */
     public static final int ENVIRONMENT_RAW_MAX = 65535;
     private static final Set<String> ENVIRONMENT = Set.of("ageMs","mq2RawAdc","mq135RawAdc","temperatureC","humidityPct");
+    /** Additive MQ ppm estimates; omit when the Robot has no calibration config. */
+    private static final Set<String> ENVIRONMENT_OPTIONAL = Set.of("mq2","mq135");
+    private static final Set<String> GAS_ESTIMATE = Set.of("gas","calibrationStatus","ppm");
+    private static final Set<String> GAS_ESTIMATE_OPTIONAL = Set.of("rsOhm","rsOverR0");
+    private static final Set<String> GAS_CALIBRATION = Set.of(
+            "READY","UNCALIBRATED","WARMING_UP","MISSING_HARDWARE_CONFIG","INVALID_ADC","OUT_OF_RANGE");
     private final JsonMapper json;
     public MqttContract(JsonMapper json) { this.json = json; }
 
@@ -186,6 +192,36 @@ public class MqttContract {
         if (v.isNull()) return nullable;
         return v.isNumber() && Double.isFinite(v.asDouble()) && v.asDouble() >= min && v.asDouble() <= max;
     }
+    private static boolean environmentFields(java.util.Collection<String> names) {
+        if (!names.containsAll(ENVIRONMENT)) return false;
+        for (String name : names) if (!ENVIRONMENT.contains(name) && !ENVIRONMENT_OPTIONAL.contains(name)) return false;
+        return true;
+    }
+    /** Missing node = older Robot; present object must declare gas + calibrationStatus + ppm. */
+    private static boolean gasEstimate(JsonNode v) {
+        if (v.isMissingNode()) return true;
+        if (!v.isObject()) return false;
+        var names = v.propertyNames();
+        if (!names.containsAll(GAS_ESTIMATE)) return false;
+        for (String name : names) if (!GAS_ESTIMATE.contains(name) && !GAS_ESTIMATE_OPTIONAL.contains(name)) return false;
+        if (!v.path("gas").isTextual()) return false;
+        String gas = v.path("gas").asText();
+        if (gas.isEmpty() || gas.length() > 32) return false;
+        if (!text(v.path("calibrationStatus"), GAS_CALIBRATION)) return false;
+        boolean ready = "READY".equals(v.path("calibrationStatus").asText());
+        var ppm = v.path("ppm");
+        if (ready) {
+            if (!number(ppm, 0, 1_000_000, false)) return false;
+        } else if (!ppm.isNull()) {
+            return false;
+        }
+        if (v.has("rsOhm") && !number(v.path("rsOhm"), 0, 1e9, false)) return false;
+        if (v.has("rsOverR0") && !number(v.path("rsOverR0"), 0, 1e6, false)) return false;
+        // exclusiveMinimum in schema: reject non-positive when present
+        if (v.has("rsOhm") && v.path("rsOhm").asDouble() <= 0) return false;
+        if (v.has("rsOverR0") && v.path("rsOverR0").asDouble() <= 0) return false;
+        return true;
+    }
 
     public static boolean isNavigation(GatewayCommand c) {
         return "NAVIGATE".equals(c.getMissionStep().getStepType()) && "MOVE_TO_POINT".equals(c.getAction());
@@ -297,12 +333,14 @@ public class MqttContract {
             var env = n.path("environment");
             // A present object is one Arduino line: every sensor shares its ageMs, and a null value is
             // that sensor reporting nothing. Absent key or null means the Robot has no usable sample.
-            if (!env.isNull() && (!env.isObject() || !env.propertyNames().equals(ENVIRONMENT)
+            // Optional mq2/mq135 ppm blocks are additive; older Robots omit them and stay valid.
+            if (!env.isNull() && (!env.isObject() || !environmentFields(env.propertyNames())
                     || !integer(env.path("ageMs"), 0, 60000, false)
                     || !integer(env.path("mq2RawAdc"), 0, ENVIRONMENT_RAW_MAX, true)
                     || !integer(env.path("mq135RawAdc"), 0, ENVIRONMENT_RAW_MAX, true)
                     || !number(env.path("temperatureC"), -50, 150, true)
-                    || !number(env.path("humidityPct"), 0, 100, true))) throw invalid();
+                    || !number(env.path("humidityPct"), 0, 100, true)
+                    || !gasEstimate(env.path("mq2")) || !gasEstimate(env.path("mq135")))) throw invalid();
         }
         if (n.has("localization")) {
             var loc = n.path("localization"); var cov = loc.path("covariance");

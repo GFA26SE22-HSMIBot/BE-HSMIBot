@@ -64,7 +64,18 @@ public final class LiveRecognitionDtos {
             Long houseId,
             String version,
             String modelFingerprint,
-            List<GalleryWorkerEntry> entries) {}
+            List<GalleryWorkerEntry> entries,
+            /** READY | REBUILDING | UNAVAILABLE — empty house with READY is valid zero-entry gallery. */
+            String readiness,
+            int memberImagesExpected,
+            int memberEmbeddingsReady,
+            int visitorsExpected,
+            int visitorEmbeddingsReady) {
+        public GalleryWorkerResponse(Long robotId, Long houseId, String version, String modelFingerprint,
+                List<GalleryWorkerEntry> entries) {
+            this(robotId, houseId, version, modelFingerprint, entries, "READY", 0, 0, 0, 0);
+        }
+    }
 
     @Schema(name = "LiveRecognitionTrack")
     public record TrackView(

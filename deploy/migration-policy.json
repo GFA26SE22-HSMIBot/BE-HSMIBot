@@ -210,5 +210,21 @@
       "74"
     ],
     "reason": "Adds nullable episode/lifecycle/frame/thumbnail metadata columns to live_fire_event only. Older V74 images ignore the new columns and keep writing the existing live fire ingest fields; no drops or constraint hardenings."
+  },
+  "V76__live_fire_video_media.sql": {
+    "sha256": "0d9a12bd9fc01480f5834097f6f0c9b5adf06ec0e2d845066446f05f44e42d44",
+    "backward_compatible": true,
+    "compatible_from": [
+      "75"
+    ],
+    "reason": "Adds nullable video_media_id FK and index on live_fire_event for async MP4 evidence. Older images ignore the column; JPEG media_id path unchanged."
+  },
+  "V77__alert_retention_index.sql": {
+    "sha256": "80e2d017fb23432d86e241113222cb4e1a6958d30ce93d77a741bbee5e7affd9",
+    "backward_compatible": true,
+    "compatible_from": [
+      "76"
+    ],
+    "reason": "Adds only a partial btree index on alert(house_id, created_at DESC, alert_id DESC) for per-house retention cleanup ranking. No column/constraint changes; older images ignore the index."
   }
 }

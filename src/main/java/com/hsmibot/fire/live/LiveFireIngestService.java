@@ -95,11 +95,15 @@ public class LiveFireIngestService {
         validateTrackBatch(batch);
         Long houseId = robot.getHouse().getHouseId();
         Map<String, Object> data = new LinkedHashMap<>();
+        // Overlay is fire-only; drop any legacy smoke boxes from the AI worker.
+        var fireTracks = batch.tracks().stream()
+                .filter(t -> t.label() != null && "fire".equalsIgnoreCase(t.label()))
+                .toList();
         data.put("capturedAt", batch.capturedAt().toString());
         data.put("frameId", batch.frameId());
         data.put("modelVersion", batch.modelVersion());
         data.put("latencyMs", batch.latencyMs());
-        data.put("tracks", batch.tracks());
+        data.put("tracks", fireTracks);
         if (batch.lifecycle() != null) data.put("lifecycle", batch.lifecycle());
         if (batch.episodeId() != null) data.put("episodeId", batch.episodeId());
         if (batch.srcWidth() != null) data.put("srcWidth", batch.srcWidth());
@@ -110,7 +114,7 @@ public class LiveFireIngestService {
         boolean sensorHint = sensorHintActive(houseId, robotId);
         data.put("sensorHint", sensorHint);
         realtime.recognition(houseId, robotId, "fire.tracks", data);
-        return new TrackRelayResponse(batch.tracks().size(), Instant.now(), sensorHint);
+        return new TrackRelayResponse(fireTracks.size(), Instant.now(), sensorHint);
     }
 
     private boolean sensorHintActive(Long houseId, Long robotId) {
@@ -157,6 +161,10 @@ public class LiveFireIngestService {
         }
         if (label == null || label.isBlank() || label.length() > 32) {
             throw error(400, "INVALID_REQUEST", "label không hợp lệ.");
+        }
+        // Vision live-fire is fire-only (camera smoke class is not accepted).
+        if (!"fire".equalsIgnoreCase(label.trim())) {
+            throw error(400, "INVALID_REQUEST", "Live fire chỉ nhận label fire.");
         }
         if (confidence == null || !Double.isFinite(confidence) || confidence < 0 || confidence > 1) {
             throw error(400, "INVALID_REQUEST", "confidence phải nằm trong khoảng 0..1.");
@@ -279,15 +287,12 @@ public class LiveFireIngestService {
         // Alert-first: event + PENDING media are durable before STOMP; upload must not gate the alert.
         Long alertId = null;
         if (alertEnabled) {
-            boolean smoke = "smoke".equalsIgnoreCase(label.trim());
-            String alertType = smoke ? "SMOKE_DETECTED" : "FIRE_DETECTED";
-            String title = smoke ? "Phát hiện khói" : "Phát hiện cháy";
-            String body = smoke
-                    ? "Camera robot phát hiện dấu hiệu khói trên hình ảnh."
-                    : "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
-            String severity = smoke ? "WARNING" : "CRITICAL";
+            String alertType = "FIRE_DETECTED";
+            String title = "Phát hiện cháy";
+            String body = "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
+            String severity = "CRITICAL";
             String dedupe = "live-fire-event:" + robotId + ":" + eventKey.trim();
-            String cooldownKey = fireCooldownKey(robotId, smoke, episodeId, eventKey.trim());
+            String cooldownKey = fireCooldownKey(robotId, episodeId, eventKey.trim());
             final Long evidenceMediaId = mediaId;
             try {
                 var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
@@ -367,8 +372,8 @@ public class LiveFireIngestService {
     /**
      * Attach async MP4 clip to an existing live-fire event/alert after JPEG-first ingest.
      * Does not create a new alert or replace the JPEG evidence mediaId.
+     * Must NOT run inside a Spring transaction: MediaUploadAdmission refuses nested txns.
      */
-    @Transactional
     public IngestResponse attachVideo(Long robotId, String eventKey, Long eventId, MultipartFile evidence) {
         if (evidence == null || evidence.isEmpty()) {
             throw error(400, "INVALID_EVIDENCE", "Thiếu video bằng chứng.");
@@ -405,13 +410,9 @@ public class LiveFireIngestService {
             m.setRetentionClass("FIRE");
             videoMediaId = mediaRepo.saveAndFlush(m).getMediaId();
             final Long attachedVideoId = videoMediaId;
-            try {
-                uploadDurably(robotId, attachedVideoId, m.getFileName(), prepared.contentType(), prepared.bytes());
-            } catch (RuntimeException uploadErr) {
-                log.warn("Live fire async video upload failed: {}", uploadErr.toString());
-                mediaRepo.deleteById(attachedVideoId);
-                throw uploadErr;
-            }
+            // Ownership for admit() resolves via live_fire_event.video_media_id before bytes land.
+            event.setVideoMediaId(attachedVideoId);
+            events.saveAndFlush(event);
             if (event.getAlertId() != null && alertEvidence != null && alertRepo != null) {
                 alertRepo.findById(event.getAlertId()).ifPresent(alert -> {
                     if (alertEvidence.findByAlertAlertIdAndMediaMediaId(alert.getAlertId(), attachedVideoId).isEmpty()) {
@@ -425,6 +426,15 @@ public class LiveFireIngestService {
                         alertEvidence.save(link);
                     }
                 });
+            }
+            try {
+                uploadDurably(robotId, attachedVideoId, m.getFileName(), prepared.contentType(), prepared.bytes());
+            } catch (RuntimeException uploadErr) {
+                log.warn("Live fire async video upload failed: {}", uploadErr.toString());
+                event.setVideoMediaId(null);
+                events.saveAndFlush(event);
+                mediaRepo.deleteById(attachedVideoId);
+                throw uploadErr;
             }
         }
         Map<String, Object> data = new LinkedHashMap<>();
@@ -498,11 +508,11 @@ public class LiveFireIngestService {
     }
 
     /** Episode-scoped cooldown; never a shared ":na" bucket when episodeId is missing. */
-    static String fireCooldownKey(long robotId, boolean smoke, String episodeId, String eventKey) {
+    static String fireCooldownKey(long robotId, String episodeId, String eventKey) {
         String episodePart = (episodeId != null && !episodeId.isBlank())
                 ? episodeId.trim()
                 : ("ek:" + (eventKey == null ? "" : eventKey.trim()));
-        return "live-fire:" + robotId + ":" + (smoke ? "smoke" : "fire") + ":" + episodePart;
+        return "live-fire:" + robotId + ":fire:" + episodePart;
     }
 
     private void resumeFireAlert(long robotId, LiveFireEvent event) {
@@ -510,15 +520,14 @@ public class LiveFireIngestService {
         var robot = robots.findById(robotId).filter(r -> r.getHouse() != null).orElse(null);
         // Alert-first: do not gate resume on Media AVAILABLE.
         if (robot == null) return;
-        boolean smoke = event.getLabel() != null && "smoke".equalsIgnoreCase(event.getLabel());
-        String alertType = smoke ? "SMOKE_DETECTED" : "FIRE_DETECTED";
-        String title = smoke ? "Phát hiện khói" : "Phát hiện cháy";
-        String body = smoke
-                ? "Camera robot phát hiện dấu hiệu khói trên hình ảnh."
-                : "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
-        String severity = smoke ? "WARNING" : "CRITICAL";
+        // Skip legacy camera-smoke rows; vision alerts are fire-only.
+        if (event.getLabel() != null && !"fire".equalsIgnoreCase(event.getLabel())) return;
+        String alertType = "FIRE_DETECTED";
+        String title = "Phát hiện cháy";
+        String body = "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.";
+        String severity = "CRITICAL";
         String dedupe = "live-fire-event:" + robotId + ":" + event.getEventKey();
-        String cooldownKey = fireCooldownKey(robotId, smoke, event.getEpisodeId(), event.getEventKey());
+        String cooldownKey = fireCooldownKey(robotId, event.getEpisodeId(), event.getEventKey());
         try {
             var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
                     severity, title, body,

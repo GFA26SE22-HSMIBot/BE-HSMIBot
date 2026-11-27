@@ -61,16 +61,25 @@ public class RobotTelemetryService {
             @Schema(description="LIVE: số đo mới. STALE: số đo quá cũ theo app.environment.stale-seconds. UNAVAILABLE: cảm biến không trả giá trị.",
                     allowableValues={"LIVE","STALE","UNAVAILABLE"},example="LIVE") String status,
             @Schema(description="Giá trị thô; null khi UNAVAILABLE. Null không bao giờ bị quy thành 0.",example="213",nullable=true) BigDecimal value,
-            @Schema(description="Đơn vị thô của giá trị.",allowableValues={"ADC_COUNT","CELSIUS","PERCENT"},example="ADC_COUNT") String unit,
-            @Schema(description="Metric tương ứng trong sensor_threshold.",allowableValues={"SMOKE","AIR_QUALITY","TEMPERATURE","HUMIDITY"},example="SMOKE") String metric,
+            @Schema(description="Đơn vị thô của giá trị.",allowableValues={"ADC_COUNT","CELSIUS","PERCENT","PPM"},example="ADC_COUNT") String unit,
+            @Schema(description="Metric tương ứng trong sensor_threshold.",allowableValues={"SMOKE","AIR_QUALITY","TEMPERATURE","HUMIDITY","SMOKE_PPM","AIR_QUALITY_PPM"},example="SMOKE") String metric,
             @Schema(description="Tuổi hiệu dụng (ms) = thời gian Backend giữ mẫu + ageMs robot báo; null khi UNAVAILABLE.",example="1420",nullable=true) Long ageMs) {}
+    @Schema(name="RobotGasEstimate") public record GasEstimate(
+            @Schema(description="Khí mục tiêu theo đường cong datasheet (SMOKE, LPG, CO2_EQ, …). Không đồng nghĩa AQI hay CO₂ NDIR.",example="SMOKE") String gas,
+            @Schema(description="READY chỉ khi phần cứng + R0 đủ và ppm trong dải đường cong.",
+                    allowableValues={"READY","UNCALIBRATED","WARMING_UP","MISSING_HARDWARE_CONFIG","INVALID_ADC","OUT_OF_RANGE"},example="UNCALIBRATED") String calibrationStatus,
+            @Schema(description="ppm ước tính; null trừ khi calibrationStatus=READY. Không bị quy thành 0.",example="420.5",nullable=true) BigDecimal ppm,
+            @Schema(description="Điện trở cảm biến Rs (ohm) nếu Robot gửi.",nullable=true) BigDecimal rsOhm,
+            @Schema(description="Tỷ lệ Rs/R0 nếu Robot gửi.",nullable=true) BigDecimal rsOverR0) {}
     @Schema(name="RobotEnvironment") public record Environment(
             @Schema(description="Thời điểm Backend nhận mẫu telemetry gần nhất (UTC).") Instant receivedAt,
             @Schema(description="Tuổi mẫu do robot báo lúc gửi (ms); null khi robot không có mẫu dùng được.",example="420",nullable=true) Integer sampleAgeMs,
             @Schema(description="MQ-2, ADC thô.") Reading mq2RawAdc,
             @Schema(description="MQ-135, ADC thô.") Reading mq135RawAdc,
             @Schema(description="DHT22 nhiệt độ, °C.") Reading temperatureC,
-            @Schema(description="DHT22 độ ẩm, %.") Reading humidityPct) {}
+            @Schema(description="DHT22 độ ẩm, %.") Reading humidityPct,
+            @Schema(description="Ước tính ppm MQ-2; null khi Robot cũ không gửi khối mq2.",nullable=true) GasEstimate mq2,
+            @Schema(description="Ước tính ppm MQ-135; null khi Robot cũ không gửi khối mq135.",nullable=true) GasEstimate mq135) {}
     @Schema(name="RobotStatus") public record Status(
             @Schema(example="5") Long robotId,
             @Schema(description="Nhận telemetry trong cửa sổ online gần nhất.",example="true") boolean online,
@@ -116,7 +125,8 @@ public class RobotTelemetryService {
             @Schema(description="Còn mới: thời gian Backend giữ mẫu + ageMs không vượt cửa sổ online telemetry.",example="true") boolean live) {}
     private record LocalizationSample(String status, String startPose, String amcl, int ageMs, Covariance covariance) {}
     /** One Arduino line as it arrived on the wire: every sensor shares ageMs, a null value is that sensor reporting nothing. */
-    private record Sample(int ageMs, Integer mq2RawAdc, Integer mq135RawAdc, BigDecimal temperatureC, BigDecimal humidityPct) {}
+    private record Sample(int ageMs, Integer mq2RawAdc, Integer mq135RawAdc, BigDecimal temperatureC, BigDecimal humidityPct,
+                          GasEstimate mq2, GasEstimate mq135) {}
     /**
      * {@code environmentReported} is the wire distinction the contract makes: the key was present,
      * whether as an object or as an explicit null. A null {@code environment} with the flag set is a
@@ -242,19 +252,37 @@ public class RobotTelemetryService {
 
     private void monitor(Long robotId, Environment view) {
         try {
-            monitoring.evaluate(robotId, List.of(
-                    reading(view.mq2RawAdc()), reading(view.mq135RawAdc()),
-                    reading(view.temperatureC()), reading(view.humidityPct())), Instant.now());
+            var readings = new java.util.ArrayList<com.hsmibot.environment.service.EnvironmentMonitoringService.Reading>();
+            readings.add(reading(view.mq2RawAdc()));
+            readings.add(reading(view.mq135RawAdc()));
+            readings.add(reading(view.temperatureC()));
+            readings.add(reading(view.humidityPct()));
+            ppmReading(view.mq2RawAdc().status(), "SMOKE_PPM", view.mq2()).ifPresent(readings::add);
+            ppmReading(view.mq135RawAdc().status(), "AIR_QUALITY_PPM", view.mq135()).ifPresent(readings::add);
+            monitoring.evaluate(robotId, readings, Instant.now());
         } catch (RuntimeException e) {
             log.warn("Environment monitoring deferred ({})", e.getClass().getSimpleName());
         }
+    }
+    private static java.util.Optional<com.hsmibot.environment.service.EnvironmentMonitoringService.Reading> ppmReading(
+            String sampleStatus, String metric, GasEstimate estimate) {
+        if (estimate == null || !"READY".equals(estimate.calibrationStatus()) || estimate.ppm() == null) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(
+                metric, sampleStatus, estimate.ppm()));
     }
     private static com.hsmibot.environment.service.EnvironmentMonitoringService.Reading reading(Reading r) {
         return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(r.metric(), r.status(), r.value());
     }
     private static String tuple(Environment e) {
         return e.mq2RawAdc().status() + "/" + e.mq135RawAdc().status() + "/"
-                + e.temperatureC().status() + "/" + e.humidityPct().status();
+                + e.temperatureC().status() + "/" + e.humidityPct().status() + "/"
+                + gasTuple(e.mq2()) + "/" + gasTuple(e.mq135());
+    }
+    private static String gasTuple(GasEstimate g) {
+        if (g == null) return "-";
+        return g.calibrationStatus() + ":" + (g.ppm() == null ? "-" : g.ppm().toPlainString());
     }
 
     @Transactional(readOnly=true)
@@ -419,7 +447,9 @@ public class RobotTelemetryService {
                 reading(status, "SMOKE", "ADC_COUNT", sample == null ? null : decimal(sample.mq2RawAdc()), age),
                 reading(status, "AIR_QUALITY", "ADC_COUNT", sample == null ? null : decimal(sample.mq135RawAdc()), age),
                 reading(status, "TEMPERATURE", "CELSIUS", sample == null ? null : sample.temperatureC(), age),
-                reading(status, "HUMIDITY", "PERCENT", sample == null ? null : sample.humidityPct(), age));
+                reading(status, "HUMIDITY", "PERCENT", sample == null ? null : sample.humidityPct(), age),
+                sample == null ? null : sample.mq2(),
+                sample == null ? null : sample.mq135());
     }
     /** A sensor that reported nothing is UNAVAILABLE on its own, whatever the sample's freshness is. */
     private static Reading reading(String sampleStatus, String metric, String unit, BigDecimal value, Long ageMs) {
@@ -468,7 +498,17 @@ public class RobotTelemetryService {
                 e.path("mq2RawAdc").isNull() ? null : e.path("mq2RawAdc").asInt(),
                 e.path("mq135RawAdc").isNull() ? null : e.path("mq135RawAdc").asInt(),
                 e.path("temperatureC").isNull() ? null : e.path("temperatureC").decimalValue(),
-                e.path("humidityPct").isNull() ? null : e.path("humidityPct").decimalValue());
+                e.path("humidityPct").isNull() ? null : e.path("humidityPct").decimalValue(),
+                gasEstimate(e.path("mq2")), gasEstimate(e.path("mq135")));
+    }
+    private static GasEstimate gasEstimate(JsonNode n) {
+        if (n.isMissingNode() || n.isNull()) return null;
+        return new GasEstimate(
+                n.path("gas").asText(),
+                n.path("calibrationStatus").asText(),
+                n.path("ppm").isNull() ? null : n.path("ppm").decimalValue(),
+                n.has("rsOhm") ? n.path("rsOhm").decimalValue() : null,
+                n.has("rsOverR0") ? n.path("rsOverR0").decimalValue() : null);
     }
 
     private static Plan plan(JsonNode p) {

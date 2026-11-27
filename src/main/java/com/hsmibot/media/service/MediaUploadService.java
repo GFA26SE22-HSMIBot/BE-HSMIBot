@@ -169,7 +169,7 @@ public class MediaUploadService {
         if(current.getMissionEvent()==null && current.getAlert()==null) {
             Long houseId=liveEvents==null?null:liveEvents.findFirstByMediaId(current.getMediaId()).map(e->e.getHouseId()).orElse(null);
             if(houseId==null && liveFireEvents!=null) {
-                houseId=liveFireEvents.findFirstByMediaId(current.getMediaId()).map(e->e.getHouseId()).orElse(null);
+                houseId=liveFireEvents.findFirstByAnyLinkedMediaId(current.getMediaId()).map(e->e.getHouseId()).orElse(null);
             }
             if(houseId==null)throw notFound();
             policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);

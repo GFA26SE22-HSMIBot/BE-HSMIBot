@@ -41,11 +41,14 @@ public class EnvironmentMonitoringService {
     public static final String SENSOR_OFFLINE = "ENVIRONMENT_SENSOR_OFFLINE";
 
     /** Metric -> the unit its threshold must declare, the hazard direction and the anomaly it raises. */
-    private static final Map<String, Metric> METRICS = Map.of(
-            "SMOKE", new Metric("ADC_COUNT", "SMOKE_DETECTED", "Phát hiện khói", "ADC"),
-            "AIR_QUALITY", new Metric("ADC_COUNT", "AIR_QUALITY_POOR", "Chất lượng không khí xấu", "ADC"),
-            "TEMPERATURE", new Metric("CELSIUS", "TEMPERATURE_HIGH", "Nhiệt độ cao", "°C"),
-            "HUMIDITY", new Metric("PERCENT", "HUMIDITY_HIGH", "Độ ẩm cao", "%"));
+    private static final Map<String, Metric> METRICS = Map.ofEntries(
+            Map.entry("SMOKE", new Metric("ADC_COUNT", "SMOKE_DETECTED", "Phát hiện khói", "ADC")),
+            Map.entry("AIR_QUALITY", new Metric("ADC_COUNT", "AIR_QUALITY_POOR", "Chất lượng không khí xấu", "ADC")),
+            // PPM metrics are separate from ADC: never reuse ADC_COUNT thresholds for ppm values.
+            Map.entry("SMOKE_PPM", new Metric("PPM", "SMOKE_PPM_HIGH", "Khí MQ-2 (ppm ước tính) cao", "ppm")),
+            Map.entry("AIR_QUALITY_PPM", new Metric("PPM", "AIR_QUALITY_PPM_HIGH", "Khí MQ-135 (ppm ước tính) cao", "ppm")),
+            Map.entry("TEMPERATURE", new Metric("CELSIUS", "TEMPERATURE_HIGH", "Nhiệt độ cao", "°C")),
+            Map.entry("HUMIDITY", new Metric("PERCENT", "HUMIDITY_HIGH", "Độ ẩm cao", "%")));
 
     private record Metric(String unit, String anomaly, String title, String display) {}
 

@@ -101,7 +101,7 @@ public class MediaRetentionCleanup {
      */
     private boolean eligibleForCleanup(Media m, LocalDateTime now) {
         boolean live=(liveEvents!=null && liveEvents.findFirstByMediaId(m.getMediaId()).isPresent())
-                || (liveFireEvents!=null && liveFireEvents.findFirstByMediaId(m.getMediaId()).isPresent());
+                || (liveFireEvents!=null && liveFireEvents.findFirstByAnyLinkedMediaId(m.getMediaId()).isPresent());
         boolean linked=evidence!=null && evidence.countByMediaMediaId(m.getMediaId())>0;
         return eligible(m,now,live,linked);
     }

@@ -121,7 +121,9 @@ public class LiveRecognitionIngestService {
                 .map(e -> new GalleryWorkerEntry(e.subjectKind(), e.subjectId(), e.displayName(),
                         Base64.getEncoder().encodeToString(FaceAiClient.encode(e.vector())), e.validUntil()))
                 .toList();
-        return new GalleryWorkerResponse(robotId, robot.getHouse().getHouseId(), snap.version(), snap.modelFingerprint(), entries);
+        return new GalleryWorkerResponse(robotId, robot.getHouse().getHouseId(), snap.version(), snap.modelFingerprint(),
+                entries, snap.readiness(), snap.memberImagesExpected(), snap.memberEmbeddingsReady(),
+                snap.visitorsExpected(), snap.visitorEmbeddingsReady());
     }
 
     /**
