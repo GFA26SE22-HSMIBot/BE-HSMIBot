@@ -226,5 +226,13 @@
       "76"
     ],
     "reason": "Adds only a partial btree index on alert(house_id, created_at DESC, alert_id DESC) for per-house retention cleanup ranking. No column/constraint changes; older images ignore the index."
+  },
+  "V78__alert_engine_correlation.sql": {
+    "sha256": "e40f2817a376f55aa712b11df840fd294c1266b0fc2d9149b63fa15c4218eb69",
+    "backward_compatible": true,
+    "compatible_from": [
+      "77"
+    ],
+    "reason": "Adds nullable Alert Engine columns on alert plus alert_severity_history and alert_observation tables. Older V77 images ignore the new columns and tables; no drops or NOT NULL without default on existing rows."
   }
 }
