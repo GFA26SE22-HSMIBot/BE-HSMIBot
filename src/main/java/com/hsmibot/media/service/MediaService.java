@@ -137,7 +137,7 @@ public class MediaService {
         if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Media delete must acquire its mutex before starting a transaction");
         try {
             operationLock.withLock(id, () -> {
-                DeletePlan plan=write.execute(status->prepareDelete(accountId,id,false,LocalDateTime.now(ZoneOffset.UTC)));
+                DeletePlan plan=write.execute(status->prepareDelete(accountId,id,DeleteMode.USER,LocalDateTime.now(ZoneOffset.UTC)));
             if(plan!=null){awaitReaders(id);completeDelete(plan);}
                 return null;
             });
@@ -146,11 +146,24 @@ public class MediaService {
         }
     }
     public Boolean deleteForRetention(Long id,LocalDateTime now) {
+        return deleteWithPreparedPlan(id, now, DeleteMode.MEDIA_RETENTION);
+    }
+
+    /**
+     * Removes media that became unreferenced after alert retention deleted its only alert links.
+     * Storage unlink runs outside the caller DB transaction (this method acquires its own). Failures
+     * record {@code cleanup_attempted_at} and return false for a later retry.
+     */
+    public Boolean deleteOrphanAfterAlertCleanup(Long id, LocalDateTime now) {
+        return deleteWithPreparedPlan(id, now, DeleteMode.ALERT_ORPHAN);
+    }
+
+    private Boolean deleteWithPreparedPlan(Long id, LocalDateTime now, DeleteMode mode) {
         if(TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("Retention must acquire its mutex before starting transactions");
         try {
             return operationLock.withLock(id,()->{
-                DeletePlan plan=write.execute(status->prepareDelete(null,id,true,now));
+                DeletePlan plan=write.execute(status->prepareDelete(null,id,mode,now));
                 if(plan==null)return null;
                 try {
                     awaitReaders(id);
@@ -178,13 +191,21 @@ public class MediaService {
             throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_STREAM_IN_USE","Media đang được tải; vui lòng thử lại.");
     }
 
-    private DeletePlan prepareDelete(Long accountId,Long id,boolean retention,LocalDateTime now) {
+    private enum DeleteMode { USER, MEDIA_RETENTION, ALERT_ORPHAN }
+
+    private DeletePlan prepareDelete(Long accountId,Long id,DeleteMode mode,LocalDateTime now) {
         Media m=media.lockById(id).orElseThrow(()->new ResourceNotFoundException("Media not found"));
-        if(retention) {
+        if(mode == DeleteMode.MEDIA_RETENTION) {
             boolean live=(liveEvents!=null && liveEvents.findFirstByMediaId(id).isPresent())
                     || (liveFireEvents!=null && liveFireEvents.findFirstByAnyLinkedMediaId(id).isPresent());
             boolean linked=alertEvidence!=null && alertEvidence.countByMediaMediaId(id)>0;
             if(!MediaRetentionCleanup.eligible(m,now,live,linked))return null;
+        } else if(mode == DeleteMode.ALERT_ORPHAN) {
+            if(m.isPinned())return null;
+            boolean live=(liveEvents!=null && liveEvents.findFirstByMediaId(id).isPresent())
+                    || (liveFireEvents!=null && liveFireEvents.findFirstByAnyLinkedMediaId(id).isPresent());
+            boolean linked=alertEvidence!=null && alertEvidence.countByMediaMediaId(id)>0;
+            if(live || linked || m.getAlert()!=null)return null;
         } else {
             Long hid=owningHouse(m);
             access.owner(accountId,hid);

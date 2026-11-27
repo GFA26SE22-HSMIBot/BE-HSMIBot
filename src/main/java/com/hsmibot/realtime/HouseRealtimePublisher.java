@@ -10,6 +10,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -94,6 +95,15 @@ public class HouseRealtimePublisher {
         Long missionId = alert.getMissionEvent() == null || alert.getMissionEvent().getMission() == null
                 ? null : alert.getMissionEvent().getMission().getMissionId();
         afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, null, data));
+    }
+
+    /** Fired after alert retention permanently removes older alerts for a house. */
+    public void alertsDeleted(Long houseId, java.util.Collection<Long> alertIds) {
+        if (houseId == null || alertIds == null || alertIds.isEmpty()) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("alertIds", List.copyOf(alertIds));
+        data.put("count", alertIds.size());
+        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.deleted", null, null, data));
     }
 
     public void memberEvent(Long houseId, String eventType, Map<String, Object> data) {
