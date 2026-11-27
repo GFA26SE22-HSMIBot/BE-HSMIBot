@@ -19,26 +19,37 @@ public class AlertService {
     private final com.hsmibot.house.service.HousePolicyService policies;
     private final com.hsmibot.security.SystemAccess access;
     private final com.hsmibot.house.service.HouseAccess houseAccess;
+    private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AlertService(AlertRepository alerts, AlertRecipientRepository recipients,
                         AlertEvidenceRepository evidenceRepo,
                         com.hsmibot.house.service.HousePolicyService policies,
                         com.hsmibot.security.SystemAccess access,
-                        com.hsmibot.house.service.HouseAccess houseAccess) {
+                        com.hsmibot.house.service.HouseAccess houseAccess,
+                        @org.springframework.beans.factory.annotation.Autowired(required = false) com.hsmibot.realtime.HouseRealtimePublisher realtime) {
         this.alerts = alerts;
         this.recipients = recipients;
         this.evidenceRepo = evidenceRepo;
         this.policies = policies;
         this.access = access;
         this.houseAccess = houseAccess;
+        this.realtime = realtime;
+    }
+
+    public AlertService(AlertRepository alerts, AlertRecipientRepository recipients,
+                        AlertEvidenceRepository evidenceRepo,
+                        com.hsmibot.house.service.HousePolicyService policies,
+                        com.hsmibot.security.SystemAccess access,
+                        com.hsmibot.house.service.HouseAccess houseAccess) {
+        this(alerts, recipients, evidenceRepo, policies, access, houseAccess, null);
     }
 
     public AlertService(AlertRepository alerts, AlertRecipientRepository recipients,
                         com.hsmibot.house.service.HousePolicyService policies,
                         com.hsmibot.security.SystemAccess access,
                         com.hsmibot.house.service.HouseAccess houseAccess) {
-        this(alerts, recipients, null, policies, access, houseAccess);
+        this(alerts, recipients, null, policies, access, houseAccess, null);
     }
 
     @Transactional(readOnly = true)
@@ -97,6 +108,9 @@ public class AlertService {
         policies.require(accountId, r.getHouseMember().getHouse().getHouseId(), com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);
         r.setReadAt(read ? LocalDateTime.now() : null);
         recipients.save(r);
+        if (realtime != null) {
+            realtime.alertRead(hid, alertId, accountId, read, r.getReadAt());
+        }
         List<AlertEvidenceItem> evidence = loadEvidence(alertId);
         return AlertResponse.from(r.getAlert(), r, evidence);
     }
@@ -117,10 +131,13 @@ public class AlertService {
                 .stream().collect(Collectors.toMap(r -> r.getAlert().getAlertId(), r -> r, (r1, r2) -> r1));
         LocalDateTime now = LocalDateTime.now();
         int updated = 0;
+        java.util.Set<Long> affectedHouses = new java.util.HashSet<>();
         for (var a : unreadList) {
+            Long hId = houseId(a);
+            if (hId != null) affectedHouses.add(hId);
             var r = existing.get(a.getAlertId());
             if (r == null) {
-                var membership = houseAccess.member(accountId, houseId(a));
+                var membership = houseAccess.member(accountId, hId);
                 r = new AlertRecipient();
                 r.setAlert(a);
                 r.setHouseMember(membership);
@@ -133,6 +150,15 @@ public class AlertService {
                 r.setReadAt(now);
                 recipients.save(r);
                 updated++;
+            }
+        }
+        if (realtime != null && updated > 0) {
+            if (houseId != null) {
+                realtime.alertReadAll(houseId, accountId, now, updated);
+            } else {
+                for (Long hId : affectedHouses) {
+                    realtime.alertReadAll(hId, accountId, now, updated);
+                }
             }
         }
         return updated;
