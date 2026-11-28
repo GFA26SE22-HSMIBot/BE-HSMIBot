@@ -288,8 +288,12 @@ public class MappingService {
    var m=map(id,mapId,true);var z=zone(m,zid);
    if(new HashSet<>(b.endpointIds()).size()!=b.endpointIds().size())throw error(400,"INVALID_REQUEST","Endpoint không được lặp trong Zone.");
    var selected=b.endpointIds().stream().map(eid->endpoint(m,eid)).toList();
-   for(var e:selected)if(e.getZoneId()!=null&&!e.getZoneId().equals(z.getZoneId()))
-     throw error(409,"ENDPOINT_ZONE_CONFLICT","Endpoint '"+e.getEndpointKey()+"' đã thuộc Zone khác; bỏ khỏi Zone đó trước.");
+   for(var e:selected){
+     if(EndpointType.isSafe(e.getEndpointType()))
+       throw error(409,"SAFE_ENDPOINT_NOT_ASSIGNABLE_TO_ZONE","Endpoint SAFE '"+e.getEndpointKey()+"' chỉ dùng cho rút lui khẩn cấp, không gán vào Zone tuần tra.");
+     if(e.getZoneId()!=null&&!e.getZoneId().equals(z.getZoneId()))
+       throw error(409,"ENDPOINT_ZONE_CONFLICT","Endpoint '"+e.getEndpointKey()+"' đã thuộc Zone khác; bỏ khỏi Zone đó trước.");
+   }
    // Clear first: two Endpoints never hold one position, even within this transaction.
    unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
    for(int i=0;i<selected.size();i++){var e=selected.get(i);e.setZoneId(z.getZoneId());e.setZoneSequenceNo(i+1);e.setUpdatedAt(now());}
@@ -307,7 +311,11 @@ public class MappingService {
    var e=insertEndpoint(m,new EndpointCreate(nextEndpointKey(m),b.name(),b.endpointType(),b.frameId(),b.x(),b.y(),b.yaw()));
    configurations.changed(m,before);return view(e);}
  @Transactional public EndpointView updateEndpoint(Long id,Long mapId,Long eid,EndpointWrite b){
-   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);validateEndpoint(m,b);write(e,b);endpoints.saveAndFlush(e);configurations.changed(m,before);return view(e);}
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);validateEndpoint(m,b);
+   EndpointType nextType=b.endpointType()==null?endpointType(e):b.endpointType();
+   if(nextType==EndpointType.SAFE&&e.getZoneId()!=null)
+     throw error(409,"SAFE_ENDPOINT_NOT_ASSIGNABLE_TO_ZONE","Endpoint đang thuộc Zone tuần tra; bỏ khỏi Zone trước khi đổi sang SAFE.");
+   write(e,b);endpoints.saveAndFlush(e);configurations.changed(m,before);return view(e);}
  @Transactional public Deleted deleteEndpoint(Long id,Long mapId,Long eid){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);if(members.existsByEndpointEndpointId(eid))throw error(409,"RESOURCE_IN_USE","Endpoint đang nằm trong Group.");
    endpoints.delete(e);endpoints.flush();configurations.changed(m,before);return new Deleted(eid);
@@ -325,6 +333,8 @@ public class MappingService {
    var m=map(id,mapId,true);var g=group(m,gid);
    if(new HashSet<>(b.endpointIds()).size()!=b.endpointIds().size())throw error(400,"INVALID_REQUEST","Endpoint không được lặp trong Group.");
    var selected=b.endpointIds().stream().map(eid->endpoint(m,eid)).toList();
+   for(var e:selected)if(EndpointType.isSafe(e.getEndpointType()))
+     throw error(409,"SAFE_ENDPOINT_NOT_ASSIGNABLE_TO_GROUP","Endpoint SAFE '"+e.getEndpointKey()+"' chỉ dùng cho rút lui khẩn cấp, không gán vào Group.");
    members.deleteAll(members.findByEndpointGroupEndpointGroupIdOrderBySequenceNo(gid));members.flush();
    for(int i=0;i<selected.size();i++){var v=new EndpointGroupMember();v.setId(new EndpointGroupMemberId(gid,selected.get(i).getEndpointId()));
      v.setEndpointGroup(g);v.setEndpoint(selected.get(i));v.setMapId(m.getMapId());v.setSequenceNo(i);v.setRequired(true);members.save(v);}
