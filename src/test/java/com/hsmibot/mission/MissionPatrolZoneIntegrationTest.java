@@ -50,6 +50,8 @@ class MissionPatrolZoneIntegrationTest {
  @Autowired GatewayCommandRepository commands; @Autowired com.hsmibot.media.repository.MediaRepository media; @Autowired AlertRepository alerts;
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
+ @Autowired com.hsmibot.mission.emergency.FireEmergencyPauseService firePause;
+ @Autowired com.hsmibot.mission.emergency.EmergencyOperationAckService emergencyAcks;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
  @Autowired org.springframework.jdbc.core.JdbcTemplate ledgerJdbc;
  @Autowired com.hsmibot.media.service.MediaUploadReadiness ledgerReadiness;
@@ -206,6 +208,53 @@ class MissionPatrolZoneIntegrationTest {
    var gc=commands.findById(c.getCommandId()).orElseThrow();
    assertThat(Duration.between(gc.getCreatedAt(),gc.getExpiresAt()).toSeconds()).as("3 legs (no way back unless returnToStart) + 3 dwells + transit").isEqualTo(3*30+3*5+15+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS);
   });
+ }
+
+ @Test void firePauseSelectsSafePointAndResumeAcceptsTheFinalResult(){
+  var id=started(patrol(),patrol());var c=command(id);body(id);
+  firePause.onFireAlert(robot,house,42L);
+  String session=new TransactionTemplate(manager).execute(tx->{
+   var m=execution.lock(id);
+   var e=json.readTree(m.getContextJson()).path("emergency");
+   assertThat(e.path("boundCommandId").asLong()).isEqualTo(c.getCommandId());
+   return e.path("sessionId").asText();
+  });
+  var paused=json.createObjectNode().put("action","EMERGENCY_PAUSED").put("sessionId",session).put("alertId",42);
+  paused.putObject("checkpoint").put("legIndex",1).put("completedStops",1).put("waypointCount",3).put("phase","NAVIGATING");
+  clearInvocations(wire);
+  var pauseResult=result(id,c,paused,null);
+  assertThat(receive(pauseResult)).contains("ACCEPTED");
+  assertThat(missionStatus(id)).isEqualTo("PAUSED");
+  assertThat(receive(pauseResult)).contains("ACCEPTED");
+  verify(wire,times(1)).publish(eq(settings.operations()),contains("EMERGENCY_SELECT_SAFE"),anyLong());
+  assertThat(commands.findById(c.getCommandId()).orElseThrow().getStatus()).isEqualTo("RECEIVED");
+  // Waiting at the safe point must not expire the saved workflow in the sender loop.
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   for(var gc:commands.forMission(id))gc.setExpiresAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1));
+  });
+  assertThat(mqtt.prepare(id)).isNull();
+  assertThat(missionStatus(id)).isEqualTo("PAUSED");
+  var selected=json.createObjectNode().put("operation","EMERGENCY_SELECT_SAFE").put("status","SAFE_SELECTED");
+  selected.putObject("detail").put("sessionId",session).put("missionId",id).put("status","SAFE_SELECTED").put("selectedSafeEndpointId",99);
+  emergencyAcks.acceptAck(selected);
+  verify(wire).publish(eq(settings.operations()),contains("EMERGENCY_RETREAT"),anyLong());
+  var atSafe=json.createObjectNode().put("operation","EMERGENCY_RETREAT").put("status","RETREAT_SUCCEEDED");
+  atSafe.putObject("detail").put("sessionId",session).put("missionId",id).put("status","RETREAT_SUCCEEDED").put("selectedSafeEndpointId",99);
+  emergencyAcks.acceptAck(atSafe);
+  new TransactionTemplate(manager).executeWithoutResult(tx->assertThat(json.readTree(execution.lock(id).getContextJson()).path("emergency").path("phase").asText()).isEqualTo("AT_SAFE_WAITING"));
+  var wrongSession=paused.deepCopy().put("sessionId","wrong-session");
+  assertThatThrownBy(()->receive(result(id,c,wrongSession,null))).isInstanceOf(ApiException.class);
+  var resumed=json.createObjectNode().put("action","MISSION_RESUMED").put("sessionId",session);
+  var resumeResult=result(id,c,resumed,null);
+  assertThat(receive(resumeResult)).contains("ACCEPTED");
+  assertThat(receive(resumeResult)).contains("ACCEPTED");
+  assertThat(missionStatus(id)).isEqualTo("RUNNING");
+  var empty=stop(null,null,null,null);
+  var finalResult=result(id,c,output(false,empty,empty.deepCopy(),empty.deepCopy()),null);
+  assertThat(receive(finalResult)).contains("ACCEPTED");
+  assertThat(receive(finalResult)).contains("ACCEPTED");
+  assertThat(missionStatus(id)).isEqualTo("RUNNING");
+  assertThat(commands.findById(c.getCommandId()).orElseThrow().getStatus()).isEqualTo("ACKED");
  }
 
  @Test void aDwellOnlyResultCompletesTheStep(){
