@@ -4,7 +4,7 @@
 
 - `PUT /api/alerts/{id}/resolve` — OWNER only, FIRE alerts only.
 - Sets `Alert.status=RESOLVED` and `resolved_at`.
-- Triggers `FireIncidentResolutionService.afterResolved` (idempotent duplicate resolve).
+- Triggers `FireEmergencyResolveService` → `FireEmergencyResumeService` (idempotent duplicate resolve).
 - **No new tables/columns**; `context_json.emergency` cleared only in `confirmEmergencyResume` after robot `MISSION_RESUMED` STEP_RESULT + RESULT_ACK path.
 
 ## Resume gate
