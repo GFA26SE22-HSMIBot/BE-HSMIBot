@@ -58,7 +58,7 @@ public class MapImportParser {
    if(value==null)throw error(400,"INVALID_MAP_METADATA","Thiếu endpoint_type.");
    if(!(value instanceof String s))throw error(400,"INVALID_MAP_METADATA","endpoint_type không hợp lệ.");
    try{return EndpointType.valueOf(s.strip().toUpperCase(Locale.ROOT));}
-   catch(IllegalArgumentException bad){throw error(400,"INVALID_MAP_METADATA","endpoint_type chỉ nhận WAYPOINT, CHARGER hoặc PARK.");}
+   catch(IllegalArgumentException bad){throw error(400,"INVALID_MAP_METADATA","endpoint_type chỉ nhận WAYPOINT, CHARGER, PARK hoặc SAFE.");}
  }
  private ZoneType zoneType(Object value) {
    if(value==null)throw error(400,"INVALID_MAP_METADATA","Thiếu zone_type.");

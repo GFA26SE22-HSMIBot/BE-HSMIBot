@@ -97,6 +97,43 @@ class MappingIntegrationTest {
    assertThat(parser.yaml(contents.get("endpoints.yaml")).toString()).contains("endpoint_type=CHARGER");
    assertThat(parser.yaml(contents.get("zones.yaml")).toString()).contains("zone_type=SPEED");
  }
+ /** Phase 1: SAFE endpoints are CRUD-able and synced, but never zone/patrol members. */
+ @Test void safeEndpointIsManagedButNotAssignableToPatrolZone() {
+   imported();
+   var map=mapId(hid);
+   var safe=service.addEndpoint(owner,map,new EndpointCreate(null,"Điểm trú",EndpointType.SAFE,"map",
+     BigDecimal.valueOf(-1),BigDecimal.valueOf(-1),BigDecimal.ZERO));
+   assertThat(safe.endpointType()).isEqualTo(EndpointType.SAFE);
+   assertThat(service.endpoints(owner,map).stream().anyMatch(e->e.endpointType()==EndpointType.SAFE)).isTrue();
+   var zone=service.addZone(owner,map,new ZoneCreate("PATROL_Z","Tuần tra",ZoneType.SPEED,"map",false,rectangle(-4,-4,2,2)));
+   fails(()->service.setZoneEndpoints(owner,map,zone.zoneId(),new ZoneEndpoints(List.of(safe.endpointId()))),
+     "SAFE_ENDPOINT_NOT_ASSIGNABLE_TO_ZONE");
+   var waypoint=service.addEndpoint(owner,map,new EndpointCreate(null,"Điểm tuần",EndpointType.WAYPOINT,"map",
+     BigDecimal.valueOf(-2),BigDecimal.valueOf(-2),BigDecimal.ZERO));
+   service.setZoneEndpoints(owner,map,zone.zoneId(),new ZoneEndpoints(List.of(waypoint.endpointId())));
+   fails(()->service.updateEndpoint(owner,map,waypoint.endpointId(),new EndpointWrite("Đổi SAFE",EndpointType.SAFE,"map",
+     waypoint.x(),waypoint.y(),waypoint.yaw())),"SAFE_ENDPOINT_NOT_ASSIGNABLE_TO_ZONE");
+ }
+ /** Multiple SAFE, deactivate via delete, mixed types, and group bypass blocked. */
+ @Test void multipleSafeEndpointsCoexistWithOtherTypesAndCannotJoinGroups() {
+   imported();
+   var map=mapId(hid);
+   var s1=service.addEndpoint(owner,map,new EndpointCreate(null,"SAFE A",EndpointType.SAFE,"map",
+     BigDecimal.valueOf(-1.5),BigDecimal.valueOf(-1.5),BigDecimal.ZERO));
+   var s2=service.addEndpoint(owner,map,new EndpointCreate(null,"SAFE B",EndpointType.SAFE,"map",
+     BigDecimal.valueOf(-1.2),BigDecimal.valueOf(-1.2),BigDecimal.ONE));
+   service.addEndpoint(owner,map,new EndpointCreate(null,"Park",EndpointType.PARK,"map",
+     BigDecimal.valueOf(-0.5),BigDecimal.valueOf(-0.5),BigDecimal.ZERO));
+   var types=service.endpoints(owner,map).stream().map(EndpointView::endpointType).toList();
+   assertThat(types).contains(EndpointType.WAYPOINT,EndpointType.SAFE,EndpointType.PARK);
+   assertThat(types.stream().filter(t->t==EndpointType.SAFE).count()).isEqualTo(2);
+   var group=service.addGroup(owner,map,new GroupWrite("G",null));
+   fails(()->service.groupMembers(owner,map,group.groupId(),new GroupMembers(List.of(s1.endpointId()))),
+     "SAFE_ENDPOINT_NOT_ASSIGNABLE_TO_GROUP");
+   service.deleteEndpoint(owner,map,s2.endpointId());
+   assertThat(service.endpoints(owner,map).stream().filter(e->e.endpointType()==EndpointType.SAFE).map(EndpointView::endpointId))
+     .containsExactly(s1.endpointId());
+ }
  @Test void ownerOnlyWritesAndOutsiderCannotRead(){
    imported();fails(()->service.get(outsider,mapId(hid)),"HOUSE_ACCESS_DENIED");
    fails(()->service.rename(member,mapId(hid),new MapWrite("Hack")),"HOUSE_OWNER_REQUIRED");

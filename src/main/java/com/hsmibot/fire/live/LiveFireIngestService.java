@@ -57,6 +57,7 @@ public class LiveFireIngestService {
     private final com.hsmibot.alert.repository.AlertEvidenceRepository alertEvidence;
     private final com.hsmibot.alert.repository.AlertRepository alertRepo;
     private final AlertEngineService alertEngine;
+    private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.mission.emergency.FireEmergencyPauseService> emergencyPause;
     /** How long an OPEN fire alert remains eligible to absorb new AI episodes from the same robot. */
     private final Duration incidentCorrelationWindow;
 
@@ -73,6 +74,7 @@ public class LiveFireIngestService {
             @Autowired(required = false) com.hsmibot.alert.repository.AlertEvidenceRepository alertEvidence,
             @Autowired(required = false) com.hsmibot.alert.repository.AlertRepository alertRepo,
             @Autowired(required = false) AlertEngineService alertEngine,
+            org.springframework.beans.factory.ObjectProvider<com.hsmibot.mission.emergency.FireEmergencyPauseService> emergencyPause,
             @Value("${app.fire.live.alert-cooldown:PT120S}") Duration cooldown,
             @Value("${app.fire.live.incident-correlation-window:PT10M}") Duration incidentCorrelationWindow,
             @Value("${app.fire.live.alert-enabled:true}") boolean alertEnabled) {
@@ -91,6 +93,7 @@ public class LiveFireIngestService {
         this.alertEvidence = alertEvidence;
         this.alertRepo = alertRepo;
         this.alertEngine = alertEngine;
+        this.emergencyPause = emergencyPause;
         this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ofSeconds(120) : cooldown;
         this.incidentCorrelationWindow = incidentCorrelationWindow == null || incidentCorrelationWindow.isNegative()
                 ? Duration.ofMinutes(10) : incidentCorrelationWindow;
@@ -360,6 +363,8 @@ public class LiveFireIngestService {
                 log.warn("FIRE_INCIDENT_DISPATCH_FAILED robotId={} eventKey={}: {}",
                         robotId, eventKey, ex.toString());
             }
+            // Emergency pause after alert id is known; never wait for evidence upload.
+            triggerEmergencyPause(robotId, houseId, alertId);
         }
 
         Map<String, Object> data = new LinkedHashMap<>();
@@ -619,6 +624,7 @@ public class LiveFireIngestService {
             if (correlated != null) {
                 event.setAlertId(correlated);
                 events.save(event);
+                triggerEmergencyPause(robotId, robot.getHouse().getHouseId(), correlated);
                 return;
             }
             if (alertEngine != null && alertEngine.enabled()) {
@@ -631,6 +637,7 @@ public class LiveFireIngestService {
                 if (result != null && result.alertId() != null) {
                     event.setAlertId(result.alertId());
                     events.save(event);
+                    triggerEmergencyPause(robotId, robot.getHouse().getHouseId(), result.alertId());
                 }
                 return;
             }
@@ -641,9 +648,20 @@ public class LiveFireIngestService {
             if (dispatch != null) {
                 event.setAlertId(dispatch.alertId());
                 events.save(event);
+                triggerEmergencyPause(robotId, robot.getHouse().getHouseId(), dispatch.alertId());
             }
         } catch (RuntimeException ignored) {
             /* retrying the same event retries alert delivery */
+        }
+    }
+
+    private void triggerEmergencyPause(long robotId, long houseId, Long alertId) {
+        if (alertId == null) return;
+        try {
+            var pause = emergencyPause.getIfAvailable();
+            if (pause != null) pause.onFireAlert(robotId, houseId, alertId);
+        } catch (RuntimeException ex) {
+            log.warn("FIRE_EMERGENCY_PAUSE_HOOK_FAILED robotId={} alertId={}: {}", robotId, alertId, ex.toString());
         }
     }
 

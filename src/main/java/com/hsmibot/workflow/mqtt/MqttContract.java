@@ -33,8 +33,14 @@ public class MqttContract {
     public static final int MODE_MAPS_MAX = 32;
     public static final double COVARIANCE_MAX = 100;
     public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION","AUTO_LOCALIZE",
-            "START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP");
+            "START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP",
+            /** Phase 2–4 fire emergency ops (robot special-cases busy / motion lock). */
+            "EMERGENCY_PAUSE","EMERGENCY_SELECT_SAFE","EMERGENCY_RETREAT","RESUME_MISSION","EMERGENCY_UNLOCK");
+    /** STEP_RESULT output.action when Nav2 was stopped for fire emergency without completing the patrol step. */
+    public static final String EMERGENCY_PAUSED = "EMERGENCY_PAUSED";
+    public static final String MISSION_RESUMED = "MISSION_RESUMED";
     private static final Set<String> OPERATION_ACK = Set.of("schemaVersion","type","robotId","requestId","operation","accepted","status","observedAt");
+    private static final Set<String> OPERATION_ACK_OPTIONAL = Set.of("detail");
     public static final String REQUEST_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     public static final int PLAN_MAX_POINTS = 32;
     /** Same bound as the READ_ENVIRONMENT output: the wire carries the raw ADC count unscaled. */
@@ -91,6 +97,8 @@ public class MqttContract {
         String action = out.path("action").asText();
         boolean valid = switch (action) {
             case "MOVE_TO_POINT" -> out.size() == 1;
+            case "EMERGENCY_PAUSED" -> emergencyPaused(out);
+            case "MISSION_RESUMED" -> missionResumed(out);
             case "PATROL_ZONE" -> out.propertyNames().equals(Set.of("action","person_detected","stops"))
                     && out.path("person_detected").isBoolean() && patrolStops(out.path("stops"), out.path("person_detected").asBoolean());
             case "READ_ENVIRONMENT" -> out.propertyNames().equals(Set.of("action","sensors","sample_count","smoke","temperature","humidity","air_quality_raw"))
@@ -144,6 +152,43 @@ public class MqttContract {
                     || !number(m.path("face_score"), 0, 1, true)) return false;
         return true;
     }
+    /** Fire emergency pause STEP_RESULT: checkpoint only, never a completed patrol body. */
+    private static boolean emergencyPaused(JsonNode out) {
+        var names = out.propertyNames();
+        if (!names.containsAll(Set.of("action", "sessionId", "checkpoint"))
+                || !names.stream().allMatch(n -> Set.of("action", "sessionId", "alertId", "checkpoint", "failureReason").contains(n))
+                || !"EMERGENCY_PAUSED".equals(out.path("action").asText()) || !out.path("action").isTextual()
+                || !out.path("sessionId").isTextual() || out.path("sessionId").asText().isBlank()
+                || out.path("sessionId").asText().length() > 80) return false;
+        if (out.has("alertId") && !out.path("alertId").isNull() && !integer(out.path("alertId"), 1, Long.MAX_VALUE, false))
+            return false;
+        if (out.has("failureReason") && (!out.path("failureReason").isTextual()
+                || out.path("failureReason").asText().isBlank() || out.path("failureReason").asText().length() > 128))
+            return false;
+        var checkpoint = out.path("checkpoint");
+        if (!checkpoint.isObject() || !checkpoint.propertyNames().containsAll(Set.of("legIndex", "completedStops", "waypointCount", "phase"))
+                || !integer(checkpoint.path("legIndex"), 0, 64, false)
+                || !integer(checkpoint.path("completedStops"), 0, 64, false)
+                || !integer(checkpoint.path("waypointCount"), 0, 64, false)
+                || !checkpoint.path("phase").isTextual()
+                || !Set.of("IDLE", "NAVIGATING", "DWELLING", "EFFECT", "NO_MISSION").contains(checkpoint.path("phase").asText()))
+            return false;
+        return true;
+    }
+
+    /** Fire emergency resume STEP_RESULT: session binding only; checkpoint was already on OPERATION params. */
+    private static boolean missionResumed(JsonNode out) {
+        var names = out.propertyNames();
+        if (!names.containsAll(Set.of("action", "sessionId"))
+                || !names.stream().allMatch(n -> Set.of("action", "sessionId", "alertId").contains(n))
+                || !MISSION_RESUMED.equals(out.path("action").asText()) || !out.path("action").isTextual()
+                || !out.path("sessionId").isTextual() || out.path("sessionId").asText().isBlank()
+                || out.path("sessionId").asText().length() > 80)
+            return false;
+        return !out.has("alertId") || out.path("alertId").isNull()
+                || integer(out.path("alertId"), 1, Long.MAX_VALUE, false);
+    }
+
     public static final int PATROL_MAX_STOPS = 16;
     private static final Set<String> PATROL_STOP = Set.of("smoke","temperature","humidity","air_quality_raw","person_count","media_id");
     private static final Set<String> PATROL_STOP_STATUS = Set.of("REACHED", "SKIPPED_BLOCKED");
@@ -420,7 +465,9 @@ public class MqttContract {
     /** OPERATION_ACK from {prefix}/operation-acks; the caller matches requestId and operation to its own request. */
     public JsonNode operationAck(byte[] payload) {
         var n = strict(payload);
-        if (!n.isObject() || !n.propertyNames().equals(OPERATION_ACK)
+        var names = n.propertyNames();
+        if (!n.isObject() || !names.containsAll(OPERATION_ACK)
+                || !names.stream().allMatch(k -> OPERATION_ACK.contains(k) || OPERATION_ACK_OPTIONAL.contains(k))
                 || !n.path("schemaVersion").isIntegralNumber() || !n.path("schemaVersion").canConvertToInt() || n.path("schemaVersion").asInt() != 2
                 || !"OPERATION_ACK".equals(n.path("type").asText()) || !n.path("type").isTextual()
                 || !ROBOT.equals(n.path("robotId").asText()) || !n.path("robotId").isTextual()
@@ -429,8 +476,22 @@ public class MqttContract {
                 || !n.path("status").isTextual() || !n.path("status").asText().matches("[A-Z0-9_]{1,80}")
                 || !n.path("observedAt").isTextual()) throw invalid();
         try { java.time.Instant.parse(n.path("observedAt").asText()); } catch (Exception e) { throw invalid(); }
+        if (n.has("detail") && !emergencyOperationDetail(n.path("operation").asText(), n.path("detail")))
+            throw invalid();
         return n;
     }
+
+    /** Optional detail on EMERGENCY_SELECT_SAFE / EMERGENCY_RETREAT ACKs (Phase 3). */
+    private static boolean emergencyOperationDetail(String operation, JsonNode detail) {
+        if (!detail.isObject() || !detail.path("sessionId").isTextual() || detail.path("sessionId").asText().isBlank())
+            return false;
+        if ("EMERGENCY_SELECT_SAFE".equals(operation))
+            return Set.of("SAFE_SELECTED", "RETREAT_BLOCKED").contains(detail.path("status").asText());
+        if ("EMERGENCY_RETREAT".equals(operation))
+            return Set.of("RETREAT_SUCCEEDED", "RETREAT_FAILED", "RETREAT_BLOCKED", "RETREAT_TIMEOUT").contains(detail.path("status").asText());
+        return false;
+    }
+
     private static boolean text(JsonNode v, Set<String> allowed) {
         return v.isTextual() && allowed.contains(v.asText());
     }

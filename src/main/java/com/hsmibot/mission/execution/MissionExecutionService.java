@@ -47,6 +47,7 @@ public class MissionExecutionService {
  private final com.hsmibot.mission.route.MissionRoutePlanner routes;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry;
  private final org.springframework.context.ApplicationEventPublisher events;
+ private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.mission.emergency.FireEmergencyRetreatService> emergencyRetreat;
  /** Robot limits for one WORKFLOW message (full_protocol): 32 commands, 32768 bytes; headroom for the envelope. */
  /** The broker drops any message above 4096 bytes (message_size_limit, ops/mqtt/broker/mosquitto.conf) and disconnects
   * the publisher, so one WORKFLOW message (wrapper included) must stay under it; the rest goes in the next batch. */
@@ -285,6 +286,78 @@ public class MissionExecutionService {
   cleanupWorker.release(c);
  }
  public void unsupportedControl(Long accountId,Long id){control(accountId,lock(id));throw error(409,"MISSION_PAUSE_UNSUPPORTED","Chưa hỗ trợ pause/resume Robot.");}
+
+ /**
+  * Fire emergency pause confirmed by Robot STEP_RESULT (output.action=EMERGENCY_PAUSED).
+  * Stores checkpoint under context_json.emergency, sets mission PAUSED, does not complete the step
+  * and does not advance the workflow (retreat/resume are Phase 3/4).
+  */
+ public void confirmEmergencyPause(GatewayCommand command, tools.jackson.databind.JsonNode output) {
+  var s = command.getMissionStep();
+  var m = lock(s.getMissionTask().getMission().getMissionId());
+  var emergency = com.hsmibot.mission.emergency.EmergencyContexts.emergency(
+          com.hsmibot.mission.emergency.EmergencyContexts.root(json, m));
+  if (!com.hsmibot.mission.emergency.EmergencyContexts.active(emergency))
+   throw error(409, "MQTT_STATE_INVALID", "Không có emergency session đang hoạt động.");
+  Object expectedSession = emergency.get("sessionId");
+  String gotSession = output.path("sessionId").asText(null);
+  if (expectedSession != null && gotSession != null && !expectedSession.toString().equals(gotSession))
+   throw error(409, "MQTT_STATE_INVALID", "emergencySessionId không khớp.");
+  Object bound = emergency.get("boundCommandId");
+  if (bound instanceof Number n && n.longValue() != command.getCommandId())
+   throw error(409, "MQTT_STATE_INVALID", "Emergency pause không thuộc command đã gắn.");
+  if ("CANCEL_REQUESTED".equals(m.getStatus()) || TERMINAL.contains(m.getStatus()))
+   throw error(409, "MQTT_STATE_INVALID", "Mission không còn có thể pause emergency.");
+  var checkpoint = output.path("checkpoint");
+  if (checkpoint != null && !checkpoint.isNull() && checkpoint.isObject())
+   emergency.put("checkpoint", json.convertValue(checkpoint, new tools.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {}));
+  emergency.put("phase", com.hsmibot.mission.emergency.EmergencyContexts.PHASE_PAUSED);
+  emergency.put("pausedAt", java.time.Instant.now().toString());
+  if (output.hasNonNull("failureReason"))
+   emergency.put("failureReason", output.path("failureReason").asText());
+  com.hsmibot.mission.emergency.EmergencyContexts.putEmergency(json, m, emergency);
+  m.setStatus("PAUSED");
+  // Keep the in-flight step DISPATCHED/RUNNING so Phase 4 can resume the same step from checkpoint.
+  if ("DISPATCHED".equals(s.getStatus()) || "RUNNING".equals(s.getStatus()) || "RECONCILING".equals(s.getStatus()))
+   s.setStatus("RUNNING");
+  realtime.missionStatus(m);
+  var retreat = emergencyRetreat.getIfAvailable();
+  if (retreat != null && gotSession != null) {
+   Object house = emergency.get("houseId");
+   Object robot = emergency.get("robotId");
+   Object alert = emergency.get("alertId");
+   if (house instanceof Number h && robot instanceof Number r) {
+    Long alertId = alert instanceof Number a ? a.longValue() : null;
+    retreat.afterPauseConfirmed(h.longValue(), r.longValue(), m.getMissionId(), gotSession, alertId);
+   }
+  }
+ }
+
+ /**
+  * Phase 4: robot confirmed resume — clear only {@code emergency} key, set RUNNING, keep steps/checkpoint history elsewhere.
+  */
+ public void confirmEmergencyResume(GatewayCommand command, tools.jackson.databind.JsonNode output) {
+  var s = command.getMissionStep();
+  var m = lock(s.getMissionTask().getMission().getMissionId());
+  var emergency = com.hsmibot.mission.emergency.EmergencyContexts.emergency(
+          com.hsmibot.mission.emergency.EmergencyContexts.root(json, m));
+  if (!com.hsmibot.mission.emergency.EmergencyContexts.active(emergency)
+          && !"RESUMING".equals(String.valueOf(emergency.get("phase"))))
+   throw error(409, "MQTT_STATE_INVALID", "Không có emergency session để resume.");
+  Object expectedSession = emergency.get("sessionId");
+  String gotSession = output.path("sessionId").asText(null);
+  if (expectedSession != null && gotSession != null && !expectedSession.toString().equals(gotSession))
+   throw error(409, "MQTT_STATE_INVALID", "emergencySessionId không khớp khi resume.");
+  if (!"PAUSED".equals(m.getStatus()) && !"RESUMING".equals(String.valueOf(emergency.get("phase"))))
+   throw error(409, "MQTT_STATE_INVALID", "Mission không ở trạng thái resume được.");
+  com.hsmibot.mission.emergency.EmergencyContexts.clearEmergency(json, m);
+  m.setStatus("RUNNING");
+  if ("DISPATCHED".equals(s.getStatus()) || "RUNNING".equals(s.getStatus()) || "RECONCILING".equals(s.getStatus())
+          || "PAUSED".equals(s.getStatus()))
+   s.setStatus("RUNNING");
+  realtime.missionStatus(m);
+ }
+
  /** Genuine Robot terminal evidence for the step's command; a RUNNING Mission continues with its next step. */
  public void complete(MissionStep s,String wireStatus,String output,String errorMessage){
   var m=s.getMissionTask().getMission();

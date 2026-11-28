@@ -163,6 +163,26 @@ public class HouseRealtimePublisher {
         afterCommit(() -> send(houseId, StompDestinations.RECOGNITION, eventType, null, robotId, data));
     }
 
+    /** Fire emergency session phase / resume gate (mission-bound). */
+    public void emergencySession(Long houseId, Long robotId, Long missionId, String eventType, Map<String, Object> data) {
+        if (houseId == null) return;
+        afterCommit(() -> send(houseId, StompDestinations.MISSIONS, eventType, missionId, robotId, data));
+    }
+
+    /** No-mission fire lock cleared after OWNER resolve. */
+    public void emergencyUnlock(Long houseId, Long robotId, Map<String, Object> data) {
+        if (houseId == null) return;
+        afterCommit(() -> send(houseId, StompDestinations.ROBOT, "emergency.unlocked", null, robotId, data));
+    }
+
+    public void alertResolved(Long houseId, Long alertId, Long robotId) {
+        if (houseId == null || alertId == null) return;
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("alertId", alertId);
+        data.put("status", "RESOLVED");
+        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.resolved", null, robotId, data));
+    }
+
     private void send(Long houseId, String channel, String eventType, Long missionId, Long robotId, Map<String, Object> data) {
         messaging.convertAndSend(StompDestinations.topic(houseId, channel),
                 new RealtimeEvent(UUID.randomUUID().toString(), eventType, Instant.now(), houseId, missionId, robotId, data));
