@@ -178,9 +178,9 @@ No measured samples. Do not invent latencies. Measure on target Pi/VPS when Gaze
 | FE | 5 | `d854aa7` | Emergency FE |
 | BE | report | `62a0fab` | Initial final report |
 | BE | MQTT fix | `152c814` | ACK detail `EMERGENCY_SELECT_SAFE` |
-| BE | 6 | *(this commit)* | Auto-retreat after SAFE_SELECTED + verification docs/tests |
-| HSMIBot | 6 | *(this commit)* | accepted-flag fix + no-mission auto-retreat |
-| FE | 6 | *(this commit)* | BE phase aliases |
+| BE | 6 | `d720891` | Auto-retreat after SAFE_SELECTED + verification docs/tests |
+| HSMIBot | 6 | `6cab8ee` | accepted-flag fix + no-mission auto-retreat |
+| FE | 6 | `a8e55ed` | BE phase aliases |
 
 **Out of scope (untracked, not committed):** BE `docs/backend-database-*`, `docs/performance-*`, `tools/database-catalog`, etc.  
 **Push:** none.
