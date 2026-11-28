@@ -9,7 +9,7 @@ Safe-point selection and emergency retreat (ops channel, no mission progress).
 | `robot_agent/emergency/keep_out.py` | KEEP_OUT goal + path segment checks |
 | `robot_agent/emergency/safe_point_selector.py` | Rank ACTIVE `SAFE` by path length, then `endpoint_id` |
 | `robot_agent/adapters/nav2_compute_path.py` | Nav2 `ComputePathToPose` client |
-| `robot_mqtt_gateway/full_protocol.py` | `SELECT_SAFE`, `EMERGENCY_RETREAT`, ACK `detail` |
+| `robot_mqtt_gateway/full_protocol.py` | `EMERGENCY_SELECT_SAFE`, `EMERGENCY_RETREAT`, ACK `detail` |
 | `robot_mqtt_gateway/full_engine.py` | Ops handlers; auto-select after `EMERGENCY_PAUSE` |
 | `robot_mqtt_gateway/full_ros.py` | Select + retreat Nav2; emergency-only motion |
 | `robot_mqtt_gateway/localization.py` | `pose_xyyaw()` for planner start |
@@ -21,7 +21,7 @@ Safe-point selection and emergency retreat (ops channel, no mission progress).
 | File | Change |
 |------|--------|
 | `mission/emergency/EmergencyOperationAckService.java` | Merge ACK `detail` → `context_json.emergency` |
-| `mission/emergency/FireEmergencyRetreatService.java` | Publish `SELECT_SAFE` after pause confirm |
+| `mission/emergency/FireEmergencyRetreatService.java` | Publish `EMERGENCY_SELECT_SAFE` after pause confirm |
 | `mission/execution/MissionExecutionService.java` | Hook pause confirm → retreat service |
 | `navigation/LocalizationService.java` | Forward emergency ACKs |
 | `workflow/mqtt/MqttContract.java` | Ops allowlist + ACK `detail` validation |
@@ -44,7 +44,7 @@ cd BE-HSMIBot && ./mvnw -q test -Dtest=MqttContractTest,LocalizationServiceTest
 ## Flow
 
 1. `EMERGENCY_PAUSE` → lock + checkpoint (`STEP_RESULT` `EMERGENCY_PAUSED`).
-2. Robot auto-runs `ComputePathToPose` ranking; BE may send `SELECT_SAFE` for ACK/detail.
+2. Robot auto-runs `ComputePathToPose` ranking; BE may send `EMERGENCY_SELECT_SAFE` for ACK/detail.
 3. `RETREAT_BLOCKED` when no eligible SAFE (fail-closed).
 4. `EMERGENCY_RETREAT` → `NavigateToPose` to chosen SAFE (not a workflow step).
 5. BE stores `selectedSafeEndpointId` via `EmergencyContexts` merge helpers.
@@ -52,6 +52,6 @@ cd BE-HSMIBot && ./mvnw -q test -Dtest=MqttContractTest,LocalizationServiceTest
 ## Gaps
 
 - Phase 4 `RESUME_MISSION` orchestration after OWNER resolve (wire partially present on branch).
-- Auto `EMERGENCY_RETREAT` publish after successful `SELECT_SAFE` (manual or follow-up service call).
+- Auto `EMERGENCY_RETREAT` publish after successful `EMERGENCY_SELECT_SAFE` (manual or follow-up service call).
 - Pi integration test with live `/full/compute_path_to_pose` action server.
 - MQTT schema copies in `HSMIBot/docs/contracts` — align with `full_protocol` when publishing contract bundles.

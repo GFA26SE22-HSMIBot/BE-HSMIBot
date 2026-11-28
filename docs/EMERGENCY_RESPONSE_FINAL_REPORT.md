@@ -151,11 +151,14 @@ No production-like samples collected. Methodology reserved for Phase 6 on target
 | BE | 2 | `8236143` | Fire pause + no-mission lock |
 | HSMIBot | 2 | `b1813a3` | EMERGENCY_PAUSE + checkpoint |
 | BE | 3–4 | `a683ab1` | SAFE retreat + OWNER resolve/resume |
-| HSMIBot | 3 | `eb43fdf` | Selector + ComputePath + retreat |
+| BE | 4 notes | `3e8af4b` | Phase 4 notes tweak |
+| HSMIBot | 3–4 | `eb43fdf` | Selector + ComputePath + retreat + resume/unlock |
 | FE | 5 | `d854aa7` | Emergency FE realtime / resolve |
+| BE | Final report | `62a0fab` | Final report |
 
 **Working trees:** performance/database catalog WIP under BE remains **untracked** (out of scope).  
-**Push:** none.
+**Push:** none.  
+**Follow-up:** `MqttContract` ACK detail aligned to `EMERGENCY_SELECT_SAFE` (was stale `SELECT_SAFE`).
 
 ---
 

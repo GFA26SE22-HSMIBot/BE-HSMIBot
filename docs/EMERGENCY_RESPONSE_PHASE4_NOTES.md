@@ -30,7 +30,7 @@
 
 ## Tests (BE)
 
-- `FireIncidentResolutionServiceTest` — OWNER gate, dedupe resolve, OPEN fire blocks resume, checkpoint preserved.
+- `FireEmergencyResolveServiceTest` / `FireEmergencyResumeServiceTest` — OWNER gate, dedupe resolve, OPEN fire blocks resume, checkpoint preserved.
 - `MqttContractTest` — `MISSION_RESUMED` output shape.
 
 ## Gaps / follow-ups

@@ -481,11 +481,11 @@ public class MqttContract {
         return n;
     }
 
-    /** Optional detail on SELECT_SAFE / EMERGENCY_RETREAT ACKs (Phase 3). */
+    /** Optional detail on EMERGENCY_SELECT_SAFE / EMERGENCY_RETREAT ACKs (Phase 3). */
     private static boolean emergencyOperationDetail(String operation, JsonNode detail) {
         if (!detail.isObject() || !detail.path("sessionId").isTextual() || detail.path("sessionId").asText().isBlank())
             return false;
-        if ("SELECT_SAFE".equals(operation))
+        if ("EMERGENCY_SELECT_SAFE".equals(operation))
             return Set.of("SAFE_SELECTED", "RETREAT_BLOCKED").contains(detail.path("status").asText());
         if ("EMERGENCY_RETREAT".equals(operation))
             return Set.of("RETREAT_SUCCEEDED", "RETREAT_FAILED", "RETREAT_BLOCKED", "RETREAT_TIMEOUT").contains(detail.path("status").asText());
