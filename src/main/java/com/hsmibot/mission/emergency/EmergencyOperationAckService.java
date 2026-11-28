@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 
 /**
  * Merge Phase 3 EMERGENCY_SELECT_SAFE / EMERGENCY_RETREAT OPERATION_ACK detail into context_json.emergency.
+ * After SAFE_SELECTED, dispatch EMERGENCY_RETREAT so retreat is not stuck waiting for a manual ops call.
  */
 @Service
 public class EmergencyOperationAckService {
@@ -20,10 +21,13 @@ public class EmergencyOperationAckService {
 
     private final MissionExecutionService execution;
     private final JsonMapper json;
+    private final org.springframework.beans.factory.ObjectProvider<FireEmergencyRetreatService> retreat;
 
-    public EmergencyOperationAckService(MissionExecutionService execution, JsonMapper json) {
+    public EmergencyOperationAckService(MissionExecutionService execution, JsonMapper json,
+                                        org.springframework.beans.factory.ObjectProvider<FireEmergencyRetreatService> retreat) {
         this.execution = execution;
         this.json = json;
+        this.retreat = retreat;
     }
 
     /**
@@ -48,14 +52,19 @@ public class EmergencyOperationAckService {
             log.warn("EMERGENCY_ACK_SESSION_MISMATCH missionId={} operation={}", missionId, operation);
             return;
         }
+        Long houseId = emergency.get("houseId") instanceof Number h ? h.longValue() : null;
+        Long robotId = emergency.get("robotId") instanceof Number r ? r.longValue() : null;
+        Long selectedEndpointId = null;
         if (OP_SELECT.equals(operation)) {
             String selStatus = detail.path("status").asText();
             if ("SAFE_SELECTED".equals(selStatus))
-                emergency.put("phase", EmergencyContexts.PHASE_SELECTING_SAFE);
+                emergency.put("phase", EmergencyContexts.PHASE_RETREATING);
             else if ("RETREAT_BLOCKED".equals(selStatus))
                 emergency.put("phase", EmergencyContexts.PHASE_PAUSED);
-            if (detail.hasNonNull("selectedSafeEndpointId"))
-                emergency.put("selectedSafeEndpointId", detail.path("selectedSafeEndpointId").asLong());
+            if (detail.hasNonNull("selectedSafeEndpointId")) {
+                selectedEndpointId = detail.path("selectedSafeEndpointId").asLong();
+                emergency.put("selectedSafeEndpointId", selectedEndpointId);
+            }
             emergency.put("safeSelection", json.convertValue(detail, new tools.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {}));
             if ("RETREAT_BLOCKED".equals(detail.path("status").asText()))
                 emergency.put("resumeBlockReason", "RETREAT_BLOCKED");
@@ -66,11 +75,19 @@ public class EmergencyOperationAckService {
                 emergency.put("phase", EmergencyContexts.PHASE_AT_SAFE);
                 if (detail.hasNonNull("selectedSafeEndpointId"))
                     emergency.put("selectedSafeEndpointId", detail.path("selectedSafeEndpointId").asLong());
-            } else if ("RETREAT_BLOCKED".equals(status)) {
-                emergency.put("resumeBlockReason", "RETREAT_BLOCKED");
+            } else if ("RETREAT_BLOCKED".equals(status) || "RETREAT_FAILED".equals(status) || "RETREAT_TIMEOUT".equals(status)) {
+                emergency.put("resumeBlockReason", status);
+                if (!EmergencyContexts.PHASE_AT_SAFE.equals(emergency.get("phase")))
+                    emergency.put("phase", EmergencyContexts.PHASE_PAUSED);
             }
         }
         EmergencyContexts.putEmergency(json, m, emergency);
         log.info("EMERGENCY_ACK_MERGED missionId={} operation={} status={}", missionId, operation, ack.path("status").asText());
+        if (OP_SELECT.equals(operation) && "SAFE_SELECTED".equals(detail.path("status").asText())
+                && houseId != null && robotId != null) {
+            var publisher = retreat.getIfAvailable();
+            if (publisher != null)
+                publisher.publishRetreat(houseId, robotId, missionId, sessionId, selectedEndpointId);
+        }
     }
 }

@@ -51,7 +51,7 @@ cd BE-HSMIBot && ./mvnw -q test -Dtest=MqttContractTest,LocalizationServiceTest
 
 ## Gaps
 
-- Phase 4 `RESUME_MISSION` orchestration after OWNER resolve (wire partially present on branch).
-- Auto `EMERGENCY_RETREAT` publish after successful `EMERGENCY_SELECT_SAFE` (manual or follow-up service call).
+- Phase 4 `RESUME_MISSION` after OWNER resolve (committed).
+- Auto `EMERGENCY_RETREAT` after `SAFE_SELECTED` ACK: wired in Phase 6 via `EmergencyOperationAckService` → `FireEmergencyRetreatService.publishRetreat`.
 - Pi integration test with live `/full/compute_path_to_pose` action server.
 - MQTT schema copies in `HSMIBot/docs/contracts` — align with `full_protocol` when publishing contract bundles.
