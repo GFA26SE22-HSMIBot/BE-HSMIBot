@@ -30,8 +30,15 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 })
 public class AlertController {
     private final AlertService service;
+    private final com.hsmibot.mission.emergency.FireEmergencyResolveService resolution;
     private final CurrentAccountResolver accounts;
-    public AlertController(AlertService service, CurrentAccountResolver accounts) { this.service = service; this.accounts = accounts; }
+    public AlertController(AlertService service,
+                           com.hsmibot.mission.emergency.FireEmergencyResolveService resolution,
+                           CurrentAccountResolver accounts) {
+        this.service = service;
+        this.resolution = resolution;
+        this.accounts = accounts;
+    }
     @Operation(operationId = "listAlerts", summary = "Liệt kê cảnh báo")
     @ApiResponses({@ApiResponse(responseCode="200", description="Danh sách cảnh báo", content=@Content(mediaType="application/json", schema=@Schema(implementation=Page.class), examples=@ExampleObject(value="{\"data\":{\"content\":[]}}"))), @ApiResponse(responseCode="400", description="Tham số không hợp lệ", content=@Content(mediaType="application/json", schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class), examples=@ExampleObject(value="{\"code\":\"INVALID_REQUEST\",\"message\":\"Tham số không hợp lệ.\",\"fieldErrors\":{}}")))})
     @GetMapping("/alerts") public Page<AlertResponse> list(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p, @io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id", required=false) Long header,
@@ -51,6 +58,21 @@ public class AlertController {
     @Operation(operationId = "markAlertRead", summary = "Đánh dấu cảnh báo đã đọc")
     @ApiResponses({@ApiResponse(responseCode="200", description="Cảnh báo đã cập nhật", content=@Content(mediaType="application/json", schema=@Schema(implementation=AlertResponse.class), examples=@ExampleObject(value="{\"data\":{\"id\":1,\"readAt\":\"2026-10-13T10:00:00Z\"}}"))), @ApiResponse(responseCode="404", description="Không tìm thấy hoặc không có quyền", content=@Content(mediaType="application/json", schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class), examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Alert not found\",\"fieldErrors\":{}}")))})
     @PutMapping("/alerts/{id}/read") public AlertResponse read(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p, @io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id", required=false) Long header, @PathVariable Long id) { return service.markRead(accounts.resolve(p, header), id, true); }
+    @Operation(operationId = "resolveFireAlert", summary = "OWNER xác nhận đã xử lý sự cố FIRE",
+            description = "Chỉ OWNER. Đặt Alert RESOLVED và kích hoạt automatic resume/unlock emergency nếu đủ điều kiện.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Đã resolve (hoặc dedupe)"),
+            @ApiResponse(responseCode = "403", description = "Không phải OWNER", content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
+            @ApiResponse(responseCode = "409", description = "Không phải FIRE", content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class)))
+    })
+    @PutMapping("/alerts/{id}/resolve")
+    public AlertResponse resolveFire(
+            @io.swagger.v3.oas.annotations.Parameter(hidden = true) Principal p,
+            @io.swagger.v3.oas.annotations.Parameter(hidden = true) @RequestHeader(value = "X-Account-Id", required = false) Long header,
+            @PathVariable Long id) {
+        var alert = resolution.resolveFire(accounts.resolve(p, header), id);
+        return service.get(accounts.resolve(p, header), alert.getAlertId());
+    }
     @Operation(operationId = "markAlertUnread", summary = "Đánh dấu cảnh báo chưa đọc")
     @ApiResponses({@ApiResponse(responseCode="200", description="Cảnh báo đã cập nhật", content=@Content(mediaType="application/json", schema=@Schema(implementation=AlertResponse.class), examples=@ExampleObject(value="{\"data\":{\"id\":1,\"readAt\":null}}"))), @ApiResponse(responseCode="404", description="Không tìm thấy hoặc không có quyền", content=@Content(mediaType="application/json", schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class), examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Alert not found\",\"fieldErrors\":{}}")))})
     @DeleteMapping("/alerts/{id}/read") public ResponseEntity<AlertResponse> unread(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p, @io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id", required=false) Long header, @PathVariable Long id) { return ResponseEntity.ok(service.markRead(accounts.resolve(p, header), id, false)); }

@@ -45,6 +45,8 @@ class MqttContractTest {
         var emergency = "{\"action\":\"EMERGENCY_PAUSED\",\"sessionId\":\"a1b2c3d4-e5f6-7890-abcd-ef1234567890\","
                 + "\"alertId\":42,\"checkpoint\":{\"legIndex\":2,\"completedStops\":2,\"waypointCount\":5,\"phase\":\"NAVIGATING\"}}";
         assertThat(MqttContract.successAction(json.readTree(emergency))).isEqualTo("EMERGENCY_PAUSED");
+        var resumed = "{\"action\":\"MISSION_RESUMED\",\"sessionId\":\"a1b2c3d4-e5f6-7890-abcd-ef1234567890\"}";
+        assertThat(MqttContract.successAction(json.readTree(resumed))).isEqualTo("MISSION_RESUMED");
         assertThat(MqttContract.successAction(json.readTree(
                 emergency.replace("\"legIndex\":2", "\"legIndex\":-1")))).isNull();
 

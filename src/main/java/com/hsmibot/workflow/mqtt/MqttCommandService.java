@@ -72,7 +72,10 @@ public class MqttCommandService {
   if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"ANALYZE_VISION".equals(c.getAction()))validateEvidence(c,n.path("output"));
   boolean emergencyPausedPreview=result&&"SUCCEEDED".equals(n.path("status").asText())
     &&MqttContract.EMERGENCY_PAUSED.equals(n.path("output").path("action").asText(null));
-  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"PATROL_ZONE".equals(c.getAction())&&!emergencyPausedPreview)
+  boolean missionResumedPreview=result&&"SUCCEEDED".equals(n.path("status").asText())
+    &&MqttContract.MISSION_RESUMED.equals(n.path("output").path("action").asText(null));
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"PATROL_ZONE".equals(c.getAction())
+    &&!emergencyPausedPreview&&!missionResumedPreview)
     validatePatrol(c,n.path("output"));
   if("ACKED".equals(c.getStatus())&&!result)return null;
   if(result&&Set.of("COMPLETED","FAILED","CANCELLED").contains(m.getStatus())&&Set.of("DELIVERED","RECEIVED","EXPIRED").contains(c.getStatus())){
@@ -82,11 +85,14 @@ public class MqttCommandService {
    else if("PATROL_ZONE".equals(c.getAction()))releaseUnusedEvidence(c,n);
    return contract.resultAck(c);
   }
-  boolean emergencyPaused=result&&"SUCCEEDED".equals(n.path("status").asText())
-    &&MqttContract.EMERGENCY_PAUSED.equals(n.path("output").path("action").asText(null));
+  boolean emergencyPaused=emergencyPausedPreview;
+  boolean missionResumed=missionResumedPreview;
   // Emergency pause may arrive while mission is still RUNNING (pausing) — not only PAUSED.
+  // Resume STEP_RESULT arrives while mission is PAUSED.
   if(!Set.of("DELIVERED","RECEIVED","EXPIRED").contains(c.getStatus())||!Set.of("DISPATCHED","RUNNING","RECONCILING").contains(s.getStatus())
-    ||!(Set.of("RUNNING","CANCEL_REQUESTED","RECONCILING").contains(m.getStatus())||(emergencyPaused&&Set.of("RUNNING","PAUSED").contains(m.getStatus()))))
+    ||!(Set.of("RUNNING","CANCEL_REQUESTED","RECONCILING").contains(m.getStatus())
+      ||(emergencyPaused&&Set.of("RUNNING","PAUSED").contains(m.getStatus()))
+      ||(missionResumed&&Set.of("PAUSED","RUNNING").contains(m.getStatus()))))
    throw err(409,"MQTT_STATE_INVALID");
   // Matching genuine terminal evidence can resolve uncertainty after deadline; never redispatch it.
   if(!result&&!now().isBefore(c.getExpiresAt())){execution.expire(c);return null;}
@@ -97,6 +103,12 @@ public class MqttCommandService {
     // Do not mark ACKED/complete — that would finish the patrol step and lose resume semantics.
     if(!"RECEIVED".equals(c.getStatus()))c.setStatus("RECEIVED");
     execution.confirmEmergencyPause(c,n.path("output"));
+    receipt(key,c,s,hash,"RUNNING");
+    return contract.resultAck(c);
+   }
+   if(missionResumed){
+    if(!"RECEIVED".equals(c.getStatus()))c.setStatus("RECEIVED");
+    execution.confirmEmergencyResume(c,n.path("output"));
     receipt(key,c,s,hash,"RUNNING");
     return contract.resultAck(c);
    }
