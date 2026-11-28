@@ -29,7 +29,8 @@ import static org.mockito.Mockito.*;
 /** Teleop ownership, replay, arbitration and fail-closed MQTT behaviour, with no Spring context. */
 class TeleopServiceTest {
     private static final long ACCOUNT = 1L, HOUSE = 10L, ROBOT = 7L;
-    private static final List<String> BUSY = List.of("RUNNING", "CANCEL_REQUESTED", "RECONCILING");
+    /** Must match TeleopService.MOTION_OWNED (includes PAUSED for fire emergency). */
+    private static final List<String> BUSY = List.of("RUNNING", "PAUSED", "CANCEL_REQUESTED", "RECONCILING");
 
     private final JsonMapper json = JsonMapper.builder().build();
     private RobotRepository robots;
@@ -166,7 +167,8 @@ class TeleopServiceTest {
 
     @Test void onlyMissionStatesThatOwnMotionExcludeTeleop() {
         // A QUEUED Mission has sent the Robot nothing, so it is readiness, not motion ownership.
-        assertEquals(List.of("RUNNING", "CANCEL_REQUESTED", "RECONCILING"), BUSY);
+        // PAUSED is included so fire-emergency pause keeps teleop blocked.
+        assertEquals(List.of("RUNNING", "PAUSED", "CANCEL_REQUESTED", "RECONCILING"), BUSY);
         service.dispatchTeleop(ACCOUNT, HOUSE, drive("web-one", 1, 0.15));
         verify(missions).existsByRobotRobotIdAndStatusIn(ROBOT, BUSY);
         verify(wire).publish(eq(settings.teleop()), anyString(), anyLong());

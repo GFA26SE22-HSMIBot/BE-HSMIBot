@@ -42,6 +42,12 @@ class MqttContractTest {
         var video="{\"action\":\"CAPTURE_MEDIA\",\"mode\":\"VIDEO\",\"media_id\":7,\"mime_type\":\"video/mp4\",\"size_bytes\":1048576,\"duration_seconds\":5.02,\"upload_status\":\"AVAILABLE\"}";
         assertThat(MqttContract.successAction(json.readTree(snapshot))).isEqualTo("CAPTURE_MEDIA");
         assertThat(MqttContract.successAction(json.readTree(video))).isEqualTo("CAPTURE_MEDIA");
+        var emergency = "{\"action\":\"EMERGENCY_PAUSED\",\"sessionId\":\"a1b2c3d4-e5f6-7890-abcd-ef1234567890\","
+                + "\"alertId\":42,\"checkpoint\":{\"legIndex\":2,\"completedStops\":2,\"waypointCount\":5,\"phase\":\"NAVIGATING\"}}";
+        assertThat(MqttContract.successAction(json.readTree(emergency))).isEqualTo("EMERGENCY_PAUSED");
+        assertThat(MqttContract.successAction(json.readTree(
+                emergency.replace("\"legIndex\":2", "\"legIndex\":-1")))).isNull();
+
         for(String bad:new String[]{snapshot.replace("image/jpeg","video/mp4"),snapshot.replace("null","1.0"),video.replace("5.02","null"),
             video.replace("video/mp4","image/jpeg"),snapshot.replace("AVAILABLE","PENDING"),snapshot.replace("48211","26214401"),
             snapshot.replace("\"media_id\":7","\"media_id\":0"),snapshot.replace("SNAPSHOT","STREAM"),snapshot.replace("}",",\"file_path\":\"/x\"}")})

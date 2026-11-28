@@ -37,7 +37,8 @@ public class TeleopService {
     private static final int MAX_SESSIONS = 256;
     private static final Duration SESSION_RETENTION = Duration.ofMinutes(5);
     /** Mission states in which the Robot already holds, or may still hold, motion authority. */
-    private static final List<String> MOTION_OWNED = List.of("RUNNING", "CANCEL_REQUESTED", "RECONCILING");
+    /** Includes PAUSED so fire-emergency pause keeps teleop/voice motion blocked (Phase 2). */
+    private static final List<String> MOTION_OWNED = List.of("RUNNING", "PAUSED", "CANCEL_REQUESTED", "RECONCILING");
     /** Same validity the wire carries (expiresAt - sentAt), counted from Backend ingress. */
     static final long FRAME_TTL_NANOS = Duration.ofMillis(350).toNanos();
     /**
@@ -51,6 +52,7 @@ public class TeleopService {
     private final HouseAccess access;
     private final RobotRepository robots;
     private final MissionRepository missions;
+    private final ObjectProvider<com.hsmibot.mission.emergency.EmergencyMotionGuard> emergencyGuards;
     private final MqttSettings mqttSettings;
     private final ObjectProvider<MqttWire> mqttWires;
     private final ObjectProvider<HouseRealtimePublisher> realtimePublishers;
@@ -77,25 +79,29 @@ public class TeleopService {
 
     public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires) {
-        this(access, robots, missions, mqttSettings, mqttWires, null, System::nanoTime);
+        this(access, robots, missions, mqttSettings, mqttWires, null, null, System::nanoTime);
     }
 
     @Autowired
     public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
-                         ObjectProvider<HouseRealtimePublisher> realtimePublishers) {
-        this(access, robots, missions, mqttSettings, mqttWires, realtimePublishers, System::nanoTime);
+                         ObjectProvider<HouseRealtimePublisher> realtimePublishers,
+                         ObjectProvider<com.hsmibot.mission.emergency.EmergencyMotionGuard> emergencyGuards) {
+        this(access, robots, missions, mqttSettings, mqttWires, realtimePublishers, emergencyGuards, System::nanoTime);
     }
 
     TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                   MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
-                  ObjectProvider<HouseRealtimePublisher> realtimePublishers, LongSupplier nanos) {
+                  ObjectProvider<HouseRealtimePublisher> realtimePublishers,
+                  ObjectProvider<com.hsmibot.mission.emergency.EmergencyMotionGuard> emergencyGuards,
+                  LongSupplier nanos) {
         this.access = access;
         this.robots = robots;
         this.missions = missions;
         this.mqttSettings = mqttSettings;
         this.mqttWires = mqttWires;
         this.realtimePublishers = realtimePublishers;
+        this.emergencyGuards = emergencyGuards;
         this.nanos = nanos;
     }
 
@@ -325,7 +331,10 @@ public class TeleopService {
 
     private boolean motionOwned(Long robotId) {
         try {
-            return missions.existsByRobotRobotIdAndStatusIn(robotId, MOTION_OWNED);
+            if (missions.existsByRobotRobotIdAndStatusIn(robotId, MOTION_OWNED)) return true;
+            // No-mission fire: OPEN FIRE alert locks motion across BE restart (no new table).
+            var guard = emergencyGuards == null ? null : emergencyGuards.getIfAvailable();
+            return guard != null && guard.hasOpenFireForRobot(robotId);
         } catch (ApiException error) {
             throw error;
         } catch (RuntimeException error) {

@@ -285,6 +285,43 @@ public class MissionExecutionService {
   cleanupWorker.release(c);
  }
  public void unsupportedControl(Long accountId,Long id){control(accountId,lock(id));throw error(409,"MISSION_PAUSE_UNSUPPORTED","Chưa hỗ trợ pause/resume Robot.");}
+
+ /**
+  * Fire emergency pause confirmed by Robot STEP_RESULT (output.action=EMERGENCY_PAUSED).
+  * Stores checkpoint under context_json.emergency, sets mission PAUSED, does not complete the step
+  * and does not advance the workflow (retreat/resume are Phase 3/4).
+  */
+ public void confirmEmergencyPause(GatewayCommand command, tools.jackson.databind.JsonNode output) {
+  var s = command.getMissionStep();
+  var m = lock(s.getMissionTask().getMission().getMissionId());
+  var emergency = com.hsmibot.mission.emergency.EmergencyContexts.emergency(
+          com.hsmibot.mission.emergency.EmergencyContexts.root(json, m));
+  if (!com.hsmibot.mission.emergency.EmergencyContexts.active(emergency))
+   throw error(409, "MQTT_STATE_INVALID", "Không có emergency session đang hoạt động.");
+  Object expectedSession = emergency.get("sessionId");
+  String gotSession = output.path("sessionId").asText(null);
+  if (expectedSession != null && gotSession != null && !expectedSession.toString().equals(gotSession))
+   throw error(409, "MQTT_STATE_INVALID", "emergencySessionId không khớp.");
+  Object bound = emergency.get("boundCommandId");
+  if (bound instanceof Number n && n.longValue() != command.getCommandId())
+   throw error(409, "MQTT_STATE_INVALID", "Emergency pause không thuộc command đã gắn.");
+  if ("CANCEL_REQUESTED".equals(m.getStatus()) || TERMINAL.contains(m.getStatus()))
+   throw error(409, "MQTT_STATE_INVALID", "Mission không còn có thể pause emergency.");
+  var checkpoint = output.path("checkpoint");
+  if (checkpoint != null && !checkpoint.isNull() && checkpoint.isObject())
+   emergency.put("checkpoint", json.convertValue(checkpoint, new tools.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {}));
+  emergency.put("phase", com.hsmibot.mission.emergency.EmergencyContexts.PHASE_PAUSED);
+  emergency.put("pausedAt", java.time.Instant.now().toString());
+  if (output.hasNonNull("failureReason"))
+   emergency.put("failureReason", output.path("failureReason").asText());
+  com.hsmibot.mission.emergency.EmergencyContexts.putEmergency(json, m, emergency);
+  m.setStatus("PAUSED");
+  // Keep the in-flight step DISPATCHED/RUNNING so Phase 4 can resume the same step from checkpoint.
+  if ("DISPATCHED".equals(s.getStatus()) || "RUNNING".equals(s.getStatus()) || "RECONCILING".equals(s.getStatus()))
+   s.setStatus("RUNNING");
+  realtime.missionStatus(m);
+ }
+
  /** Genuine Robot terminal evidence for the step's command; a RUNNING Mission continues with its next step. */
  public void complete(MissionStep s,String wireStatus,String output,String errorMessage){
   var m=s.getMissionTask().getMission();

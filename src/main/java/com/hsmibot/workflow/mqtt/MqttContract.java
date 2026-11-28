@@ -33,7 +33,11 @@ public class MqttContract {
     public static final int MODE_MAPS_MAX = 32;
     public static final double COVARIANCE_MAX = 100;
     public static final Set<String> OPERATIONS = Set.of("SET_INITIAL_POSE","CONFIRM_LOCALIZATION","AUTO_LOCALIZE",
-            "START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP");
+            "START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP",
+            /** Phase 2 fire emergency: allowed while a Mission is in flight (robot special-cases busy). */
+            "EMERGENCY_PAUSE");
+    /** STEP_RESULT output.action when Nav2 was stopped for fire emergency without completing the patrol step. */
+    public static final String EMERGENCY_PAUSED = "EMERGENCY_PAUSED";
     private static final Set<String> OPERATION_ACK = Set.of("schemaVersion","type","robotId","requestId","operation","accepted","status","observedAt");
     public static final String REQUEST_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     public static final int PLAN_MAX_POINTS = 32;
@@ -91,6 +95,7 @@ public class MqttContract {
         String action = out.path("action").asText();
         boolean valid = switch (action) {
             case "MOVE_TO_POINT" -> out.size() == 1;
+            case "EMERGENCY_PAUSED" -> emergencyPaused(out);
             case "PATROL_ZONE" -> out.propertyNames().equals(Set.of("action","person_detected","stops"))
                     && out.path("person_detected").isBoolean() && patrolStops(out.path("stops"), out.path("person_detected").asBoolean());
             case "READ_ENVIRONMENT" -> out.propertyNames().equals(Set.of("action","sensors","sample_count","smoke","temperature","humidity","air_quality_raw"))
@@ -142,6 +147,29 @@ public class MqttContract {
                     || !integer(m.path("media_id"), 1, Long.MAX_VALUE, false) || !ids.add(m.path("media_id").asLong())
                     || !integer(m.path("size_bytes"), 1, MEDIA_MAX_BYTES, false) || !integer(m.path("face_count"), 0, 100, false)
                     || !number(m.path("face_score"), 0, 1, true)) return false;
+        return true;
+    }
+    /** Fire emergency pause STEP_RESULT: checkpoint only, never a completed patrol body. */
+    private static boolean emergencyPaused(JsonNode out) {
+        var names = out.propertyNames();
+        if (!names.containsAll(Set.of("action", "sessionId", "checkpoint"))
+                || !names.stream().allMatch(n -> Set.of("action", "sessionId", "alertId", "checkpoint", "failureReason").contains(n))
+                || !"EMERGENCY_PAUSED".equals(out.path("action").asText()) || !out.path("action").isTextual()
+                || !out.path("sessionId").isTextual() || out.path("sessionId").asText().isBlank()
+                || out.path("sessionId").asText().length() > 80) return false;
+        if (out.has("alertId") && !out.path("alertId").isNull() && !integer(out.path("alertId"), 1, Long.MAX_VALUE, false))
+            return false;
+        if (out.has("failureReason") && (!out.path("failureReason").isTextual()
+                || out.path("failureReason").asText().isBlank() || out.path("failureReason").asText().length() > 128))
+            return false;
+        var checkpoint = out.path("checkpoint");
+        if (!checkpoint.isObject() || !checkpoint.propertyNames().containsAll(Set.of("legIndex", "completedStops", "waypointCount", "phase"))
+                || !integer(checkpoint.path("legIndex"), 0, 64, false)
+                || !integer(checkpoint.path("completedStops"), 0, 64, false)
+                || !integer(checkpoint.path("waypointCount"), 0, 64, false)
+                || !checkpoint.path("phase").isTextual()
+                || !Set.of("IDLE", "NAVIGATING", "DWELLING", "EFFECT", "NO_MISSION").contains(checkpoint.path("phase").asText()))
+            return false;
         return true;
     }
     public static final int PATROL_MAX_STOPS = 16;
