@@ -234,5 +234,13 @@
       "77"
     ],
     "reason": "Adds nullable Alert Engine columns on alert plus alert_severity_history and alert_observation tables. Older V77 images ignore the new columns and tables; no drops or NOT NULL without default on existing rows."
+  },
+  "V79__endpoint_type_safe.sql": {
+    "sha256": "2bff643a77e7a1300299562b8edacec86284c3d038d2fa0ca5f7a654cd321cdb",
+    "backward_compatible": true,
+    "compatible_from": [
+      "78"
+    ],
+    "reason": "CHECK-only: extends endpoint.endpoint_type to allow SAFE for emergency retreat candidates. No new tables/columns; older images that never write SAFE continue to work; existing WAYPOINT/CHARGER/PARK rows unchanged."
   }
 }
