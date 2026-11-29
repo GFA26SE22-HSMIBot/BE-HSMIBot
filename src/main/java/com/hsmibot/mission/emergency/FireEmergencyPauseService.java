@@ -81,9 +81,7 @@ public class FireEmergencyPauseService {
         GatewayCommand bound = commands.forMission(m.getMissionId()).stream()
                 .filter(c -> Set.of("QUEUED", "DELIVERED", "RECEIVED").contains(c.getStatus()))
                 .filter(c -> Set.of("QUEUED", "DISPATCHED", "RUNNING", "RECONCILING").contains(c.getMissionStep().getStatus()))
-                // The Gateway executes the oldest outstanding command, not the last
-                // queued step of the workflow sent in the same MQTT batch.
-                .min(Comparator.comparing(GatewayCommand::getCommandId))
+                .max(Comparator.comparing(GatewayCommand::getCommandId))
                 .orElse(null);
         String sessionId = UUID.randomUUID().toString();
         var emergency = new LinkedHashMap<String, Object>();
