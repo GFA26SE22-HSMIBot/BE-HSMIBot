@@ -31,11 +31,14 @@ public class AccountEligibilityFilter extends OncePerRequestFilter {
                 AuthService.requireEligible(account);
                 String path = request.getRequestURI().substring(request.getContextPath().length());
                 boolean adminPath = path.equals("/api/admin") || path.startsWith("/api/admin/");
+                // Voice command analysis is read-only and explicitly supports System Administrator accounts.
+                boolean voiceCommandAnalysis = "POST".equals(request.getMethod())
+                    && path.matches("/api/houses/[0-9]+/voice-commands/?");
                 boolean personal = path.equals("/api/accounts/me") || path.startsWith("/api/accounts/me/")
                     || path.equals("/api/auth/logout-all") || path.equals("/api/auth/reauthenticate");
                 if(adminPath && account.getSystemRole()!=com.hsmibot.account.entity.SystemRole.ADMIN)
                     throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN,"SYSTEM_ADMIN_REQUIRED","Chỉ quản trị hệ thống được truy cập.");
-                if(!adminPath && !personal && account.getSystemRole()==com.hsmibot.account.entity.SystemRole.ADMIN)
+                if(!adminPath && !personal && !voiceCommandAnalysis && account.getSystemRole()==com.hsmibot.account.entity.SystemRole.ADMIN)
                     throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN,"ADMIN_HOUSE_ACCESS_DENIED","ADMIN không được truy cập dữ liệu House.");
             } catch (ApiException failure) {
                 response.setStatus(failure.status().value()); response.setContentType("application/json;charset=UTF-8");

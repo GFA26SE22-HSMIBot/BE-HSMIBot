@@ -1,0 +1,51 @@
+package com.hsmibot.voice.api;
+
+import com.hsmibot.common.api.ApiResponse;
+import com.hsmibot.common.security.CurrentAccountResolver;
+import com.hsmibot.voice.service.VoiceCommandService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.*;
+
+import java.security.Principal;
+
+@RestController
+@RequestMapping("/api/houses/{houseId}/voice-commands")
+@SecurityRequirement(name = "bearerAuth")
+@Tag(name = "Voice Commands", description = "OWNER của House hoặc System Administrator phân tích transcript và vị trí; bước này chưa dispatch lệnh xuống Robot.")
+public class VoiceCommandController {
+    private final VoiceCommandService service;
+    private final CurrentAccountResolver accounts;
+
+    public VoiceCommandController(VoiceCommandService service, CurrentAccountResolver accounts) {
+        this.service = service;
+        this.accounts = accounts;
+    }
+
+    @PostMapping
+    @Operation(operationId = "analyzeHouseVoiceCommand", summary = "Phân tích lệnh giọng nói của OWNER hoặc ADMIN")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Transcript không hợp lệ", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Thiếu hoặc hết hạn Bearer JWT", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "HOUSE_OWNER_REQUIRED cho USER; House không hoạt động hoặc tài khoản không hợp lệ", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "HOUSE_NOT_FOUND", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "ACTIVE_MAP_NOT_SET hoặc ROBOT_MAP_UNAVAILABLE", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Kết quả phân tích transcript",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = VoiceCommandDtos.Response.class),
+                            examples = @ExampleObject(value = "{\"data\":{\"status\":\"ACCEPTED\",\"intent\":\"PATROL_LOCATION\",\"resolvedTarget\":{\"id\":\"ENDPOINT:12\",\"name\":\"Phòng ngủ 1\",\"type\":\"ENDPOINT\"},\"message\":\"Đã nhận dạng lệnh và vị trí. Lệnh chưa được gửi xuống Robot.\",\"options\":[],\"executionState\":\"NOT_DISPATCHED\"}}")))
+    })
+    public ApiResponse<VoiceCommandDtos.Response> analyze(
+            @Parameter(hidden = true) Principal principal,
+            @Parameter(hidden = true) @RequestHeader(value = "X-Account-Id", required = false) Long accountHeader,
+            @Parameter(description = "Nhà thuộc tài khoản OWNER", example = "10") @PathVariable Long houseId,
+            @Valid @RequestBody VoiceCommandDtos.Request request) {
+        return ApiResponse.of(service.analyze(accounts.resolve(principal, accountHeader), houseId, request));
+    }
+}
