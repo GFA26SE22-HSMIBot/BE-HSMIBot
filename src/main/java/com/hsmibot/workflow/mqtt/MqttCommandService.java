@@ -37,8 +37,6 @@ public class MqttCommandService {
  public Publication prepare(Long missionId,boolean connected){return mediaCoordinator.forMission(missionId,()->prepareLocked(missionId,connected));}
  private Publication prepareLocked(Long missionId,boolean connected){
   var m=execution.lock(missionId);var send=new ArrayList<GatewayCommand>();
-  // Emergency pause preserves the outstanding workflow until it is resumed.
-  if("PAUSED".equals(m.getStatus()))return null;
   for(var c:commands.forMission(missionId)){
    if(!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId())||!Set.of("QUEUED","DELIVERED","RECEIVED").contains(c.getStatus()))continue;
    // MOVE_TO_POINT: expiresAt is the ACK wait. Once the Robot has accepted the message, a long Nav2
@@ -64,25 +62,15 @@ public class MqttCommandService {
   if(!"MQTT".equals(c.getTransport())||!Objects.equals(settings.getRobotDatabaseId(),c.getRobot().getRobotId())
     ||!c.getRobot().getRobotId().equals(m.getRobot().getRobotId())||n.path("missionId").asLong()!=m.getMissionId()||n.path("missionStepId").asLong()!=s.getMissionStepId())throw err(403,"MQTT_COMMAND_MISMATCH");
   boolean result="STEP_RESULT".equals(n.path("type").asText());
-  String successAction=result&&"SUCCEEDED".equals(n.path("status").asText())?MqttContract.successAction(n.path("output")):null;
-  boolean emergencyPausedPreview=MqttContract.EMERGENCY_PAUSED.equals(successAction);
-  boolean missionResumedPreview=MqttContract.MISSION_RESUMED.equals(successAction)&&"PATROL_ZONE".equals(c.getAction());
-  boolean emergencyResult=emergencyPausedPreview||missionResumedPreview;
-  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&!emergencyResult
-    &&!(MqttContract.isWait(c)?"WAIT":c.getAction()).equals(successAction))throw MqttContract.invalid();
-  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&!emergencyResult&&MqttContract.isWait(c)&&n.path("output").path("duration_seconds").asInt()!=contract.waitSeconds(c))throw MqttContract.invalid();
-  // Pause/resume are intermediate reports, not the command's final result. Each session
-  // needs independent deduplication so a later resume or terminal result is not a conflict.
-  String key=emergencyResult?"mqtt:"+successAction+":"+c.getCommandId()+":"+n.path("output").path("sessionId").asText()
-    :"mqtt:"+(result?"result:":"received:")+c.getCommandId();String hash=hash(n);
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&!(MqttContract.isWait(c)?"WAIT":c.getAction()).equals(MqttContract.successAction(n.path("output"))))throw MqttContract.invalid();
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&MqttContract.isWait(c)&&n.path("output").path("duration_seconds").asInt()!=contract.waitSeconds(c))throw MqttContract.invalid();
+  String key="mqtt:"+(result?"result:":"received:")+c.getCommandId();String hash=hash(n);
   var old=messages.findByMessageId(key);
   if(old.isPresent()){if(!hash.equals(old.get().getPayloadHash()))throw err(409,"MQTT_RESULT_CONFLICT");return result?contract.resultAck(c):null;}
   if(result||(!result&&!now().isBefore(c.getExpiresAt())))mediaCoordinator.requireNoUnresolvedOperations(m.getMissionId());
-  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&!emergencyResult&&"CAPTURE_MEDIA".equals(c.getAction()))validateCapture(c,n.path("output"));
-  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&!emergencyResult&&"ANALYZE_VISION".equals(c.getAction()))validateEvidence(c,n.path("output"));
-  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"PATROL_ZONE".equals(c.getAction())
-    &&!emergencyPausedPreview&&!missionResumedPreview)
-    validatePatrol(c,n.path("output"));
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"CAPTURE_MEDIA".equals(c.getAction()))validateCapture(c,n.path("output"));
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"ANALYZE_VISION".equals(c.getAction()))validateEvidence(c,n.path("output"));
+  if(result&&"SUCCEEDED".equals(n.path("status").asText())&&"PATROL_ZONE".equals(c.getAction()))validatePatrol(c,n.path("output"));
   if("ACKED".equals(c.getStatus())&&!result)return null;
   if(result&&Set.of("COMPLETED","FAILED","CANCELLED").contains(m.getStatus())&&Set.of("DELIVERED","RECEIVED","EXPIRED").contains(c.getStatus())){
    // The Mission already ended (e.g. an earlier step failed): acknowledge the Robot's report of a queued step, change nothing.
@@ -91,33 +79,11 @@ public class MqttCommandService {
    else if("PATROL_ZONE".equals(c.getAction()))releaseUnusedEvidence(c,n);
    return contract.resultAck(c);
   }
-  boolean emergencyPaused=emergencyPausedPreview;
-  boolean missionResumed=missionResumedPreview;
-  // Emergency pause may arrive while mission is still RUNNING (pausing) — not only PAUSED.
-  // Resume STEP_RESULT arrives while mission is PAUSED.
-  if(!Set.of("DELIVERED","RECEIVED","EXPIRED").contains(c.getStatus())||!Set.of("DISPATCHED","RUNNING","RECONCILING").contains(s.getStatus())
-    ||!(Set.of("RUNNING","CANCEL_REQUESTED","RECONCILING").contains(m.getStatus())
-      ||(emergencyPaused&&Set.of("RUNNING","PAUSED").contains(m.getStatus()))
-      ||(missionResumed&&Set.of("PAUSED","RUNNING").contains(m.getStatus()))))
-   throw err(409,"MQTT_STATE_INVALID");
+  if(!Set.of("DELIVERED","RECEIVED","EXPIRED").contains(c.getStatus())||!Set.of("DISPATCHED","RUNNING","RECONCILING").contains(s.getStatus())||!Set.of("RUNNING","CANCEL_REQUESTED","RECONCILING").contains(m.getStatus()))throw err(409,"MQTT_STATE_INVALID");
   // Matching genuine terminal evidence can resolve uncertainty after deadline; never redispatch it.
   if(!result&&!now().isBefore(c.getExpiresAt())){execution.expire(c);return null;}
   if(!result&&"DELIVERED".equals(c.getStatus()))c.setStatus("RECEIVED"); // stop resending the WORKFLOW message
   if(result){
-   if(emergencyPaused){
-    // Persist pause/checkpoint; keep gateway_command RECEIVED so WORKFLOW is not resent while PAUSED.
-    // Do not mark ACKED/complete — that would finish the patrol step and lose resume semantics.
-    if(!"RECEIVED".equals(c.getStatus()))c.setStatus("RECEIVED");
-    execution.confirmEmergencyPause(c,n.path("output"));
-    receipt(key,c,s,hash,"RUNNING");
-    return contract.resultAck(c);
-   }
-   if(missionResumed){
-    if(!"RECEIVED".equals(c.getStatus()))c.setStatus("RECEIVED");
-    execution.confirmEmergencyResume(c,n.path("output"));
-    receipt(key,c,s,hash,"RUNNING");
-    return contract.resultAck(c);
-   }
    c.setStatus("ACKED");c.setAckedAt(now()); // before completing: ending the Mission must not CANCEL this step
    if("CAPTURE_MEDIA".equals(c.getAction())){
     var captured=media.lockById(contract.captureMediaId(c)).orElseThrow(MqttContract::invalid);

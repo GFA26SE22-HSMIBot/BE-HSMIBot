@@ -47,20 +47,6 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
                                                @Param("robotId") String robotId,
                                                @Param("since") java.time.LocalDateTime since);
 
-    /** Open/acknowledged FIRE for a robot — durable emergency motion lock without a Mission row. */
-    @Query("""
-            select a from Alert a
-            where a.robotId = :robotId
-              and a.status in ('OPEN', 'ACKNOWLEDGED')
-              and (
-                   a.hasAiFire = true
-                or a.alertType = 'FIRE_DETECTED'
-                or a.category = 'FIRE_SAFETY'
-              )
-            order by a.createdAt desc
-            """)
-    java.util.List<Alert> findOpenFireEmergencyByRobotId(@Param("robotId") Long robotId);
-
     @EntityGraph(attributePaths = {"zone.map.house", "missionEvent.mission.robot"})
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +

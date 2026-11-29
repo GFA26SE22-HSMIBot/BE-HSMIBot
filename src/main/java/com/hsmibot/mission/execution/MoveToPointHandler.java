@@ -66,8 +66,6 @@ public class MoveToPointHandler implements RobotStepHandler {
             var map=activeMaps.forMission(m);
             var endpoint=endpoints.findByMapMapIdAndEndpointKey(map.getMapId(),key).filter(e->"ACTIVE".equals(e.getStatus()))
                 .orElseThrow(()->error(409,"WORKFLOW_ENDPOINT_NOT_FOUND","Endpoint không ACTIVE trên Map đang dùng của House."));
-            if(com.hsmibot.mapping.entity.EndpointType.isSafe(endpoint.getEndpointType()))
-                throw error(409,"SAFE_ENDPOINT_NOT_MISSION_TARGET","Endpoint SAFE chỉ dùng cho rút lui khẩn cấp, không làm MOVE_TO_POINT.");
             if(!"map".equals(endpoint.getFrameId()))throw error(409,"NAVIGATION_FRAME_UNSUPPORTED","Endpoint phải thuộc frame map.");
             x=endpoint.getPositionX().doubleValue();y=endpoint.getPositionY().doubleValue();yaw=endpoint.getOrientation().doubleValue();
         }

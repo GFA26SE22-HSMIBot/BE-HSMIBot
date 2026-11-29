@@ -45,9 +45,7 @@ class LocalizationServiceTest {
   when(robots.findByRobotIdAndHouseHouseId(ROBOT,HOUSE)).thenReturn(Optional.of(robot));
   ObjectProvider<MqttWire> wires=mock(ObjectProvider.class);when(wires.getIfAvailable()).thenReturn(wire);when(wire.ready()).thenReturn(true);
   settings.setEnabled(true);settings.setRobotDatabaseId(ROBOT);
-  ObjectProvider<com.hsmibot.mission.emergency.EmergencyOperationAckService> emergencyAcks=mock(ObjectProvider.class);
-  when(emergencyAcks.getIfAvailable()).thenReturn(null);
-  service=new LocalizationService(mock(HouseAccess.class),robots,missions,teleop,mock(MapGoalValidator.class),settings,contract,wires,realtime,json,clock,mock(com.hsmibot.robot.service.RobotModeGuard.class),emergencyAcks);
+  service=new LocalizationService(mock(HouseAccess.class),robots,missions,teleop,mock(MapGoalValidator.class),settings,contract,wires,realtime,json,clock,mock(com.hsmibot.robot.service.RobotModeGuard.class));
  }
  String confirm(){return service.confirm(ACCOUNT,HOUSE,ROBOT).requestId();}
  byte[] ack(String requestId,String operation,boolean accepted,String status){

@@ -51,8 +51,7 @@ import static org.mockito.Mockito.*;
 class TeleopFastPathTest {
     private static final long ACCOUNT = 1L, HOUSE = 10L, ROBOT = 7L;
     private static final long MS = 1_000_000L;
-    /** Must match TeleopService.MOTION_OWNED (includes PAUSED for fire emergency). */
-    private static final List<String> BUSY = List.of("RUNNING", "PAUSED", "CANCEL_REQUESTED", "RECONCILING");
+    private static final List<String> BUSY = List.of("RUNNING", "CANCEL_REQUESTED", "RECONCILING");
 
     private final JsonMapper json = JsonMapper.builder().build();
     private final AtomicLong clock = new AtomicLong(1_000_000_000_000L);
@@ -77,7 +76,7 @@ class TeleopFastPathTest {
         var robot = new Robot(); robot.setRobotId(ROBOT); robot.setHouse(house);
         when(robots.findByRobotIdAndHouseHouseId(ROBOT, HOUSE)).thenReturn(Optional.of(robot));
         when(missions.existsByRobotRobotIdAndStatusIn(anyLong(), any())).thenReturn(false);
-        service = new TeleopService(access, robots, missions, new MqttSettings(), wires, null, null, clock::get);
+        service = new TeleopService(access, robots, missions, new MqttSettings(), wires, null, clock::get);
     }
 
     private static TeleopRequest drive(long sequence) {
