@@ -7,7 +7,6 @@ import jakarta.persistence.LockModeType;
 import java.util.*;
 public interface HouseMemberRepository extends JpaRepository<HouseMember,Long> {
 boolean existsByAccountAccountId(Long accountId);
-boolean existsByAccountAccountIdAndStatusAndRole(Long accountId, MemberStatus status, MemberRole role);
 List<HouseMember> findByHouseHouseIdAndStatusAndAccountIsNotNull(Long house, MemberStatus status);
 @EntityGraph(attributePaths = {"house", "house.ownerAccount"})
 Optional<HouseMember> findByHouseHouseIdAndAccountAccountId(Long house, Long account);

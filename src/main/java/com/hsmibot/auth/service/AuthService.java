@@ -9,9 +9,6 @@ import com.hsmibot.auth.dto.AuthRequests;
 import com.hsmibot.auth.entity.RefreshToken;
 import com.hsmibot.auth.repository.RefreshTokenRepository;
 import com.hsmibot.common.api.ApiException;
-import com.hsmibot.house.entity.MemberRole;
-import com.hsmibot.house.entity.MemberStatus;
-import com.hsmibot.house.repository.HouseMemberRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -33,7 +30,6 @@ public class AuthService {
 
     private final AccountRepository accounts;
     private final RefreshTokenRepository refreshTokens;
-    private final HouseMemberRepository houseMembers;
     private final PasswordEncoder passwords;
     private final JwtService jwt;
     private final AuthProperties properties;
@@ -43,15 +39,8 @@ public class AuthService {
 
     public AuthService(AccountRepository accounts, RefreshTokenRepository refreshTokens,
         PasswordEncoder passwords, JwtService jwt, AuthProperties properties, Clock clock) {
-        this(accounts, refreshTokens, null, passwords, jwt, properties, clock);
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired
-    public AuthService(AccountRepository accounts, RefreshTokenRepository refreshTokens,
-        HouseMemberRepository houseMembers, PasswordEncoder passwords, JwtService jwt,
-        AuthProperties properties, Clock clock) {
-        this.accounts = accounts; this.refreshTokens = refreshTokens; this.houseMembers = houseMembers;
-        this.passwords = passwords; this.jwt = jwt; this.properties = properties; this.clock = clock;
+        this.accounts = accounts; this.refreshTokens = refreshTokens; this.passwords = passwords;
+        this.jwt = jwt; this.properties = properties; this.clock = clock;
         this.dummyHash = passwords.encode(UUID.randomUUID().toString());
     }
 
@@ -159,13 +148,6 @@ public class AuthService {
     private Tokens issue(Account account, UUID family, String client, Instant expiry) {
         if (account.getSystemRole() == com.hsmibot.account.entity.SystemRole.ADMIN && !"WEB".equals(client))
             throw new ApiException(HttpStatus.FORBIDDEN, "ADMIN_WEB_ONLY", "Tài khoản admin chỉ được đăng nhập trên web.");
-        if ("WEB".equals(client)
-                && houseMembers != null
-                && account.getSystemRole() != com.hsmibot.account.entity.SystemRole.ADMIN
-                && houseMembers.existsByAccountAccountIdAndStatusAndRole(account.getAccountId(), MemberStatus.ACTIVE, MemberRole.MEMBER)
-                && !houseMembers.existsByAccountAccountIdAndStatusAndRole(account.getAccountId(), MemberStatus.ACTIVE, MemberRole.OWNER)) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "MEMBER_MOBILE_ONLY", "Tài khoản thành viên (Member) chỉ được đăng nhập trên ứng dụng Mobile.");
-        }
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
