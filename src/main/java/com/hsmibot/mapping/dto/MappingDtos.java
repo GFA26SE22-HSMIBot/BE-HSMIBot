@@ -106,7 +106,7 @@ public final class MappingDtos {
  @Schema(name="EndpointCreateRequest")
  public record EndpointCreate(@Schema(description="Bỏ qua khi tạo qua API. Server cấp EP_0001, EP_0002, … trong Map và không tái sử dụng số đã xóa. Import YAML vẫn giữ key trong file.",example="EP_0001") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String endpointKey,
    @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
-   @Schema(description="Loại Endpoint: WAYPOINT=điểm đường, CHARGER=điểm sạc, PARK=điểm đỗ/chờ, SAFE=điểm trú khẩn cấp (không tuần tra)",allowableValues={"WAYPOINT","CHARGER","PARK","SAFE"},example="WAYPOINT") @NotNull(message="Loại Endpoint không được để trống.") EndpointType endpointType,
+   @Schema(description="Loại Endpoint: WAYPOINT=điểm đường, CHARGER=điểm sạc, PARK=điểm đỗ/chờ",allowableValues={"WAYPOINT","CHARGER","PARK"},example="WAYPOINT") @NotNull(message="Loại Endpoint không được để trống.") EndpointType endpointType,
    @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
    @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal x,
    @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal y,
@@ -118,7 +118,7 @@ public final class MappingDtos {
  }
  @Schema(name="EndpointUpdateRequest")
  public record EndpointWrite(@Schema(description="Tên hiển thị; key không đổi") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
-   @Schema(description="Loại Endpoint; null khi PUT cũ nghĩa là giữ nguyên",allowableValues={"WAYPOINT","CHARGER","PARK","SAFE"},example="CHARGER") EndpointType endpointType,
+   @Schema(description="Loại Endpoint; null khi PUT cũ nghĩa là giữ nguyên",allowableValues={"WAYPOINT","CHARGER","PARK"},example="CHARGER") EndpointType endpointType,
    @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
    @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal x,
    @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal y,

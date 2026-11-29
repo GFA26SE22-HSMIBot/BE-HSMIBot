@@ -43,7 +43,7 @@ public record ConfigurationSnapshot(
     @Schema(description="Waypoint tuyệt đối; BE vẫn giải quyết endpointKey thành pose cho Mission") public record Endpoint(
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) Long id,@Schema(requiredMode=Schema.RequiredMode.REQUIRED) String key,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) String name,@Schema(requiredMode=Schema.RequiredMode.REQUIRED) Long mapId,
-        @Schema(allowableValues={"WAYPOINT","CHARGER","PARK","SAFE"},requiredMode=Schema.RequiredMode.REQUIRED) String type,
+        @Schema(allowableValues={"WAYPOINT","CHARGER","PARK"},requiredMode=Schema.RequiredMode.REQUIRED) String type,
         @Schema(example="map",requiredMode=Schema.RequiredMode.REQUIRED) String frameId,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) boolean enabled,
         @Schema(description="Mét",requiredMode=Schema.RequiredMode.REQUIRED) BigDecimal x,

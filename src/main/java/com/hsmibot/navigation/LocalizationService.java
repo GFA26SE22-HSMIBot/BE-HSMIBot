@@ -37,16 +37,14 @@ public class LocalizationService {
  private final HouseAccess access; private final RobotRepository robots; private final MissionRepository missions;
  private final TeleopService teleop; private final MapGoalValidator goals; private final MqttSettings mqtt; private final MqttContract contract;
  private final ObjectProvider<MqttWire> wires; private final HouseRealtimePublisher realtime; private final JsonMapper json; private final Clock clock;
-  private final RobotModeGuard modes;
-  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.mission.emergency.EmergencyOperationAckService> emergencyAcks;
-  private final LinkedHashMap<String,Entry> requests=new LinkedHashMap<>(){
+ private final RobotModeGuard modes;
+ private final LinkedHashMap<String,Entry> requests=new LinkedHashMap<>(){
   @Override protected boolean removeEldestEntry(Map.Entry<String,Entry> eldest){return size()>MAX_REQUESTS;}
  };
  public LocalizationService(HouseAccess access,RobotRepository robots,MissionRepository missions,TeleopService teleop,MapGoalValidator goals,
-   MqttSettings mqtt,MqttContract contract,ObjectProvider<MqttWire> wires,HouseRealtimePublisher realtime,JsonMapper json,Clock clock,
-   RobotModeGuard modes,ObjectProvider<com.hsmibot.mission.emergency.EmergencyOperationAckService> emergencyAcks){
+   MqttSettings mqtt,MqttContract contract,ObjectProvider<MqttWire> wires,HouseRealtimePublisher realtime,JsonMapper json,Clock clock,RobotModeGuard modes){
   this.access=access;this.robots=robots;this.missions=missions;this.teleop=teleop;this.goals=goals;this.mqtt=mqtt;this.contract=contract;
-  this.wires=wires;this.realtime=realtime;this.json=json;this.clock=clock;this.modes=modes;this.emergencyAcks=emergencyAcks;
+  this.wires=wires;this.realtime=realtime;this.json=json;this.clock=clock;this.modes=modes;
  }
 
  @Transactional(readOnly=true) public LocalizationRequestView initialPose(Long accountId,Long houseId,Long robotId,InitialPoseRequest req){
@@ -93,8 +91,6 @@ public class LocalizationService {
    requests.put(id,updated);
   }
   realtime.operationAck(updated.houseId(),updated.robotId(),id,updated.operation(),accepted,updated.code(),observed);
-  var emergency = emergencyAcks.getIfAvailable();
-  if (emergency != null) emergency.acceptAck(n);
  }
 
  private LocalizationRequestView send(Long houseId,Long robotId,String operation,tools.jackson.databind.JsonNode params){

@@ -33,8 +33,6 @@ public class MissionRoutePlanner {
     public static final int SPEED_ZONES_MAX = 8, SPEED_ZONE_VERTICES_MAX = 8;
     public static final String FROZEN = "FROZEN_AT_MISSION_START", PREVIEW = "PREVIEW";
     public static final Set<String> DOCK_ENDPOINT_TYPES = Set.of("CHARGER", "PARK");
-    /** SAFE is retreat-only; never a MOVE_TO_POINT / patrol mission target. */
-    public static final String SAFE_ENDPOINT_TYPE = "SAFE";
 
     /** One enabled step in execution order; missionStepId is null for a Workflow preview. */
     public record PlanStep(Long missionStepId, StepView view) {}
@@ -171,16 +169,10 @@ public class MissionRoutePlanner {
                     }
                     double x = number(t.get("x")), y = number(t.get("y")), yaw = number(t.get("yaw"));
                     out.add(new Resolved("MAP_TARGET", null, x, y, normalize(yaw), String.format(Locale.ROOT, "(%.2f, %.2f)", x, y)));
-                } else endpoint(map, c.get("endpointKey"), v, issues).ifPresent(e -> {
-                    if (SAFE_ENDPOINT_TYPE.equals(e.getEndpointType()))
-                        issues.add(new Issue("SAFE_ENDPOINT_NOT_MISSION_TARGET", "Endpoint SAFE '" + e.getEndpointKey() + "' chỉ dùng cho rút lui khẩn cấp, không làm MOVE_TO_POINT.", v.stepId(), null));
-                    else out.add(resolved("ENDPOINT", e));
-                });
+                } else endpoint(map, c.get("endpointKey"), v, issues).ifPresent(e -> out.add(resolved("ENDPOINT", e)));
             }
             case "DOCK" -> endpoint(map, c.get("dockEndpointKey"), v, issues).ifPresent(e -> {
-                if (SAFE_ENDPOINT_TYPE.equals(e.getEndpointType()))
-                    issues.add(new Issue("SAFE_ENDPOINT_NOT_MISSION_TARGET", "Endpoint SAFE không dùng cho DOCK.", v.stepId(), null));
-                else if (!DOCK_ENDPOINT_TYPES.contains(e.getEndpointType()))
+                if (!DOCK_ENDPOINT_TYPES.contains(e.getEndpointType()))
                     issues.add(new Issue("DOCK_ENDPOINT_TYPE_INVALID", "DOCK cần Endpoint loại CHARGER hoặc PARK; '" + e.getEndpointKey() + "' là " + e.getEndpointType() + ".", v.stepId(), null));
                 else out.add(resolved("DOCK", e));
             });
