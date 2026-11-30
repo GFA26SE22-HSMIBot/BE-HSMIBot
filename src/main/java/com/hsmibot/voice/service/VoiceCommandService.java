@@ -17,11 +17,8 @@ import com.hsmibot.voice.api.VoiceCommandDtos;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.regex.Pattern;
 
 import static com.hsmibot.house.service.HouseAccess.error;
 
@@ -56,7 +53,7 @@ public class VoiceCommandService {
             if (!"ACTIVE".equals(house.getStatus())) throw error(403, "HOUSE_ACCESS_DENIED", "Nhà không hoạt động.");
         }
         String transcript = request.transcript().trim();
-        String normalized = normalize(transcript);
+        String normalized = VoiceLocationNormalizer.normalize(transcript);
         String intent = intent(normalized);
         if (intent == null) {
             return response("REJECTED", null, null,
@@ -84,7 +81,10 @@ public class VoiceCommandService {
                     "Đã nhận dạng lệnh và vị trí. Lệnh chưa được gửi xuống Robot.", List.of());
         }
 
-        List<Target> matches = targets.stream().filter(t -> normalized.contains(normalize(t.name()))).toList();
+        List<Target> matches = targets.stream()
+                .filter(t -> VoiceLocationNormalizer.containsLocation(normalized, t.name())
+                        || VoiceLocationNormalizer.containsLocation(normalized, t.key()))
+                .toList();
         if (matches.size() == 1) {
             return response("ACCEPTED", intent, view(matches.get(0)),
                     "Đã nhận dạng lệnh và vị trí. Lệnh chưa được gửi xuống Robot.", List.of());
@@ -111,10 +111,10 @@ public class VoiceCommandService {
         List<Target> result = new ArrayList<>();
         endpoints.findByMapMapIdOrderByEndpointId(mapId).stream()
                 .filter(e -> "ACTIVE".equals(e.getStatus()))
-                .forEach(e -> result.add(new Target("ENDPOINT", e.getEndpointId(), e.getEndpointName())));
+                .forEach(e -> result.add(new Target("ENDPOINT", e.getEndpointId(), e.getEndpointName(), e.getEndpointKey())));
         zones.findByMapMapIdOrderByZoneId(mapId).stream()
                 .filter(z -> "ACTIVE".equals(z.getStatus()))
-                .forEach(z -> result.add(new Target("ZONE", z.getZoneId(), z.getZoneName())));
+                .forEach(z -> result.add(new Target("ZONE", z.getZoneId(), z.getZoneName(), z.getZoneKey())));
         return result.stream().filter(t -> t.name() != null && !t.name().isBlank()).toList();
     }
 
@@ -151,20 +151,5 @@ public class VoiceCommandService {
         return false;
     }
 
-    private String normalize(String value) {
-        String ascii = Normalizer.normalize(value == null ? "" : value, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT);
-        ascii = ascii.replace('đ', 'd').replaceAll("[^a-z0-9]+", " ").trim();
-        return (" " + ascii + " ")
-                .replaceAll("\\bso\\s+mot\\b", "1")
-                .replaceAll("\\bphong ngu mot\\b", "phong ngu 1")
-                .replaceAll("\\bso\\s+hai\\b", "2")
-                .replaceAll("\\bphong ngu hai\\b", "phong ngu 2")
-                .replaceAll("\\bso\\s+(?=\\d)", "")
-                .replaceAll("\\bphong ngu thu\\s+(\\d+)\\b", "phong ngu $1")
-                .replaceAll("\\bthu\\s+hai\\b", "2")
-                .trim();
-    }
-
-    private record Target(String type, Long id, String name) {}
+    private record Target(String type, Long id, String name, String key) {}
 }
