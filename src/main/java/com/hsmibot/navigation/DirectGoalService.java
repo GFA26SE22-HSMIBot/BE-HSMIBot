@@ -117,7 +117,7 @@ public class DirectGoalService {
  private Mission find(Long houseId,Long robotId,Long missionId){
   return missions.findInHouse(missionId,houseId).filter(m->m.getRobot().getRobotId().equals(robotId)&&directGoal(m)).orElseThrow(DirectGoalService::notFound);
  }
- private static boolean directGoal(Mission m){return m.getWorkflow()!=null&&Workflow.hidden(m.getWorkflow());}
+ private static boolean directGoal(Mission m){return m.getWorkflow()!=null&&Workflow.SYSTEM_DIRECT_GOAL.equals(m.getWorkflow().getWorkflowType());}
  DirectGoalView view(Mission m){
   var goal=m.getExecutionSnapshot()==null||!(m.getExecutionSnapshot().get("directGoal") instanceof Map<?,?> g)?Map.of():g;
   var code=missionSteps.ordered(m.getMissionId()).stream().map(com.hsmibot.mission.entity.MissionStep::getErrorMessage)
