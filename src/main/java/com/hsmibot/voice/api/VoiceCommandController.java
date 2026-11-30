@@ -19,7 +19,7 @@ import java.security.Principal;
 @RestController
 @RequestMapping("/api/houses/{houseId}/voice-commands")
 @SecurityRequirement(name = "bearerAuth")
-@Tag(name = "Voice Commands", description = "OWNER của House hoặc System Administrator phân tích transcript và vị trí; bước này chưa dispatch lệnh xuống Robot.")
+@Tag(name = "Voice Commands", description = "OWNER của House hoặc System Administrator phân tích transcript; yêu cầu tạo/chạy Mission còn tuân theo quyền của Mission service.")
 public class VoiceCommandController {
     private final VoiceCommandService service;
     private final CurrentAccountResolver accounts;
@@ -30,13 +30,14 @@ public class VoiceCommandController {
     }
 
     @PostMapping
-    @Operation(operationId = "analyzeHouseVoiceCommand", summary = "Phân tích lệnh giọng nói của OWNER hoặc ADMIN")
+    @Operation(operationId = "analyzeHouseVoiceCommand", summary = "Phân tích lệnh giọng nói và tùy chọn tạo Mission theo quyền Mission")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Transcript không hợp lệ", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Thiếu hoặc hết hạn Bearer JWT", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "HOUSE_OWNER_REQUIRED cho USER; House không hoạt động hoặc tài khoản không hợp lệ", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "HOUSE_NOT_FOUND", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "ACTIVE_MAP_NOT_SET hoặc ROBOT_MAP_UNAVAILABLE", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "503", description = "ROBOT_EXECUTION_UNAVAILABLE khi execution layer chưa sẵn sàng", content = @Content(schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Kết quả phân tích transcript",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = VoiceCommandDtos.Response.class),
                             examples = @ExampleObject(value = "{\"data\":{\"status\":\"ACCEPTED\",\"intent\":\"PATROL_LOCATION\",\"resolvedTarget\":{\"id\":\"ENDPOINT:12\",\"name\":\"Phòng ngủ 1\",\"type\":\"ENDPOINT\"},\"message\":\"Đã nhận dạng lệnh và vị trí. Lệnh chưa được gửi xuống Robot.\",\"options\":[],\"executionState\":\"NOT_DISPATCHED\"}}")))

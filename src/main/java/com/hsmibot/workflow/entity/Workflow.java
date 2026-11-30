@@ -30,10 +30,13 @@ import lombok.Setter;
 public class Workflow extends AuditableEntity {
     /** Backend-owned source of Direct Goal Missions; never listed, edited, scheduled or used for user Missions. */
     public static final String SYSTEM_DIRECT_GOAL = "SYSTEM_DIRECT_GOAL";
+    /** Backend-owned one-step Workflow used by confirmed voice TTS Missions. */
+    public static final String SYSTEM_VOICE_TTS = "SYSTEM_VOICE_TTS";
     /** Backend-owned one-step DOCK after a non-stuck navigation failure; never listed or scheduled. */
     public static final String SYSTEM_RECOVERY_DOCK = "SYSTEM_RECOVERY_DOCK";
     public static boolean hidden(Workflow w) {
-        return w != null && (SYSTEM_DIRECT_GOAL.equals(w.getWorkflowType()) || SYSTEM_RECOVERY_DOCK.equals(w.getWorkflowType()));
+        return w != null && (SYSTEM_DIRECT_GOAL.equals(w.getWorkflowType()) || SYSTEM_RECOVERY_DOCK.equals(w.getWorkflowType())
+            || SYSTEM_VOICE_TTS.equals(w.getWorkflowType()));
     }
 
     @Id

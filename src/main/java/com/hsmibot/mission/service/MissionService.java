@@ -8,6 +8,12 @@ import com.hsmibot.mission.repository.*;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
 import com.hsmibot.mapping.repository.ZoneRepository;
+import com.hsmibot.workflow.dto.WorkflowDtos;
+import com.hsmibot.workflow.entity.DefinitionStatus;
+import com.hsmibot.workflow.entity.Workflow;
+import com.hsmibot.workflow.entity.WorkflowStatus;
+import com.hsmibot.workflow.entity.WorkflowTask;
+import com.hsmibot.workflow.entity.TaskStep;
 import org.springframework.data.domain.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -29,10 +35,13 @@ public class MissionService {
     private final com.hsmibot.workflow.repository.WorkflowRepository definitions;
     private final com.hsmibot.mission.execution.MissionExecutionService execution;
     private final tools.jackson.databind.json.JsonMapper json;
+    private final com.hsmibot.workflow.repository.WorkflowTaskRepository workflowTasks;
+    private final com.hsmibot.workflow.repository.TaskStepRepository workflowSteps;
     public MissionService(HouseAccess a,MissionRepository m,RobotRepository r,MissionEventRepository e,ZoneRepository z,Clock c,
       com.hsmibot.house.service.HousePolicyService p,com.hsmibot.workflow.service.WorkflowService w,
-      com.hsmibot.workflow.repository.WorkflowRepository d,com.hsmibot.mission.execution.MissionExecutionService x,tools.jackson.databind.json.JsonMapper j){
-      access=a;missions=m;robots=r;events=e;zones=z;clock=c;policies=p;workflows=w;definitions=d;execution=x;json=j;
+      com.hsmibot.workflow.repository.WorkflowRepository d,com.hsmibot.mission.execution.MissionExecutionService x,tools.jackson.databind.json.JsonMapper j,
+      com.hsmibot.workflow.repository.WorkflowTaskRepository wt,com.hsmibot.workflow.repository.TaskStepRepository ws){
+      access=a;missions=m;robots=r;events=e;zones=z;clock=c;policies=p;workflows=w;definitions=d;execution=x;json=j;workflowTasks=wt;workflowSteps=ws;
     }
     @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req){return create(accountId,houseId,req,null);}
     @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req,String requestKey){
@@ -62,6 +71,64 @@ public class MissionService {
           throw e;
       }
       execution.initialize(m,snapshot);return view(m);
+    }
+
+    /** Create and start a one-step TTS Mission through the normal Mission Executor and MQTT action handler. */
+    @Transactional
+    public MissionDtos.View createVoiceTts(Long accountId, Long houseId, Long robotId, String content) {
+      if(content==null||content.isBlank()||content.strip().length()>200)
+        throw error(400,"VOICE_TTS_CONTENT_INVALID","Nội dung phát phải có từ 1 đến 200 ký tự.");
+      access.lock(houseId);
+      var owner=access.owner(accountId,houseId);
+      Robot robot;
+      if(robotId==null){
+        var candidates=robots.findByHouseHouseIdOrderByRobotId(houseId);
+        if(candidates.size()!=1)throw error(409,"VOICE_TTS_ROBOT_SELECTION_REQUIRED","Cần chọn một Robot trong nhà để phát tiếng.");
+        robot=candidates.getFirst();robotId=robot.getRobotId();
+      }else robot=robots.findByRobotIdAndHouseHouseId(robotId,houseId)
+          .orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
+      robots.lock(robotId).orElseThrow();
+      var workflow=voiceTtsWorkflow(owner.getHouse(),owner.getAccount());
+      var task=workflowTasks.findByWorkflowWorkflowIdOrderBySequenceNo(workflow.getWorkflowId()).getFirst();
+      var definition=workflowSteps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(task.getWorkflowTaskId()).getFirst();
+      var stepView=new WorkflowDtos.StepView(definition.getTaskStepId(),definition.getStepName(),"EXECUTE_ACTION","PLAY_AUDIO",
+          definition.getDescription(),1,20,0,0,DefinitionStatus.ENABLED,
+          java.util.Map.of("schemaVersion",1,"mode","TTS","content",content.strip()),java.util.Map.of(),java.util.Map.of());
+      var taskView=new WorkflowDtos.TaskView(task.getWorkflowTaskId(),task.getTaskName(),task.getTaskType(),task.getDescription(),
+          1,true,DefinitionStatus.ENABLED,java.util.List.of(stepView));
+      var snapshot=new WorkflowDtos.WorkflowView(workflow.getWorkflowId(),houseId,workflow.getWorkflowKey(),workflow.getVersionNo(),null,
+          workflow.getWorkflowName(),workflow.getDescription(),workflow.getStatus(),false,java.util.Map.of(),null,null,
+          workflow.getCreatedAt(),workflow.getUpdatedAt(),java.util.List.of(taskView),null);
+      var mission=new Mission();mission.setRobot(robot);mission.setRequestedBy(owner.getAccount());mission.setWorkflow(workflow);
+      mission.setMissionName("Phát nội dung qua loa");mission.setTriggerType("VOICE_TTS");mission.setStatus("QUEUED");mission.setCreatedAt(now());
+      mission.setExecutionSnapshot(java.util.Map.of("workflow",snapshot));
+      try{missions.saveAndFlush(mission);}
+      catch(org.springframework.dao.DataIntegrityViolationException e){
+        if(String.valueOf(e.getMostSpecificCause().getMessage()).contains("uq_mission_active_robot"))
+          throw error(409,"ROBOT_BUSY","Robot đang có Mission chưa kết thúc.");
+        throw e;
+      }
+      execution.initialize(mission,snapshot);
+      execution.start(accountId,mission.getMissionId());
+      return execution.currentView(accountId,mission.getMissionId());
+    }
+
+    private Workflow voiceTtsWorkflow(com.hsmibot.house.entity.House house,com.hsmibot.account.entity.Account account){
+      var existing=definitions.findFirstByHouseHouseIdAndWorkflowTypeOrderByWorkflowIdAsc(house.getHouseId(),Workflow.SYSTEM_VOICE_TTS);
+      if(existing.isPresent())return existing.get();
+      var created=now();var workflow=new Workflow();workflow.setHouse(house);workflow.setWorkflowKey(java.util.UUID.randomUUID());workflow.setVersionNo(1);
+      workflow.setWorkflowName("Voice TTS (system)");workflow.setDescription("Backend-owned source for confirmed voice-to-speaker Mission.");
+      workflow.setWorkflowType(Workflow.SYSTEM_VOICE_TTS);workflow.setStatus(WorkflowStatus.ACTIVE);workflow.setTemplate(false);
+      workflow.setVariableContract(java.util.Map.of());workflow.setCreatedBy(account);workflow.setCreatedAt(created);
+      workflow=definitions.saveAndFlush(workflow);
+      var task=new WorkflowTask();task.setWorkflow(workflow);task.setTaskName("Voice TTS");task.setTaskType("SEQUENCE");task.setSequenceNo(1);
+      task.setRequired(true);task.setStatus(DefinitionStatus.ENABLED);task.setCreatedAt(created);task=workflowTasks.saveAndFlush(task);
+      var step=new TaskStep();step.setWorkflowTask(task);step.setSequenceNo(1);step.setStepName("Phát nội dung qua loa");
+      step.setStepType("EXECUTE_ACTION");step.setAction("PLAY_AUDIO");step.setStaticConfig(java.util.Map.of("schemaVersion",1,"mode","TTS","content","VOICE_TTS_DYNAMIC"));
+      step.setInputContract(java.util.Map.of());step.setOutputMapping(java.util.Map.of());step.setTimeoutSeconds(20);
+      step.setRetryCount(0);step.setRetryDelaySeconds(0);step.setStatus(DefinitionStatus.ENABLED);step.setCreatedAt(created);
+      workflowSteps.saveAndFlush(step);
+      return workflow;
     }
     @Transactional(readOnly=true)
     public Page<MissionDtos.View> list(Long accountId, Long houseId, String status, Long robotId, LocalDateTime from, LocalDateTime to, Pageable page) {
