@@ -182,7 +182,24 @@ public class MappingService {
  }
  @Transactional public MapView get(Long id,Long mapId){return view(map(id,mapId,false));}
  @Transactional public MapView rename(Long id,Long mapId,MapWrite b){var m=map(id,mapId,true);String before=configurations.fingerprint(m);m.setMapName(b.mapName());m.setUpdatedAt(now());configurations.changed(m,before);return view(maps.save(m));}
- @Transactional public byte[] image(Long id,Long mapId){return storage.read(map(id,mapId,false).getBundleKey(),"map.png");}
+ @Transactional public MapImage image(Long id,Long mapId,String ifNoneMatch){
+   // Always authorize before consulting the validator: a matching private ETag is not an access grant.
+   var m=map(id,mapId,false);
+   String etag="\""+storage.sha256(m.getBundleKey(),"map.png")+"\"";
+   if(matchesIfNoneMatch(ifNoneMatch,etag))return new MapImage(null,etag,true);
+   return new MapImage(storage.read(m.getBundleKey(),"map.png"),etag,false);
+ }
+ private static boolean matchesIfNoneMatch(String header,String etag){
+   if(header==null||header.isBlank())return false;
+   for(String candidate:header.split(",")){
+     String value=candidate.trim();
+     if("*".equals(value))return true;
+     if(value.startsWith("W/"))value=value.substring(2).trim();
+     if(etag.equals(value))return true;
+   }
+   return false;
+ }
+ public record MapImage(byte[] content,String etag,boolean notModified){}
  private Zone zone(RobotMap m,Long zid){
    positive(zid);return zones.findByMapMapIdAndZoneId(m.getMapId(),zid).orElseThrow(()->error(404,"ZONE_NOT_FOUND","Zone không thuộc Map."));
  }

@@ -46,6 +46,7 @@ public class MappingController {
  @Operation(operationId="getHouseMapImage",summary="Ảnh PNG riêng tư")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="File riêng tư",content=@Content(mediaType="image/png",schema=@Schema(type="string",format="binary"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="304",description="Nội dung khớp ETag; Backend đã xác thực quyền truy cập và không gửi lại bytes"),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="INVALID_REQUEST",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="INVALID_REQUEST",value="{\"code\":\"INVALID_REQUEST\",\"message\":\"ID phải là số dương.\",\"fieldErrors\":{}}")})),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="401",description="UNAUTHORIZED",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="UNAUTHORIZED",value="{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}")})),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="ACCOUNT_INACTIVE, EMAIL_NOT_VERIFIED, HOUSE_ACCESS_DENIED, ORIGIN_REJECTED",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="ACCOUNT_INACTIVE",value="{\"code\":\"ACCOUNT_INACTIVE\",\"message\":\"Tài khoản đã bị vô hiệu hóa.\",\"fieldErrors\":{}}"),@ExampleObject(name="EMAIL_NOT_VERIFIED",value="{\"code\":\"EMAIL_NOT_VERIFIED\",\"message\":\"Vui lòng xác minh email trước khi đăng nhập.\",\"fieldErrors\":{}}"),@ExampleObject(name="HOUSE_ACCESS_DENIED",value="{\"code\":\"HOUSE_ACCESS_DENIED\",\"message\":\"Bạn không có quyền truy cập nhà này.\",\"fieldErrors\":{}}"),@ExampleObject(name="ORIGIN_REJECTED",value="{\"code\":\"ORIGIN_REJECTED\",\"message\":\"Nguồn yêu cầu không được phép.\",\"fieldErrors\":{}}")})),
@@ -53,7 +54,14 @@ public class MappingController {
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="MAP_STORAGE_UNAVAILABLE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="MAP_STORAGE_UNAVAILABLE",value="{\"code\":\"MAP_STORAGE_UNAVAILABLE\",\"message\":\"Không đọc được file bản đồ.\",\"fieldErrors\":{}}")}))
  })
  @GetMapping(value="/image", produces="image/png")
- public ResponseEntity<byte[]> getHouseMapImage(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID Map; quyền OWNER/MEMBER được kiểm tra qua House chứa Map",example="10") @PathVariable Long mapId) {return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).header("Cache-Control","no-store").header("X-Content-Type-Options","nosniff").body(service.image(id(jwt),mapId));}
+ public ResponseEntity<byte[]> getHouseMapImage(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt, @Parameter(description="ID Map; quyền OWNER/MEMBER được kiểm tra qua House chứa Map",example="10") @PathVariable Long mapId, @RequestHeader(value=HttpHeaders.IF_NONE_MATCH,required=false) String ifNoneMatch) {
+  var image=service.image(id(jwt),mapId,ifNoneMatch);
+  var response=ResponseEntity.status(image.notModified()?HttpStatus.NOT_MODIFIED:HttpStatus.OK)
+    .header(HttpHeaders.CACHE_CONTROL,"private, no-cache")
+    .header(HttpHeaders.ETAG,image.etag())
+    .header("X-Content-Type-Options","nosniff");
+  return image.notModified()?response.build():response.contentType(MediaType.IMAGE_PNG).body(image.content());
+ }
  @Operation(operationId="exportHouseMapConfiguration",summary="Export cấu hình robot")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="File riêng tư",content=@Content(mediaType="application/zip",schema=@Schema(type="string",format="binary"))),
