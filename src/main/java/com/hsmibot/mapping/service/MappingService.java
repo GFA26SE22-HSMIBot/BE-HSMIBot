@@ -53,16 +53,38 @@ public class MappingService {
      "/api/maps/"+m.getMapId()+"/image",activeMaps.imageSha256(m));
  }
  private HouseMapView view(RobotMap m,com.hsmibot.house.entity.House h){
+   return view(m,h,new MapCounts(
+     scalar("select count(*) from zone where map_id=?",m.getMapId()),
+     scalar("select count(*) from endpoint where map_id=?",m.getMapId()),
+     scalar("select count(*) from endpoint_group where map_id=?",m.getMapId())));
+ }
+ private HouseMapView view(RobotMap m,com.hsmibot.house.entity.House h,MapCounts counts){
    var v=view(m);long id=m.getMapId();
    return new HouseMapView(v.mapId(),v.houseId(),v.mapName(),v.robotMapKey(),v.frameId(),v.status(),v.resolution(),v.originX(),v.originY(),
      v.originYaw(),v.width(),v.height(),v.imageUrl(),v.imageSha256(),Objects.equals(h.getActiveMapId(),id),Objects.equals(h.getPreviousActiveMapId(),id),
-     scalar("select count(*) from zone where map_id=?",id),scalar("select count(*) from endpoint where map_id=?",id),
-     scalar("select count(*) from endpoint_group where map_id=?",id));
+     counts.zoneCount(),counts.endpointCount(),counts.groupCount());
+ }
+ private record MapCounts(long zoneCount,long endpointCount,long groupCount) {}
+ private Map<Long,MapCounts> countsByMap(List<Long> mapIds){
+   if(mapIds.isEmpty())return Map.of();
+   String ids=String.join(",",Collections.nCopies(mapIds.size(),"?"));
+   String sql="select map_id,sum(zone_count) zone_count,sum(endpoint_count) endpoint_count,sum(group_count) group_count from ("
+     +"select map_id,count(*) zone_count,0 endpoint_count,0 group_count from zone where map_id in ("+ids+") group by map_id union all "
+     +"select map_id,0 zone_count,count(*) endpoint_count,0 group_count from endpoint where map_id in ("+ids+") group by map_id union all "
+     +"select map_id,0 zone_count,0 endpoint_count,count(*) group_count from endpoint_group where map_id in ("+ids+") group by map_id"
+     +") map_counts group by map_id";
+   List<Object> args=new ArrayList<>(mapIds.size()*3);args.addAll(mapIds);args.addAll(mapIds);args.addAll(mapIds);
+   org.springframework.jdbc.core.RowMapper<Map.Entry<Long,MapCounts>> mapper=(rs,row)->Map.entry(rs.getLong("map_id"),new MapCounts(
+     rs.getLong("zone_count"),rs.getLong("endpoint_count"),rs.getLong("group_count")));
+   return jdbc.query(sql,mapper,args.toArray())
+     .stream().collect(java.util.stream.Collectors.toMap(Map.Entry::getKey,Map.Entry::getValue));
  }
  /** Every Map of the House, oldest first; selecting one for viewing never changes the Active Map. */
  @Transactional public List<HouseMapView> list(Long id,Long hid){
    var h=access.lock(hid);access.member(id,hid);
-   return maps.findByHouseHouseIdOrderByMapId(hid).stream().map(m->view(m,h)).toList();
+   var rows=maps.findByHouseHouseIdOrderByMapId(hid);
+   var counts=countsByMap(rows.stream().map(RobotMap::getMapId).toList());
+   return rows.stream().map(m->view(m,h,counts.getOrDefault(m.getMapId(),new MapCounts(0,0,0)))).toList();
  }
  @Transactional public HouseMapView active(Long id,Long hid){
    var h=access.lock(hid);access.member(id,hid);
@@ -196,9 +218,9 @@ public class MappingService {
    return new MapDependencies(mapId,zone,activeZone,endpoint,activeEndpoint,group,activeGroup,robot,activeMission,history,List.copyOf(refs),workflow);
  }
  private void lockMapReferences(Long mapId){
-   jdbc.query("select map_id from map where map_id=? for update",rs->{while(rs.next()){}},mapId);
-   jdbc.query("select r.robot_id from robot r join house h on h.house_id=r.house_id where h.active_map_id=? for update of r",rs->{while(rs.next()){}},mapId);
-   jdbc.query("select mi.mission_id from mission mi join robot r on r.robot_id=mi.robot_id join house h on h.house_id=r.house_id left join workflow w on w.workflow_id=mi.workflow_id where (w.map_id=? or h.active_map_id=?) for update of mi",rs->{while(rs.next()){}},mapId,mapId);
+   jdbc.query("select map_id from map where map_id=? for update",(org.springframework.jdbc.core.RowCallbackHandler)rs->{while(rs.next()){}},mapId);
+   jdbc.query("select r.robot_id from robot r join house h on h.house_id=r.house_id where h.active_map_id=? for update of r",(org.springframework.jdbc.core.RowCallbackHandler)rs->{while(rs.next()){}},mapId);
+   jdbc.query("select mi.mission_id from mission mi join robot r on r.robot_id=mi.robot_id join house h on h.house_id=r.house_id left join workflow w on w.workflow_id=mi.workflow_id where (w.map_id=? or h.active_map_id=?) for update of mi",(org.springframework.jdbc.core.RowCallbackHandler)rs->{while(rs.next()){}},mapId,mapId);
  }
  private long scalar(String sql,Object... values){Long n=jdbc.queryForObject(sql,Long.class,values);return n==null?0:n;}
  private com.hsmibot.common.api.ApiException mapInUse(String code,String message,MapDependencies d){

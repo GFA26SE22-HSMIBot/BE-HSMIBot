@@ -206,12 +206,12 @@ public class AlertService {
 
     private Map<Long, List<AlertSeverityHistoryItem>> loadSeverityHistoryMap(List<Long> alertIds) {
         if (severityHistory == null || alertIds == null || alertIds.isEmpty()) return Map.of();
-        Map<Long, List<AlertSeverityHistoryItem>> out = new java.util.HashMap<>();
-        for (Long id : alertIds) {
-            List<AlertSeverityHistoryItem> rows = loadSeverityHistory(id);
-            if (!rows.isEmpty()) out.put(id, rows);
-        }
-        return out;
+        return severityHistory.findAllForAlerts(alertIds).stream()
+                .collect(Collectors.groupingBy(
+                        row -> row.getAlert().getAlertId(),
+                        java.util.LinkedHashMap::new,
+                        Collectors.mapping(AlertSeverityHistoryItem::from, Collectors.toList())
+                ));
     }
 
     private Long houseId(com.hsmibot.alert.entity.Alert alert) {
