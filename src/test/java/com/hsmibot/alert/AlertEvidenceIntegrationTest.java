@@ -6,9 +6,11 @@ import com.hsmibot.account.repository.AccountRepository;
 import com.hsmibot.alert.api.AlertResponse;
 import com.hsmibot.alert.entity.Alert;
 import com.hsmibot.alert.entity.AlertEvidence;
+import com.hsmibot.alert.entity.AlertSeverityHistory;
 import com.hsmibot.alert.repository.AlertEvidenceRepository;
 import com.hsmibot.alert.repository.AlertRecipientRepository;
 import com.hsmibot.alert.repository.AlertRepository;
+import com.hsmibot.alert.repository.AlertSeverityHistoryRepository;
 import com.hsmibot.alert.service.AlertDistributionService;
 import com.hsmibot.alert.service.AlertService;
 import com.hsmibot.house.entity.House;
@@ -58,6 +60,7 @@ class AlertEvidenceIntegrationTest {
     @Autowired AlertRepository alerts;
     @Autowired AlertRecipientRepository recipients;
     @Autowired AlertEvidenceRepository evidenceRepo;
+    @Autowired AlertSeverityHistoryRepository severityHistoryRepo;
     @Autowired MediaRepository mediaRepo;
     @Autowired AlertDistributionService distributionService;
     @Autowired AlertService alertService;
@@ -176,6 +179,30 @@ class AlertEvidenceIntegrationTest {
         Long alertId = dispatch.alertId();
         AlertResponse resp = alertService.get(ownerId, alertId);
         assertThat(resp.evidence()).isEmpty();
+    }
+
+    @Test
+    void listLoadsSeverityHistoryForAllAlertsInThePage() {
+        var first = distributionService.distributeRobotAlert(ownerId, robot, "FIRE", "HIGH",
+                "Alert history 1", "Message", "ROBOT", "history-1-" + System.nanoTime(), List.of());
+        var second = distributionService.distributeRobotAlert(ownerId, robot, "SMOKE", "WARNING",
+                "Alert history 2", "Message", "ROBOT", "history-2-" + System.nanoTime(), List.of());
+        for (Long alertId : List.of(first.alertId(), second.alertId())) {
+            var history = new AlertSeverityHistory();
+            history.setAlert(alerts.findById(alertId).orElseThrow());
+            history.setPreviousSeverity("INFO");
+            history.setNewSeverity("HIGH");
+            history.setReason("Integration test");
+            history.setChangedAt(Instant.now());
+            severityHistoryRepo.save(history);
+        }
+
+        var page = alertService.list(ownerId, houseId, null, null, null, null, null, null, PageRequest.of(0, 10));
+
+        assertThat(page.getContent()).filteredOn(alert -> alert.id().equals(first.alertId())).singleElement()
+                .satisfies(alert -> assertThat(alert.severityHistory()).hasSize(1));
+        assertThat(page.getContent()).filteredOn(alert -> alert.id().equals(second.alertId())).singleElement()
+                .satisfies(alert -> assertThat(alert.severityHistory()).hasSize(1));
     }
 
     @Test
