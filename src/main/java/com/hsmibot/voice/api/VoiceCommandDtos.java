@@ -15,15 +15,19 @@ public final class VoiceCommandDtos {
             @NotBlank @Size(max = 1000) @Schema(description = "Câu lệnh đã nhận dạng", example = "tuần tra phòng ngủ số một") String transcript,
             @Schema(description = "Xác nhận yêu cầu cần xác nhận", example = "false") boolean confirmed,
             @Size(max = 80) @Schema(description = "ID lựa chọn trả về trong lần phân tích trước") String selectedOptionId,
+            @Size(max = 12) @Schema(description = "Danh sách vị trí đã chọn theo thứ tự thực hiện") List<@Size(max = 80) String> selectedOptionIds,
             @Positive @Schema(description = "Robot đích trong House; cần có cùng workflowId để tạo và bắt đầu Mission", example = "7") Long robotId,
             @Positive @Schema(description = "Workflow ACTIVE cần chạy cho lệnh đã phân tích", example = "12") Long workflowId,
             @Size(max = 200) @Schema(description = "Nội dung OWNER xác nhận để Robot đọc qua loa (TTS)", example = "Xin chào, tôi đang tuần tra.") String speechText
     ) {
         public Request(String transcript, boolean confirmed, String selectedOptionId) {
-            this(transcript, confirmed, selectedOptionId, null, null, null);
+            this(transcript, confirmed, selectedOptionId, null, null, null, null);
         }
         public Request(String transcript, boolean confirmed, String selectedOptionId, Long robotId, Long workflowId) {
-            this(transcript, confirmed, selectedOptionId, robotId, workflowId, null);
+            this(transcript, confirmed, selectedOptionId, null, robotId, workflowId, null);
+        }
+        public Request(String transcript, boolean confirmed, String selectedOptionId, Long robotId, Long workflowId, String speechText) {
+            this(transcript, confirmed, selectedOptionId, null, robotId, workflowId, speechText);
         }
     }
 
@@ -41,5 +45,7 @@ public final class VoiceCommandDtos {
     ) {}
 
     public record ResolvedTarget(String id, String name, String type) {}
-    public record Option(String id, String label, String type) {}
+    public record Option(String id, String label, String type, String parentZoneId, String parentZoneLabel) {
+        public Option(String id, String label, String type) { this(id, label, type, null, null); }
+    }
 }

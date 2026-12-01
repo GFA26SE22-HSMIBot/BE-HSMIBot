@@ -86,6 +86,19 @@ public class VoiceCommandService {
 
         RobotMap activeMap = activeMap(houseId);
         List<Target> targets = targets(activeMap.getMapId());
+        List<String> selectedIds = request.selectedOptionIds();
+        if (selectedIds != null && !selectedIds.isEmpty()) {
+            if (selectedIds.size() > 12 || selectedIds.stream().distinct().count() != selectedIds.size()) {
+                return response("NEEDS_CLARIFICATION", intent, null,
+                        "Vui lòng chọn tối đa 12 vị trí khác nhau.", options(targets));
+            }
+            List<Target> selectedTargets = selectedIds.stream().map(id -> selectedTarget(id, targets)).toList();
+            if (selectedTargets.stream().anyMatch(java.util.Objects::isNull)) {
+                return response("NEEDS_CLARIFICATION", intent, null,
+                        "Một số lựa chọn không còn hợp lệ trên bản đồ đang dùng. Vui lòng chọn lại.", options(targets));
+            }
+            return continueWithTargets(accountId, houseId, request, intent, selectedTargets, activeMap, targets);
+        }
         Target selected = selectedTarget(request.selectedOptionId(), targets);
         if (request.selectedOptionId() != null && selected == null) {
             return response("NEEDS_CLARIFICATION", intent, null,
@@ -137,7 +150,25 @@ public class VoiceCommandService {
     }
 
     private List<VoiceCommandDtos.Option> options(List<Target> targets) {
-        return targets.stream().limit(12).map(t -> new VoiceCommandDtos.Option(optionId(t), t.name(), t.type())).toList();
+        java.util.LinkedHashMap<String, Target> ordered = new java.util.LinkedHashMap<>();
+        for (Target t : targets) {
+            if ("ENDPOINT".equals(t.type()) && t.zoneId() != null) {
+                Zone zone = zones.findById(t.zoneId()).orElse(null);
+                if (zone != null && "ACTIVE".equals(zone.getStatus())) {
+                    Target parent = new Target("ZONE", zone.getZoneId(), zone.getZoneName(), zone.getZoneKey(), null);
+                    ordered.putIfAbsent(optionId(parent), parent);
+                }
+            }
+            ordered.putIfAbsent(optionId(t), t);
+        }
+        return ordered.values().stream().map(t -> {
+            if ("ENDPOINT".equals(t.type()) && t.zoneId() != null) {
+                Zone zone = zones.findById(t.zoneId()).orElse(null);
+                if (zone != null) return new VoiceCommandDtos.Option(optionId(t), t.name(), t.type(),
+                        "ZONE:" + zone.getZoneId(), zone.getZoneName());
+            }
+            return new VoiceCommandDtos.Option(optionId(t), t.name(), t.type());
+        }).toList();
     }
 
     private VoiceCommandDtos.ResolvedTarget view(Target target) {
@@ -174,9 +205,72 @@ public class VoiceCommandService {
             if (endpointsInZone.isEmpty()) return response("REJECTED", intent, view(target),
                     "Khu vực này chưa có điểm đến để Robot di chuyển tới.", List.of());
             return response("NEEDS_CLARIFICATION", intent, view(target),
-                    "Hãy chọn một điểm đến cụ thể trong khu vực này để Robot di chuyển.", options(endpointsInZone));
+                    "Chọn khu vực để đi qua tất cả điểm, hoặc chọn nhiều điểm cụ thể.",
+                    options(java.util.stream.Stream.concat(java.util.stream.Stream.of(target), endpointsInZone.stream()).toList()));
         }
         return accepted(accountId, houseId, request, intent, target, activeMap);
+    }
+
+    private VoiceCommandDtos.Response continueWithTargets(Long accountId, Long houseId, VoiceCommandDtos.Request request,
+            String intent, List<Target> selected, RobotMap activeMap, List<Target> allTargets) {
+        java.util.LinkedHashMap<String, Target> executable = new java.util.LinkedHashMap<>();
+        for (Target target : selected) {
+            if ("PATROL_LOCATION".equals(intent)) {
+                Target zone = "ZONE".equals(target.type()) ? target : allTargets.stream()
+                        .filter(t -> "ZONE".equals(t.type()) && target.zoneId() != null && target.zoneId().equals(t.id()))
+                        .findFirst().orElse(null);
+                if (zone == null) return response("REJECTED", intent, view(target),
+                        "Điểm đã chọn chưa thuộc khu vực tuần tra đang hoạt động.", List.of());
+                executable.putIfAbsent(optionId(zone), zone);
+            } else if ("ZONE".equals(target.type())) {
+                allTargets.stream().filter(t -> "ENDPOINT".equals(t.type()) && target.id().equals(t.zoneId()))
+                        .forEach(endpoint -> executable.putIfAbsent(optionId(endpoint), endpoint));
+            } else {
+                executable.putIfAbsent(optionId(target), target);
+            }
+        }
+        if (executable.isEmpty()) return response("REJECTED", intent, null,
+                "Khu vực đã chọn chưa có điểm đang hoạt động.", List.of());
+        List<Target> resolved = List.copyOf(executable.values());
+        if (resolved.size() > 12) return response("NEEDS_CLARIFICATION", intent, null,
+                "Lựa chọn khu vực có hơn 12 điểm. Hãy chọn tối đa 12 điểm cụ thể.", options(resolved));
+        if (request.workflowId() != null) {
+            if (resolved.size() != 1) return response("REJECTED", intent, null,
+                    "Quy trình có sẵn chỉ hỗ trợ một vị trí cho yêu cầu này.", List.of());
+            return continueWithTarget(accountId, houseId, request, intent, resolved.getFirst(), activeMap, allTargets);
+        }
+        return acceptedMultiple(accountId, houseId, request, intent, resolved, activeMap);
+    }
+
+    private VoiceCommandDtos.Response acceptedMultiple(Long accountId, Long houseId, VoiceCommandDtos.Request request,
+            String intent, List<Target> targets, RobotMap activeMap) {
+        var robotOptions = missions.voiceRobotOptions(houseId);
+        if (request.robotId() == null && robotOptions.isEmpty())
+            return response("REJECTED", intent, null, "Nhà này chưa có Robot để thực hiện nhiệm vụ.", List.of());
+        if (request.robotId() == null && robotOptions.size() > 1)
+            return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", intent, null,
+                    "Hãy chọn Robot sẽ thực hiện lộ trình đã chọn.", robotOptions.stream()
+                    .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
+                    NOT_DISPATCHED, null, null, null);
+
+        List<MissionService.VoiceMissionTarget> missionTargets = new ArrayList<>();
+        for (Target target : targets) {
+            if ("PATROL_LOCATION".equals(intent)) {
+                Target zone = "ZONE".equals(target.type()) ? target : zones.findById(target.zoneId()).map(z ->
+                        new Target("ZONE", z.getZoneId(), z.getZoneName(), z.getZoneKey(), null)).orElse(null);
+                if (zone == null) return response("REJECTED", intent, view(target),
+                        "Không tìm thấy khu vực tuần tra của điểm đã chọn.", List.of());
+                missionTargets.add(new MissionService.VoiceMissionTarget(zone.name(), null, zone.key()));
+            } else {
+                if (!"ENDPOINT".equals(target.type())) return response("REJECTED", intent, view(target),
+                        "Lộ trình di chuyển cần các điểm đến cụ thể.", List.of());
+                missionTargets.add(new MissionService.VoiceMissionTarget(target.name(), target.key(), null));
+            }
+        }
+        var mission = missions.createVoiceMission(accountId, houseId, request.robotId(), activeMap, intent, missionTargets);
+        return new VoiceCommandDtos.Response("ACCEPTED", intent, null,
+                "Đã tạo một quy trình và Mission gồm " + missionTargets.size() + " vị trí theo thứ tự đã chọn, rồi gửi Robot thực thi.",
+                List.of(), mission.status(), mission.id(), mission.status(), null);
     }
 
     private VoiceCommandDtos.Response accepted(Long accountId, Long houseId, VoiceCommandDtos.Request request,

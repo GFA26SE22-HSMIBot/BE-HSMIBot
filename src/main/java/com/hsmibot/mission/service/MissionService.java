@@ -87,67 +87,92 @@ public class MissionService {
     public MissionDtos.View createVoiceMission(Long accountId, Long houseId, Long robotId,
         com.hsmibot.mapping.entity.RobotMap map, String intent, String targetName,
         String endpointKey, String zoneKey) {
+      return createVoiceMission(accountId, houseId, robotId, map, intent,
+          java.util.List.of(new VoiceMissionTarget(targetName, endpointKey, zoneKey)));
+    }
+
+    public record VoiceMissionTarget(String name, String endpointKey, String zoneKey) {}
+
+    /** Create one ordered Workflow/Mission containing all voice-selected locations. */
+    @Transactional
+    public MissionDtos.View createVoiceMission(Long accountId, Long houseId, Long robotId,
+        com.hsmibot.mapping.entity.RobotMap map, String intent, java.util.List<VoiceMissionTarget> targets) {
+      if (targets == null || targets.isEmpty() || targets.size() > 12)
+        throw error(400, "VOICE_TARGETS_INVALID", "C\u1EA7n ch\u1ECDn t\u1EEB 1 \u0111\u1EBFn 12 v\u1ECB tr\u00ED.");
       access.lock(houseId);
       var owner=access.owner(accountId,houseId);
       Robot robot;
       if(robotId==null){
         var candidates=robots.findByHouseHouseIdOrderByRobotId(houseId);
-        if(candidates.size()!=1)throw error(409,"VOICE_MISSION_ROBOT_SELECTION_REQUIRED","Hãy chọn Robot thuộc nhà này.");
+        if(candidates.size()!=1)throw error(409,"VOICE_MISSION_ROBOT_SELECTION_REQUIRED","H\u00E3y ch\u1ECDn Robot thu\u1ED9c nh\u00E0 n\u00E0y.");
         robot=candidates.getFirst();robotId=robot.getRobotId();
       }else robot=robots.findByRobotIdAndHouseHouseId(robotId,houseId)
-          .orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot không thuộc nhà này."));
+          .orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot kh\u00F4ng thu\u1ED9c nh\u00E0 n\u00E0y."));
       robots.lock(robotId).orElseThrow();
       if(map==null||map.getHouse()==null||!houseId.equals(map.getHouse().getHouseId()))
-        throw error(409,"ACTIVE_MAP_NOT_SET","Cần có bản đồ đang hoạt động và sẵn sàng để tạo quy trình từ lệnh thoại.");
+        throw error(409,"ACTIVE_MAP_NOT_SET","C\u1EA7n c\u00F3 b\u1EA3n \u0111\u1ED3 \u0111ang ho\u1EA1t \u0111\u1ED9ng v\u00E0 s\u1EB5n s\u00E0ng \u0111\u1EC3 t\u1EA1o quy tr\u00ECnh t\u1EEB l\u1EC7nh tho\u1EA1i.");
 
       boolean patrol="PATROL_LOCATION".equals(intent);
       String action=patrol?"PATROL_ZONE":"MOVE_TO_POINT";
-      String stepName=(patrol?"Tuần tra ":"Di chuyển đến ")+targetName;
-      var config=new java.util.LinkedHashMap<String,Object>();
-      config.put("schemaVersion",1);
-      if(patrol){
-        if(zoneKey==null||zoneKey.isBlank())throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","Vị trí tuần tra phải thuộc một khu vực đang hoạt động.");
-        config.put("zoneKey",zoneKey);
-        config.put("maxSpeed",0.1);
-      }else{
-        if(endpointKey==null||endpointKey.isBlank())throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","Điều hướng cần một điểm đến cụ thể.");
-        config.put("endpointKey",endpointKey);
-        // Stay within the robot's 0.20 m/s contract; its 0.4 slowdown zone then remains above wheel deadband.
-        config.put("maxSpeed",0.2);
+      var names=new java.util.ArrayList<String>();
+      var configs=new java.util.ArrayList<java.util.Map<String,Object>>();
+      for (var target : targets) {
+        String stepName=(patrol?"Tu\u1EA7n tra ":"Di chuy\u1EC3n \u0111\u1EBFn ")+target.name();
+        var config=new java.util.LinkedHashMap<String,Object>();
+        config.put("schemaVersion",1);
+        if(patrol){
+          if(target.zoneKey()==null||target.zoneKey().isBlank())
+            throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","V\u1ECB tr\u00ED tu\u1EA7n tra ph\u1EA3i thu\u1ED9c m\u1ED9t khu v\u1EF1c \u0111ang ho\u1EA1t \u0111\u1ED9ng.");
+          config.put("zoneKey",target.zoneKey());
+          config.put("maxSpeed",0.1);
+        }else{
+          if(target.endpointKey()==null||target.endpointKey().isBlank())
+            throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","\u0110i\u1EC1u h\u01B0\u1EDBng c\u1EA7n m\u1ED9t \u0111i\u1EC3m \u0111\u1EBFn c\u1EE5 th\u1EC3.");
+          config.put("endpointKey",target.endpointKey());
+          config.put("maxSpeed",0.2);
+        }
+        names.add(stepName);
+        configs.add(config);
       }
-
+      String taskName=(patrol?"Tu\u1EA7n tra: ":"Di chuy\u1EC3n theo l\u1ED9 tr\u00ECnh: ")+
+          targets.stream().map(VoiceMissionTarget::name).collect(java.util.stream.Collectors.joining(" \u2192 "));
       var created=now();
       var workflow=new Workflow();workflow.setHouse(owner.getHouse());workflow.setMap(map);
       workflow.setWorkflowKey(java.util.UUID.randomUUID());workflow.setVersionNo(1);
-      workflow.setWorkflowName((patrol?"Quy trình tuần tra - ":"Quy trình di chuyển - ")+targetName);
+      workflow.setWorkflowName((patrol?"Quy tr\u00ECnh tu\u1EA7n tra - ":"Quy tr\u00ECnh di chuy\u1EC3n - ")+
+          String.join(", ",targets.stream().map(VoiceMissionTarget::name).toList()));
       if(workflow.getWorkflowName().length()>180)workflow.setWorkflowName(workflow.getWorkflowName().substring(0,180));
-      workflow.setDescription("Quy trình do hệ thống tự động tạo từ lệnh thoại.");
+      workflow.setDescription("Quy tr\u00ECnh do h\u1EC7 th\u1ED1ng t\u1EF1 \u0111\u1ED9ng t\u1EA1o t\u1EEB l\u1EC7nh tho\u1EA1i.");
       workflow.setWorkflowType(Workflow.SYSTEM_VOICE_COMMAND);workflow.setStatus(WorkflowStatus.ACTIVE);workflow.setTemplate(false);
       workflow.setVariableContract(java.util.Map.of());workflow.setCreatedBy(owner.getAccount());workflow.setCreatedAt(created);
       workflow=definitions.saveAndFlush(workflow);
-      var task=new WorkflowTask();task.setWorkflow(workflow);task.setTaskName(stepName);task.setTaskType("SEQUENCE");
+      var task=new WorkflowTask();task.setWorkflow(workflow);task.setTaskName(taskName);task.setTaskType("SEQUENCE");
       task.setSequenceNo(1);task.setRequired(true);task.setStatus(DefinitionStatus.ENABLED);task.setCreatedAt(created);
       task=workflowTasks.saveAndFlush(task);
-      var step=new TaskStep();step.setWorkflowTask(task);step.setSequenceNo(1);step.setStepName(stepName);
-      step.setStepType("NAVIGATE");step.setAction(action);step.setDescription("Bước được tự động tạo từ lệnh thoại.");
-      step.setStaticConfig(config);step.setInputContract(java.util.Map.of());step.setOutputMapping(java.util.Map.of());
-      step.setTimeoutSeconds(patrol?90:600);step.setRetryCount(0);step.setRetryDelaySeconds(0);
-      step.setStatus(DefinitionStatus.ENABLED);step.setCreatedAt(created);step=workflowSteps.saveAndFlush(step);
-
-      var stepView=new WorkflowDtos.StepView(step.getTaskStepId(),stepName,"NAVIGATE",action,step.getDescription(),1,
-          step.getTimeoutSeconds(),0,0,DefinitionStatus.ENABLED,config,java.util.Map.of(),java.util.Map.of());
+      var stepViews=new java.util.ArrayList<WorkflowDtos.StepView>();
+      for (int index=0; index<targets.size(); index++) {
+        String stepName=names.get(index);
+        var config=configs.get(index);
+        var step=new TaskStep();step.setWorkflowTask(task);step.setSequenceNo(index+1);step.setStepName(stepName);
+        step.setStepType("NAVIGATE");step.setAction(action);step.setDescription("B\u01B0\u1EDBc \u0111\u01B0\u1EE3c t\u1EF1 \u0111\u1ED9ng t\u1EA1o t\u1EEB l\u1EC7nh tho\u1EA1i.");
+        step.setStaticConfig(config);step.setInputContract(java.util.Map.of());step.setOutputMapping(java.util.Map.of());
+        step.setTimeoutSeconds(patrol?90:600);step.setRetryCount(0);step.setRetryDelaySeconds(0);
+        step.setStatus(DefinitionStatus.ENABLED);step.setCreatedAt(created);step=workflowSteps.saveAndFlush(step);
+        stepViews.add(new WorkflowDtos.StepView(step.getTaskStepId(),stepName,"NAVIGATE",action,step.getDescription(),
+            index+1,step.getTimeoutSeconds(),0,0,DefinitionStatus.ENABLED,config,java.util.Map.of(),java.util.Map.of()));
+      }
       var taskView=new WorkflowDtos.TaskView(task.getWorkflowTaskId(),task.getTaskName(),task.getTaskType(),null,1,true,
-          DefinitionStatus.ENABLED,java.util.List.of(stepView));
+          DefinitionStatus.ENABLED,stepViews);
       var snapshot=new WorkflowDtos.WorkflowView(workflow.getWorkflowId(),houseId,workflow.getWorkflowKey(),1,null,
           workflow.getWorkflowName(),workflow.getDescription(),WorkflowStatus.ACTIVE,false,java.util.Map.of(),
           accountId,null,workflow.getCreatedAt(),workflow.getUpdatedAt(),java.util.List.of(taskView),map.getMapId());
       var mission=new Mission();mission.setRobot(robot);mission.setRequestedBy(owner.getAccount());mission.setWorkflow(workflow);
-      mission.setMissionName(stepName);mission.setTriggerType("VOICE_COMMAND");mission.setStatus("QUEUED");mission.setCreatedAt(created);
+      mission.setMissionName(taskName);mission.setTriggerType("VOICE_COMMAND");mission.setStatus("QUEUED");mission.setCreatedAt(created);
       mission.setExecutionSnapshot(java.util.Map.of("workflow",snapshot));
       try{missions.saveAndFlush(mission);}
       catch(org.springframework.dao.DataIntegrityViolationException e){
         if(String.valueOf(e.getMostSpecificCause().getMessage()).contains("uq_mission_active_robot"))
-          throw error(409,"ROBOT_BUSY","Robot đang có một nhiệm vụ chưa hoàn tất.");
+          throw error(409,"ROBOT_BUSY","Robot \u0111ang c\u00F3 m\u1ED9t nhi\u1EC7m v\u1EE5 ch\u01B0a ho\u00E0n t\u1EA5t.");
         throw e;
       }
       execution.initialize(mission,snapshot);
