@@ -92,35 +92,36 @@ public class MissionService {
       Robot robot;
       if(robotId==null){
         var candidates=robots.findByHouseHouseIdOrderByRobotId(houseId);
-        if(candidates.size()!=1)throw error(409,"VOICE_MISSION_ROBOT_SELECTION_REQUIRED","Select a Robot in this House.");
+        if(candidates.size()!=1)throw error(409,"VOICE_MISSION_ROBOT_SELECTION_REQUIRED","Hãy chọn Robot thuộc nhà này.");
         robot=candidates.getFirst();robotId=robot.getRobotId();
       }else robot=robots.findByRobotIdAndHouseHouseId(robotId,houseId)
-          .orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot does not belong to this House."));
+          .orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot không thuộc nhà này."));
       robots.lock(robotId).orElseThrow();
       if(map==null||map.getHouse()==null||!houseId.equals(map.getHouse().getHouseId()))
-        throw error(409,"ACTIVE_MAP_NOT_SET","A ready active map is required for a voice Workflow.");
+        throw error(409,"ACTIVE_MAP_NOT_SET","Cần có bản đồ đang hoạt động và sẵn sàng để tạo quy trình từ lệnh thoại.");
 
       boolean patrol="PATROL_LOCATION".equals(intent);
       String action=patrol?"PATROL_ZONE":"MOVE_TO_POINT";
-      String stepName=(patrol?"Voice patrol ":"Voice navigation to ")+targetName;
+      String stepName=(patrol?"Tuần tra ":"Di chuyển đến ")+targetName;
       var config=new java.util.LinkedHashMap<String,Object>();
       config.put("schemaVersion",1);
       if(patrol){
-        if(zoneKey==null||zoneKey.isBlank())throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","Patrol target must belong to an active Zone.");
+        if(zoneKey==null||zoneKey.isBlank())throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","Vị trí tuần tra phải thuộc một khu vực đang hoạt động.");
         config.put("zoneKey",zoneKey);
         config.put("maxSpeed",0.1);
       }else{
-        if(endpointKey==null||endpointKey.isBlank())throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","Navigation requires a specific Endpoint.");
+        if(endpointKey==null||endpointKey.isBlank())throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","Điều hướng cần một điểm đến cụ thể.");
         config.put("endpointKey",endpointKey);
-        config.put("maxSpeed",0.1);
+        // Stay within the robot's 0.20 m/s contract; its 0.4 slowdown zone then remains above wheel deadband.
+        config.put("maxSpeed",0.2);
       }
 
       var created=now();
       var workflow=new Workflow();workflow.setHouse(owner.getHouse());workflow.setMap(map);
       workflow.setWorkflowKey(java.util.UUID.randomUUID());workflow.setVersionNo(1);
-      workflow.setWorkflowName((patrol?"Voice patrol - ":"Voice navigation - ")+targetName);
+      workflow.setWorkflowName((patrol?"Quy trình tuần tra - ":"Quy trình di chuyển - ")+targetName);
       if(workflow.getWorkflowName().length()>180)workflow.setWorkflowName(workflow.getWorkflowName().substring(0,180));
-      workflow.setDescription("Generated automatically for a voice command; system managed.");
+      workflow.setDescription("Quy trình do hệ thống tự động tạo từ lệnh thoại.");
       workflow.setWorkflowType(Workflow.SYSTEM_VOICE_COMMAND);workflow.setStatus(WorkflowStatus.ACTIVE);workflow.setTemplate(false);
       workflow.setVariableContract(java.util.Map.of());workflow.setCreatedBy(owner.getAccount());workflow.setCreatedAt(created);
       workflow=definitions.saveAndFlush(workflow);
@@ -128,7 +129,7 @@ public class MissionService {
       task.setSequenceNo(1);task.setRequired(true);task.setStatus(DefinitionStatus.ENABLED);task.setCreatedAt(created);
       task=workflowTasks.saveAndFlush(task);
       var step=new TaskStep();step.setWorkflowTask(task);step.setSequenceNo(1);step.setStepName(stepName);
-      step.setStepType("NAVIGATE");step.setAction(action);step.setDescription("Generated from a voice command.");
+      step.setStepType("NAVIGATE");step.setAction(action);step.setDescription("Bước được tự động tạo từ lệnh thoại.");
       step.setStaticConfig(config);step.setInputContract(java.util.Map.of());step.setOutputMapping(java.util.Map.of());
       step.setTimeoutSeconds(patrol?90:600);step.setRetryCount(0);step.setRetryDelaySeconds(0);
       step.setStatus(DefinitionStatus.ENABLED);step.setCreatedAt(created);step=workflowSteps.saveAndFlush(step);
@@ -146,7 +147,7 @@ public class MissionService {
       try{missions.saveAndFlush(mission);}
       catch(org.springframework.dao.DataIntegrityViolationException e){
         if(String.valueOf(e.getMostSpecificCause().getMessage()).contains("uq_mission_active_robot"))
-          throw error(409,"ROBOT_BUSY","Robot already has an unfinished Mission.");
+          throw error(409,"ROBOT_BUSY","Robot đang có một nhiệm vụ chưa hoàn tất.");
         throw e;
       }
       execution.initialize(mission,snapshot);

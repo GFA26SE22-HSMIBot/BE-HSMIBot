@@ -72,7 +72,7 @@ public class VoiceCommandService {
 
         if ("SPEAK_TEXT".equals(intent)) return speakText(accountId, houseId, request);
         if (request.workflowId() != null && request.robotId() == null) {
-            throw error(400, "VOICE_MISSION_CONTEXT_REQUIRED", "When using an existing workflow, robotId is required.");
+            throw error(400, "VOICE_MISSION_CONTEXT_REQUIRED", "Khi dùng quy trình có sẵn, bạn cần chọn Robot.");
         }
 
         if ("RETURN_TO_DOCK".equals(intent)) {
@@ -172,9 +172,9 @@ public class VoiceCommandService {
         if (!"PATROL_LOCATION".equals(intent) && "ZONE".equals(target.type())) {
             var endpointsInZone = targets.stream().filter(t -> "ENDPOINT".equals(t.type()) && target.id().equals(t.zoneId())).toList();
             if (endpointsInZone.isEmpty()) return response("REJECTED", intent, view(target),
-                    "Zone has no Endpoint the robot can navigate to.", List.of());
+                    "Khu vực này chưa có điểm đến để Robot di chuyển tới.", List.of());
             return response("NEEDS_CLARIFICATION", intent, view(target),
-                    "Choose a specific Endpoint in this Zone for navigation.", options(endpointsInZone));
+                    "Hãy chọn một điểm đến cụ thể trong khu vực này để Robot di chuyển.", options(endpointsInZone));
         }
         return accepted(accountId, houseId, request, intent, target, activeMap);
     }
@@ -184,10 +184,10 @@ public class VoiceCommandService {
         if (request.workflowId() == null) {
             var robotOptions = missions.voiceRobotOptions(houseId);
             if (request.robotId() == null && robotOptions.isEmpty())
-                return response("REJECTED", intent, view(target), "House has no Robot available for this Mission.", List.of());
+                return response("REJECTED", intent, view(target), "Nhà này chưa có Robot để thực hiện nhiệm vụ này.", List.of());
             if (request.robotId() == null && robotOptions.size() > 1)
                 return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", intent, view(target),
-                        "Choose the Robot that should execute this request.", robotOptions.stream()
+                        "Hãy chọn Robot sẽ thực hiện yêu cầu này.", robotOptions.stream()
                         .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
                         NOT_DISPATCHED, null, null, null);
             String zoneKey = null;
@@ -198,20 +198,20 @@ public class VoiceCommandService {
             var mission = missions.createVoiceMission(accountId, houseId, request.robotId(), activeMap, intent,
                     target.name(), "ENDPOINT".equals(target.type()) ? target.key() : null, zoneKey);
             return new VoiceCommandDtos.Response("ACCEPTED", intent, view(target),
-                    "Backend generated a matching Workflow, created a Mission, and handed it to the Robot Executor.",
+                    "Đã tự động tạo quy trình phù hợp, tạo nhiệm vụ và gửi yêu cầu thực thi đến Robot.",
                     List.of(), mission.status(), mission.id(), mission.status(), null);
         }
         var workflow = workflows.get(accountId, houseId, request.workflowId());
         if (!workflowMatches(intent, target, workflow)) {
             return response("REJECTED", intent, view(target),
-                    "The selected Workflow has no enabled Step matching this command and location. No Mission was created.", List.of());
+                    "Quy trình đã chọn không có bước đang bật phù hợp với lệnh và vị trí này. Chưa tạo nhiệm vụ.", List.of());
         }
         String name = intentLabel(intent) + " " + target.name();
         var created = missions.create(accountId, houseId,
                 new MissionDtos.Create(request.robotId(), name, "MANUAL", null, null, request.workflowId()));
         var started = missions.transition(accountId, created.id(), MissionStatus.RUNNING, null);
         return new VoiceCommandDtos.Response("ACCEPTED", intent, view(target),
-                "Backend created the Mission and asked MissionService to start it. The response does not confirm Robot completion.",
+                "Đã tạo nhiệm vụ và yêu cầu hệ thống bắt đầu thực thi. Phản hồi này chưa xác nhận Robot đã hoàn tất.",
                 List.of(), started.status(), started.id(), started.status(), null);
     }
 
