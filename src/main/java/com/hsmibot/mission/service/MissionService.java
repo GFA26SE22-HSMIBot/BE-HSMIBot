@@ -73,6 +73,87 @@ public class MissionService {
       execution.initialize(m,snapshot);return view(m);
     }
 
+    /** Available Robots for a voice command that needs user selection. */
+    public java.util.List<VoiceRobotOption> voiceRobotOptions(Long houseId) {
+      return robots.findByHouseHouseIdOrderByRobotId(houseId).stream()
+          .map(r -> new VoiceRobotOption(r.getRobotId(), r.getRobotName()==null||r.getRobotName().isBlank()?"Robot "+r.getRobotId():r.getRobotName()))
+          .toList();
+    }
+
+    public record VoiceRobotOption(Long id, String label) {}
+
+    /** Build a hidden one-command Workflow, create its Mission and dispatch it through the regular executor. */
+    @Transactional
+    public MissionDtos.View createVoiceMission(Long accountId, Long houseId, Long robotId,
+        com.hsmibot.mapping.entity.RobotMap map, String intent, String targetName,
+        String endpointKey, String zoneKey) {
+      access.lock(houseId);
+      var owner=access.owner(accountId,houseId);
+      Robot robot;
+      if(robotId==null){
+        var candidates=robots.findByHouseHouseIdOrderByRobotId(houseId);
+        if(candidates.size()!=1)throw error(409,"VOICE_MISSION_ROBOT_SELECTION_REQUIRED","Select a Robot in this House.");
+        robot=candidates.getFirst();robotId=robot.getRobotId();
+      }else robot=robots.findByRobotIdAndHouseHouseId(robotId,houseId)
+          .orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot does not belong to this House."));
+      robots.lock(robotId).orElseThrow();
+      if(map==null||map.getHouse()==null||!houseId.equals(map.getHouse().getHouseId()))
+        throw error(409,"ACTIVE_MAP_NOT_SET","A ready active map is required for a voice Workflow.");
+
+      boolean patrol="PATROL_LOCATION".equals(intent);
+      String action=patrol?"PATROL_ZONE":"MOVE_TO_POINT";
+      String stepName=(patrol?"Voice patrol ":"Voice navigation to ")+targetName;
+      var config=new java.util.LinkedHashMap<String,Object>();
+      config.put("schemaVersion",1);
+      if(patrol){
+        if(zoneKey==null||zoneKey.isBlank())throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","Patrol target must belong to an active Zone.");
+        config.put("zoneKey",zoneKey);
+        config.put("maxSpeed",0.1);
+      }else{
+        if(endpointKey==null||endpointKey.isBlank())throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","Navigation requires a specific Endpoint.");
+        config.put("endpointKey",endpointKey);
+        config.put("maxSpeed",0.1);
+      }
+
+      var created=now();
+      var workflow=new Workflow();workflow.setHouse(owner.getHouse());workflow.setMap(map);
+      workflow.setWorkflowKey(java.util.UUID.randomUUID());workflow.setVersionNo(1);
+      workflow.setWorkflowName((patrol?"Voice patrol - ":"Voice navigation - ")+targetName);
+      if(workflow.getWorkflowName().length()>180)workflow.setWorkflowName(workflow.getWorkflowName().substring(0,180));
+      workflow.setDescription("Generated automatically for a voice command; system managed.");
+      workflow.setWorkflowType(Workflow.SYSTEM_VOICE_COMMAND);workflow.setStatus(WorkflowStatus.ACTIVE);workflow.setTemplate(false);
+      workflow.setVariableContract(java.util.Map.of());workflow.setCreatedBy(owner.getAccount());workflow.setCreatedAt(created);
+      workflow=definitions.saveAndFlush(workflow);
+      var task=new WorkflowTask();task.setWorkflow(workflow);task.setTaskName(stepName);task.setTaskType("SEQUENCE");
+      task.setSequenceNo(1);task.setRequired(true);task.setStatus(DefinitionStatus.ENABLED);task.setCreatedAt(created);
+      task=workflowTasks.saveAndFlush(task);
+      var step=new TaskStep();step.setWorkflowTask(task);step.setSequenceNo(1);step.setStepName(stepName);
+      step.setStepType("NAVIGATE");step.setAction(action);step.setDescription("Generated from a voice command.");
+      step.setStaticConfig(config);step.setInputContract(java.util.Map.of());step.setOutputMapping(java.util.Map.of());
+      step.setTimeoutSeconds(patrol?90:600);step.setRetryCount(0);step.setRetryDelaySeconds(0);
+      step.setStatus(DefinitionStatus.ENABLED);step.setCreatedAt(created);step=workflowSteps.saveAndFlush(step);
+
+      var stepView=new WorkflowDtos.StepView(step.getTaskStepId(),stepName,"NAVIGATE",action,step.getDescription(),1,
+          step.getTimeoutSeconds(),0,0,DefinitionStatus.ENABLED,config,java.util.Map.of(),java.util.Map.of());
+      var taskView=new WorkflowDtos.TaskView(task.getWorkflowTaskId(),task.getTaskName(),task.getTaskType(),null,1,true,
+          DefinitionStatus.ENABLED,java.util.List.of(stepView));
+      var snapshot=new WorkflowDtos.WorkflowView(workflow.getWorkflowId(),houseId,workflow.getWorkflowKey(),1,null,
+          workflow.getWorkflowName(),workflow.getDescription(),WorkflowStatus.ACTIVE,false,java.util.Map.of(),
+          accountId,null,workflow.getCreatedAt(),workflow.getUpdatedAt(),java.util.List.of(taskView),map.getMapId());
+      var mission=new Mission();mission.setRobot(robot);mission.setRequestedBy(owner.getAccount());mission.setWorkflow(workflow);
+      mission.setMissionName(stepName);mission.setTriggerType("VOICE_COMMAND");mission.setStatus("QUEUED");mission.setCreatedAt(created);
+      mission.setExecutionSnapshot(java.util.Map.of("workflow",snapshot));
+      try{missions.saveAndFlush(mission);}
+      catch(org.springframework.dao.DataIntegrityViolationException e){
+        if(String.valueOf(e.getMostSpecificCause().getMessage()).contains("uq_mission_active_robot"))
+          throw error(409,"ROBOT_BUSY","Robot already has an unfinished Mission.");
+        throw e;
+      }
+      execution.initialize(mission,snapshot);
+      execution.start(accountId,mission.getMissionId());
+      return execution.currentView(accountId,mission.getMissionId());
+    }
+
     /** Create and start a one-step TTS Mission through the normal Mission Executor and MQTT action handler. */
     @Transactional
     public MissionDtos.View createVoiceTts(Long accountId, Long houseId, Long robotId, String content) {

@@ -71,8 +71,8 @@ public class VoiceCommandService {
         }
 
         if ("SPEAK_TEXT".equals(intent)) return speakText(accountId, houseId, request);
-        if ((request.robotId() == null) != (request.workflowId() == null)) {
-            throw error(400, "VOICE_MISSION_CONTEXT_REQUIRED", "Để chạy Mission cần gửi đồng thời robotId và workflowId.");
+        if (request.workflowId() != null && request.robotId() == null) {
+            throw error(400, "VOICE_MISSION_CONTEXT_REQUIRED", "When using an existing workflow, robotId is required.");
         }
 
         if ("RETURN_TO_DOCK".equals(intent)) {
@@ -92,7 +92,7 @@ public class VoiceCommandService {
                     "Lựa chọn không còn hợp lệ trên bản đồ đang dùng. Vui lòng chọn lại vị trí.", options(targets));
         }
         if (selected != null) {
-            return accepted(accountId, houseId, request, intent, selected);
+            return continueWithTarget(accountId, houseId, request, intent, selected, activeMap, targets);
         }
 
         List<Target> matches = targets.stream()
@@ -100,7 +100,7 @@ public class VoiceCommandService {
                         || VoiceLocationNormalizer.containsLocation(normalized, t.key()))
                 .toList();
         if (matches.size() == 1) {
-            return accepted(accountId, houseId, request, intent, matches.get(0));
+            return continueWithTarget(accountId, houseId, request, intent, matches.get(0), activeMap, targets);
         }
         List<Target> choices = matches.size() > 1 ? matches : targets;
         String message = choices.isEmpty()
@@ -167,23 +167,51 @@ public class VoiceCommandService {
                 List.of(),mission.status(),mission.id(),mission.status(),content);
     }
 
+    private VoiceCommandDtos.Response continueWithTarget(Long accountId, Long houseId, VoiceCommandDtos.Request request,
+            String intent, Target target, RobotMap activeMap, List<Target> targets) {
+        if (!"PATROL_LOCATION".equals(intent) && "ZONE".equals(target.type())) {
+            var endpointsInZone = targets.stream().filter(t -> "ENDPOINT".equals(t.type()) && target.id().equals(t.zoneId())).toList();
+            if (endpointsInZone.isEmpty()) return response("REJECTED", intent, view(target),
+                    "Zone has no Endpoint the robot can navigate to.", List.of());
+            return response("NEEDS_CLARIFICATION", intent, view(target),
+                    "Choose a specific Endpoint in this Zone for navigation.", options(endpointsInZone));
+        }
+        return accepted(accountId, houseId, request, intent, target, activeMap);
+    }
+
     private VoiceCommandDtos.Response accepted(Long accountId, Long houseId, VoiceCommandDtos.Request request,
-                                               String intent, Target target) {
+            String intent, Target target, RobotMap activeMap) {
         if (request.workflowId() == null) {
-            return response("ACCEPTED", intent, view(target),
-                    "Đã nhận dạng lệnh và vị trí. Chưa chạy Mission vì request chưa chọn workflow và robot.", List.of());
+            var robotOptions = missions.voiceRobotOptions(houseId);
+            if (request.robotId() == null && robotOptions.isEmpty())
+                return response("REJECTED", intent, view(target), "House has no Robot available for this Mission.", List.of());
+            if (request.robotId() == null && robotOptions.size() > 1)
+                return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", intent, view(target),
+                        "Choose the Robot that should execute this request.", robotOptions.stream()
+                        .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
+                        NOT_DISPATCHED, null, null, null);
+            String zoneKey = null;
+            if ("PATROL_LOCATION".equals(intent)) {
+                if ("ZONE".equals(target.type())) zoneKey = target.key();
+                else if (target.zoneId() != null) zoneKey = zones.findById(target.zoneId()).map(Zone::getZoneKey).orElse(null);
+            }
+            var mission = missions.createVoiceMission(accountId, houseId, request.robotId(), activeMap, intent,
+                    target.name(), "ENDPOINT".equals(target.type()) ? target.key() : null, zoneKey);
+            return new VoiceCommandDtos.Response("ACCEPTED", intent, view(target),
+                    "Backend generated a matching Workflow, created a Mission, and handed it to the Robot Executor.",
+                    List.of(), mission.status(), mission.id(), mission.status(), null);
         }
         var workflow = workflows.get(accountId, houseId, request.workflowId());
         if (!workflowMatches(intent, target, workflow)) {
             return response("REJECTED", intent, view(target),
-                    "Workflow đã chọn không có Step phù hợp với loại lệnh và vị trí vừa nhận dạng. Chưa tạo Mission.", List.of());
+                    "The selected Workflow has no enabled Step matching this command and location. No Mission was created.", List.of());
         }
         String name = intentLabel(intent) + " " + target.name();
         var created = missions.create(accountId, houseId,
                 new MissionDtos.Create(request.robotId(), name, "MANUAL", null, null, request.workflowId()));
         var started = missions.transition(accountId, created.id(), MissionStatus.RUNNING, null);
         return new VoiceCommandDtos.Response("ACCEPTED", intent, view(target),
-                "Backend đã tạo và yêu cầu MissionService bắt đầu Mission. Trạng thái phản ánh Backend, không xác nhận Robot đã hoàn thành.",
+                "Backend created the Mission and asked MissionService to start it. The response does not confirm Robot completion.",
                 List.of(), started.status(), started.id(), started.status(), null);
     }
 
