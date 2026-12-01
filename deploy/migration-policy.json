@@ -243,5 +243,13 @@
    "79"
   ],
   "reason": "CHECK constraint only; already applied on production. Keep file so deploy validates history after SAFE feature revert."
+ },
+ "V80__ai_conversation_persistence.sql": {
+  "sha256": "a89d6e9a1cb7c48ac5b74f413af7f150aff2a3718bf1634e3716413c25d85d06",
+  "backward_compatible": true,
+  "compatible_from": [
+   "79"
+  ],
+  "reason": "Adds only ai_conversation and ai_conversation_message tables with indexes. The V79 application ignores both new tables; no existing columns, constraints, or write paths change."
  }
 }
