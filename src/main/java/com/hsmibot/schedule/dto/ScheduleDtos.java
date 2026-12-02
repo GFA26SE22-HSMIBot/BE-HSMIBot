@@ -15,7 +15,25 @@ public final class ScheduleDtos { private ScheduleDtos(){}
   @Schema(description="Mốc kết thúc theo timezone",example="2026-12-31T23:59:59") LocalDateTime endAt,
   @Schema(description="Bật lịch ngay sau khi tạo",example="true") Boolean enabled,
   @Schema(description="SKIP hoặc FIRE_NOW khi backend trễ lịch",example="SKIP") String misfirePolicy,
-  @Min(0) @Max(20) @Schema(description="Số lần retry khi không thể kích hoạt Mission",example="3") Integer maxRetries) {}
- @Schema(name="ScheduleResponse") public record View(Long scheduleId,Long houseId,Long workflowId,Long robotId,String name,String description,String scheduleType,String robotSelection,String timezone,LocalDateTime startAt,LocalDateTime endAt,Integer repeatInterval,String cronExpression,Boolean enabled,String status,String misfirePolicy,Integer maxRetries,Integer retryCount,LocalDateTime nextRunAt,LocalDateTime lastRunAt,String lastError) {}
+  @Min(0) @Max(20) @Schema(description="Số lần retry khi kích hoạt lỗi. Thời gian chờ Robot bận tính riêng.",example="3") Integer maxRetries,
+  @Min(0) @Max(300) @Schema(description="Số giây tối đa được chạy muộn khi Robot bận; 0 bỏ lượt ngay. Chờ tối đa đến lượt kế tiếp hoặc hết lịch, tùy mốc nào đến trước.",example="300",defaultValue="0") Integer busyDelaySeconds) {
+    public Write(String name,String description,Long workflowId,String robotSelection,Long robotId,String scheduleType,
+                 String cronExpression,Integer repeatInterval,String timezone,LocalDateTime startAt,LocalDateTime endAt,
+                 Boolean enabled,String misfirePolicy,Integer maxRetries) {
+      this(name,description,workflowId,robotSelection,robotId,scheduleType,cronExpression,repeatInterval,timezone,
+           startAt,endAt,enabled,misfirePolicy,maxRetries,null);
+    }
+  }
+ @Schema(name="ScheduleResponse") public record View(Long scheduleId,Long houseId,Long workflowId,Long robotId,String name,String description,String scheduleType,String robotSelection,String timezone,LocalDateTime startAt,LocalDateTime endAt,Integer repeatInterval,String cronExpression,Boolean enabled,String status,String misfirePolicy,Integer maxRetries,Integer retryCount,LocalDateTime nextRunAt,LocalDateTime lastRunAt,
+  @Schema(description="Lý do của lượt hiện tại hoặc gần nhất. ROBOT_BUSY_DEFERRED nghĩa là đang đợi Robot rảnh.") String lastError,
+  @Schema(description="Số giây tối đa chờ Robot rảnh, 0 là bỏ qua.",example="300") int busyDelaySeconds) {}
  @Schema(name="ScheduleExecutionResponse") public record Execution(Long executionId,Long scheduleId,LocalDateTime scheduledAt,Long missionId,String idempotencyKey,String status,int attempt,String errorMessage,LocalDateTime createdAt,LocalDateTime completedAt) {}
+
+ @Schema(name="ScheduleDurationEstimate") public record DurationEstimate(
+  @Schema(description="Số lượt hoàn tất hợp lệ gần nhất của đúng Robot và phiên bản kịch bản.",example="20") int sampleCount,
+  @Schema(description="Thời gian trung bình, làm tròn lên theo giây; null khi chưa có mẫu.",example="420",nullable=true) Long averageSeconds,
+  @Schema(description="Mốc 90% theo phương pháp nearest-rank; null khi có dưới 10 mẫu.",example="480",nullable=true) Long p90Seconds,
+  @Schema(description="HISTORY khi có đủ mẫu, FALLBACK khi dùng mức dự phòng.",example="HISTORY",allowableValues={"HISTORY","FALLBACK"}) String source,
+  @Schema(description="Số giây đệm khi xếp lịch.",example="60") int bufferSeconds,
+  @Schema(description="Khoảng cách tối thiểu sau giờ bắt đầu của kịch bản này, tính theo giây gồm cả thời gian đệm.",example="540") long reservationSeconds) {}
 }

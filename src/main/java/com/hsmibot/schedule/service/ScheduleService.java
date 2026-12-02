@@ -1,118 +1,435 @@
 package com.hsmibot.schedule.service;
-import com.hsmibot.common.api.ApiException; import com.hsmibot.house.service.HouseAccess; import com.hsmibot.robot.entity.Robot; import com.hsmibot.robot.repository.RobotRepository; import com.hsmibot.schedule.dto.ScheduleDtos.*; import com.hsmibot.schedule.entity.*; import com.hsmibot.schedule.repository.*; import com.hsmibot.workflow.entity.WorkflowStatus;  import com.hsmibot.workflow.repository.WorkflowRepository; import com.hsmibot.mission.service.MissionService; import org.springframework.data.domain.*; import org.springframework.http.HttpStatus; import org.springframework.scheduling.support.CronExpression; import org.springframework.stereotype.Service; import org.springframework.transaction.annotation.Transactional; import java.time.*; import java.util.*;
+
+import com.hsmibot.common.api.ApiException;
+import com.hsmibot.house.service.HouseAccess;
+import com.hsmibot.mission.repository.MissionRepository;
+import com.hsmibot.robot.entity.Robot;
+import com.hsmibot.robot.repository.RobotRepository;
+import com.hsmibot.schedule.dto.ScheduleDtos.DurationEstimate;
+import com.hsmibot.schedule.dto.ScheduleDtos.Execution;
+import com.hsmibot.schedule.dto.ScheduleDtos.View;
+import com.hsmibot.schedule.dto.ScheduleDtos.Write;
+import com.hsmibot.schedule.entity.Schedule;
+import com.hsmibot.schedule.entity.ScheduleExecution;
+import com.hsmibot.schedule.repository.ScheduleExecutionRepository;
+import com.hsmibot.schedule.repository.ScheduleRepository;
+import com.hsmibot.workflow.entity.Workflow;
+import com.hsmibot.workflow.entity.WorkflowStatus;
+import com.hsmibot.workflow.repository.WorkflowRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.scheduling.support.CronExpression;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.DateTimeException;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+
+import static com.hsmibot.house.service.HouseAccess.error;
+
 @Service
+@RequiredArgsConstructor
 public class ScheduleService {
- private final HouseAccess access; private final ScheduleRepository schedules; private final ScheduleExecutionRepository executions;  private final com.hsmibot.mission.repository.MissionRepository missions; private final ScheduledMissionTrigger trigger; private final WorkflowRepository workflows;  private final RobotRepository robots; private final MissionService runs;
- public ScheduleService(HouseAccess a,ScheduleRepository s,ScheduleExecutionRepository e,WorkflowRepository w,RobotRepository r,MissionService runs,ScheduledMissionTrigger trigger,com.hsmibot.mission.repository.MissionRepository missions){this.missions=missions;this.trigger=trigger;access=a;schedules=s;executions=e;workflows=w;robots=r;this.runs=runs;}
- @Transactional public View create(Long accountId,Long houseId,Write b){access.owner(accountId,houseId); Schedule s=new Schedule(); s.setHouse(access.lock(houseId)); s.setCreatedByAccountId(accountId); apply(s,b,houseId); return view(schedules.save(s));}
- @Transactional(readOnly=true) public Page<View> list(Long accountId,Long houseId,Pageable page){access.member(accountId,houseId);return schedules.findByHouseHouseId(houseId,page).map(this::view);}
- @Transactional(readOnly=true) public View get(Long accountId,Long houseId,Long id){access.member(accountId,houseId);return view(find(houseId,id));}
- @Transactional public View update(Long accountId,Long houseId,Long id,Write b){access.owner(accountId,houseId);Schedule s=find(houseId,id);if("ACTIVE".equals(s.getStatus())&&Boolean.TRUE.equals(s.getEnabled())) throw err(409,"SCHEDULE_ACTIVE_EDIT_DENIED","Tạm dừng lịch trước khi sửa.");apply(s,b,houseId);return view(schedules.save(s));}
- @Transactional public View toggle(Long accountId,Long houseId,Long id,boolean enabled){access.owner(accountId,houseId);Schedule s=find(houseId,id);if(enabled){s.setEnabled(true);s.setStatus("ACTIVE");s.setRetryCount(0);s.setNextRunAt(firstUpcoming(s));}else{s.setEnabled(false);s.setStatus("PAUSED");}return view(schedules.save(s));}
- @Transactional public void delete(Long accountId,Long houseId,Long id){access.owner(accountId,houseId);Schedule s=find(houseId,id);if(executions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(id).size()>0)throw err(409,"SCHEDULE_HAS_HISTORY","Lịch đã có history, hãy PAUSED thay vì xóa để giữ audit.");schedules.delete(s);}
- @Transactional(readOnly=true) public List<Execution> history(Long accountId,Long houseId,Long id){access.member(accountId,houseId);find(houseId,id);return executions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(id).stream().map(this::execution).toList();}
- private void apply(Schedule s,Write b,Long houseId){String type=upper(b.scheduleType()==null?"CRON":b.scheduleType());String selection=upper(b.robotSelection()==null?"FIXED":b.robotSelection());String tz=b.timezone()==null?"Asia/Ho_Chi_Minh":b.timezone();try{ZoneId.of(tz);}catch(Exception e){throw err(400,"INVALID_TIMEZONE","Timezone phải là IANA ZoneId hợp lệ.");}if(!Set.of("CRON","INTERVAL").contains(type))throw err(400,"INVALID_SCHEDULE_TYPE","scheduleType chỉ nhận CRON hoặc INTERVAL.");if(!"FIXED".equals(selection))throw err(400,"INVALID_ROBOT_SELECTION","robotSelection chỉ nhận FIXED.");if("CRON".equals(type)){if(b.cronExpression()==null||!CronExpression.isValidExpression(b.cronExpression()))throw err(400,"INVALID_CRON","cronExpression không hợp lệ.");}else if(b.repeatInterval()==null)throw err(400,"INVALID_REPEAT_INTERVAL","INTERVAL cần repeatInterval.");if(b.workflowId()==null)throw err(400,"WORKFLOW_REQUIRED","Cần workflowId.");var w=workflows.findByHouseHouseIdAndWorkflowId(houseId,b.workflowId()).filter(x->!com.hsmibot.workflow.entity.Workflow.hidden(x)).orElseThrow(()->err(404,"WORKFLOW_NOT_FOUND","Workflow không thuộc House."));if(w.getStatus()!=WorkflowStatus.ACTIVE)throw err(409,"WORKFLOW_NOT_ACTIVE","Workflow phải ACTIVE.");s.setWorkflow(w);Long robotId=fixedRobot(houseId,b.robotId());s.setScheduleName(b.name());s.setDescription(b.description());s.setScheduleType(type);s.setRobotSelection("FIXED");s.setRobotId(robotId);s.setCronExpression(b.cronExpression());s.setTimezone(tz);s.setStartAt(toUtc(b.startAt(),tz));s.setEndAt(toUtc(b.endAt(),tz));s.setRepeatInterval(b.repeatInterval());s.setEnabled(b.enabled()==null||b.enabled());s.setStatus(s.getEnabled()?"ACTIVE":"PAUSED");s.setMisfirePolicy(upper(b.misfirePolicy()==null?"SKIP":b.misfirePolicy()));if(!Set.of("SKIP","FIRE_NOW").contains(s.getMisfirePolicy()))throw err(400,"INVALID_MISFIRE_POLICY","misfirePolicy chỉ nhận SKIP hoặc FIRE_NOW.");s.setMaxRetries(b.maxRetries()==null?0:b.maxRetries());s.setRetryCount(0);s.setNextRunAt(s.getEnabled()?firstUpcoming(s):null);}
- private static final int CATCH_UP_BATCH=500;
- private static final java.time.Duration GRACE=java.time.Duration.ofMinutes(5);
- @Transactional public void processDue(){for(Schedule s:schedules.lockDue(utcNow(),50))catchUp(s);}
- /** One due slot per pass: expired slots are recorded and skipped, and at most one Mission is created. */
- private void catchUp(Schedule s){
-  int budget=CATCH_UP_BATCH;
-  while(budget-->0&&s.getNextRunAt()!=null&&!s.getNextRunAt().isAfter(utcNow())){
-   LocalDateTime occurrence=s.getNextRunAt();
-   if(s.getEndAt()!=null&&occurrence.isAfter(s.getEndAt())){expire(s);break;}
-   var existing=executions.findByScheduleScheduleIdAndScheduledAt(s.getScheduleId(),occurrence);
-   if(existing.isPresent()){if(waitOrRetry(s,existing.get()))break;continue;}
-   if(utcNow().isAfter(occurrence.plus(GRACE))){skip(s,occurrence,"MISFIRE_WINDOW_EXPIRED");if(!advancePast(s,occurrence))break;continue;}
-   String blocked=blockReason(s);
-   if(blocked!=null){skip(s,occurrence,blocked);if(!advancePast(s,occurrence))break;continue;}
-   if(!fire(s,occurrence))break;
-  }
-  schedules.save(s);
- }
- /** @return true when this slot is finished and later due slots may be visited */
- private boolean fire(Schedule s,LocalDateTime occurrence){
-  var x=execution(s,occurrence,"RUNNING",s.getRetryCount()+1,null);executions.saveAndFlush(x);
-  try{
-   Long missionId=trigger.trigger(s.getHouse().getOwnerAccount().getAccountId(),s.getHouse().getHouseId(),robotId(s),s.getWorkflow().getWorkflowId(),s.getScheduleId(),s.getScheduleName(),x.getIdempotencyKey());
-   missions.findById(missionId).orElseThrow().setSchedule(s);x.setMissionId(missionId);
-   close(x,"TRIGGERED",null);s.setLastRunAt(occurrence);s.setRetryCount(0);s.setLastError(null);executions.save(x);
-   return advancePast(s,occurrence);
-  }catch(RuntimeException e){
-   String availability=availabilityReason(e);
-   if(availability!=null){close(x,"SKIPPED",availability);s.setRetryCount(0);s.setLastError(availability);executions.save(x);return advancePast(s,occurrence);}
-   close(x,"FAILED",e.getMessage());executions.save(x);s.setLastError(e.getMessage());
-   int attempted=s.getRetryCount()+1;
-   if(attempted<=s.getMaxRetries()){s.setRetryCount(attempted);return false;}
-   s.setRetryCount(0);return advancePast(s,occurrence);
-  }
- }
- /** @return true to stop this poll. A finished row is moved to the next slot before returning false. */
- private boolean waitOrRetry(Schedule s,ScheduleExecution x){
-  if(!"FAILED".equals(x.getStatus())||s.getRetryCount()>=s.getMaxRetries())return !advancePast(s,x.getScheduledAt());
-  if(x.getCompletedAt()!=null&&utcNow().isBefore(x.getCompletedAt().plusSeconds(60)))return true;
-  x.setAttempt(x.getAttempt()+1);x.setStatus("RUNNING");executions.saveAndFlush(x);
-  try{
-   Long missionId=trigger.trigger(s.getHouse().getOwnerAccount().getAccountId(),s.getHouse().getHouseId(),robotId(s),s.getWorkflow().getWorkflowId(),s.getScheduleId(),s.getScheduleName(),x.getIdempotencyKey());
-   missions.findById(missionId).orElseThrow().setSchedule(s);x.setMissionId(missionId);
-   close(x,"TRIGGERED",null);s.setLastRunAt(x.getScheduledAt());s.setRetryCount(0);s.setLastError(null);executions.save(x);advancePast(s,x.getScheduledAt());
-  }catch(RuntimeException e){
-   String availability=availabilityReason(e);
-   if(availability!=null){close(x,"SKIPPED",availability);s.setRetryCount(0);s.setLastError(availability);executions.save(x);advancePast(s,x.getScheduledAt());return false;}
-   close(x,"FAILED",e.getMessage());executions.save(x);s.setLastError(e.getMessage());
-   int attempted=s.getRetryCount()+1;
-   if(attempted<=s.getMaxRetries()){s.setRetryCount(attempted);return true;}
-   s.setRetryCount(0);advancePast(s,x.getScheduledAt());
-  }
-  return false;
- }
- private void skip(Schedule s,LocalDateTime occurrence,String reason){executions.save(execution(s,occurrence,"SKIPPED",1,reason));s.setLastError(reason);s.setRetryCount(0);}
- private ScheduleExecution execution(Schedule s,LocalDateTime occurrence,String status,int attempt,String reason){
-  var x=new ScheduleExecution();x.setSchedule(s);x.setScheduledAt(occurrence);x.setIdempotencyKey("schedule:"+s.getScheduleId()+":"+occurrence);
-  x.setStatus(status);x.setAttempt(attempt);x.setErrorMessage(reason);x.setCreatedAt(utcNow());if(!"RUNNING".equals(status))x.setCompletedAt(utcNow());return x;
- }
- private void close(ScheduleExecution x,String status,String reason){x.setStatus(status);x.setErrorMessage(reason);x.setCompletedAt(utcNow());}
- private String blockReason(Schedule s){
-  var robot=resolveRobot(s);if(robot==null||robot.getStatus()==null)return "ROBOT_STATUS_UNKNOWN";
-  if("OFFLINE".equals(robot.getStatus()))return "ROBOT_OFFLINE";
-  if(!"ONLINE".equals(robot.getStatus()))return "ROBOT_ERROR";
-  return null;
- }
- private Long robotId(Schedule s){var robot=resolveRobot(s);if(robot==null)throw err(409,"ROBOT_STATUS_UNKNOWN","Không xác định được Robot.");return robot.getRobotId();}
- private String availabilityReason(RuntimeException e){
-  if(!(e instanceof com.hsmibot.common.api.ApiException api))return null;
-  return switch(api.code()){case "ROBOT_BUSY"->"ROBOT_BUSY";case "ROBOT_NOT_FOUND","ROBOT_STATUS_UNKNOWN"->"ROBOT_STATUS_UNKNOWN";default->null;};
- }
- /** A stored robot id wins. A legacy row without one uses the only robot of the house. */
- private Long fixedRobot(Long houseId,Long requestedId){
-  if(requestedId!=null)return robots.findByRobotIdAndHouseHouseId(requestedId,houseId).orElseThrow(()->err(404,"ROBOT_NOT_FOUND","Robot không thuộc House.")).getRobotId();
-  var all=robots.findByHouseHouseIdOrderByRobotId(houseId);
-  if(all.isEmpty())throw err(409,"ROBOT_NOT_FOUND","Nhà chưa có Robot.");
-  if(all.size()!=1)throw err(409,"ROBOT_NOT_UNIQUE","Nhà phải có đúng một Robot.");
-  return all.get(0).getRobotId();
- }
- private Robot resolveRobot(Schedule s){
-  Long houseId=s.getHouse().getHouseId();
-  if(s.getRobotId()!=null)return robots.findByRobotIdAndHouseHouseId(s.getRobotId(),houseId).orElse(null);
-  var all=robots.findByHouseHouseIdOrderByRobotId(houseId);
-  return all.size()==1?all.get(0):null;
- }
- private boolean advancePast(Schedule s,LocalDateTime from){
-  if(!"ACTIVE".equals(s.getStatus())||!Boolean.TRUE.equals(s.getEnabled()))return false;
-  LocalDateTime n=nextFrom(s,from);
-  if(n==null||!n.isAfter(from)||(s.getEndAt()!=null&&!n.isBefore(s.getEndAt()))){expire(s);return false;}
-  s.setNextRunAt(n);return true;
- }
- private void expire(Schedule s){s.setStatus("EXPIRED");s.setEnabled(false);s.setNextRunAt(null);}
- /** First slot after now, and not before startAt. A past start does not recreate missed slots. */
- private LocalDateTime firstUpcoming(Schedule s){
-  LocalDateTime now=utcNow();
-  LocalDateTime cursor=s.getStartAt()!=null&&s.getStartAt().isAfter(now)?s.getStartAt().minusSeconds(1):now;
-  LocalDateTime next=nextFrom(s,cursor);
-  if(next!=null&&s.getEndAt()!=null&&!next.isBefore(s.getEndAt()))return null;
-  return next;
- }
- private LocalDateTime nextFrom(Schedule s,LocalDateTime utc){ZoneId z=ZoneId.of(s.getTimezone());if("INTERVAL".equals(s.getScheduleType()))return utc.plusSeconds(s.getRepeatInterval());LocalDateTime local=utc.atZone(ZoneOffset.UTC).withZoneSameInstant(z).toLocalDateTime();LocalDateTime next=CronExpression.parse(s.getCronExpression()).next(local);return next==null?null:next.atZone(z).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();}
- private LocalDateTime toUtc(LocalDateTime v,String tz){return v==null?null:v.atZone(ZoneId.of(tz)).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();}private LocalDateTime utcNow(){return LocalDateTime.now(ZoneOffset.UTC);}private String upper(String v){return v==null?null:v.toUpperCase(Locale.ROOT);}private Schedule find(Long h,Long id){return schedules.findByHouseHouseIdAndScheduleId(h,id).orElseThrow(()->err(404,"SCHEDULE_NOT_FOUND","Không tìm thấy Schedule trong House."));}
- private View view(Schedule s){return new View(s.getScheduleId(),s.getHouse().getHouseId(),s.getWorkflow()==null?null:s.getWorkflow().getWorkflowId(),s.getRobotId(),s.getScheduleName(),s.getDescription(),s.getScheduleType(),s.getRobotSelection(),s.getTimezone(),s.getStartAt(),s.getEndAt(),s.getRepeatInterval(),s.getCronExpression(),s.getEnabled(),s.getStatus(),s.getMisfirePolicy(),s.getMaxRetries(),s.getRetryCount(),s.getNextRunAt(),s.getLastRunAt(),s.getLastError());}private Execution execution(ScheduleExecution x){return new Execution(x.getExecutionId(),x.getSchedule().getScheduleId(),x.getScheduledAt(),x.getMissionId(),x.getIdempotencyKey(),x.getStatus(),x.getAttempt(),x.getErrorMessage(),x.getCreatedAt(),x.getCompletedAt());}private ApiException err(int s,String c,String m){return new ApiException(HttpStatus.valueOf(s),c,m);}
+    private static final int CATCH_UP_BATCH = 500;
+    private static final int DEFAULT_GRACE_SECONDS = 300;
+    private static final String DEFERRED = "ROBOT_BUSY_DEFERRED";
+    private static final Set<String> UNAVAILABLE = Set.of("ROBOT_OFFLINE", "ROBOT_ERROR", "ROBOT_STATUS_UNKNOWN", "ROBOT_MODE_MAPPING");
+
+    private final HouseAccess access;
+    private final ScheduleRepository schedules;
+    private final ScheduleExecutionRepository executions;
+    private final MissionRepository missions;
+    private final ScheduledMissionTrigger trigger;
+    private final WorkflowRepository workflows;
+    private final RobotRepository robots;
+    private final ScheduleConflictGuard conflicts;
+    private final ScheduleDurationEstimator durations;
+    private final Clock clock;
+
+    @Transactional
+    public View create(Long accountId, Long houseId, Write request) {
+        var house = access.lock(houseId);
+        access.owner(accountId, houseId);
+        var schedule = new Schedule();
+        schedule.setHouse(house);
+        schedule.setCreatedByAccountId(accountId);
+        apply(schedule, request, houseId);
+        checkConflicts(schedule, houseId);
+        return view(schedules.save(schedule));
+    }
+
+    @Transactional(readOnly = true)
+    public Page<View> list(Long accountId, Long houseId, Pageable page) {
+        access.member(accountId, houseId);
+        return schedules.findByHouseHouseId(houseId, page).map(this::view);
+    }
+
+    @Transactional(readOnly = true)
+    public View get(Long accountId, Long houseId, Long id) {
+        access.member(accountId, houseId);
+        return view(schedules.findByHouseHouseIdAndScheduleId(houseId, id).orElseThrow(ScheduleService::notFound));
+    }
+
+    @Transactional(readOnly = true)
+    public DurationEstimate durationEstimate(Long accountId, Long houseId, Long workflowId, Long robotId) {
+        access.member(accountId, houseId);
+        activeWorkflow(houseId, workflowId);
+        return durations.estimate(fixedRobot(houseId, robotId), workflowId);
+    }
+
+    @Transactional
+    public View update(Long accountId, Long houseId, Long id, Write request) {
+        return update(accountId, houseId, id, request, false);
+    }
+
+    @Transactional
+    public View update(Long accountId, Long houseId, Long id, Write request, boolean applyWhileActive) {
+        var schedule = lockForOwner(accountId, houseId, id);
+        boolean active = "ACTIVE".equals(schedule.getStatus()) && Boolean.TRUE.equals(schedule.getEnabled());
+        if (active && !applyWhileActive)
+            throw error(409, "SCHEDULE_ACTIVE_EDIT_DENIED", "Tạm dừng lịch trước khi sửa.");
+        var before = view(schedule);
+        apply(schedule, request, houseId);
+        boolean wasWaiting = DEFERRED.equals(before.lastError()) && before.nextRunAt() != null;
+        boolean stopWaiting = wasWaiting && schedule.getBusyDelaySeconds() == 0;
+        if (active && schedule.getEnabled() && !stopWaiting && sameRecurrence(before, schedule)) {
+            schedule.setNextRunAt(before.nextRunAt());
+            schedule.setRetryCount(Math.min(before.retryCount(), schedule.getMaxRetries()));
+        } else if (wasWaiting) {
+            var pending = executions.findByScheduleScheduleIdAndScheduledAt(id, before.nextRunAt()).orElse(null);
+            skip(schedule, before.nextRunAt(), pending, "SCHEDULE_UPDATED");
+        }
+        checkConflicts(schedule, houseId);
+        return view(schedule);
+    }
+
+    private static boolean sameRecurrence(View before, Schedule after) {
+        boolean samePattern = "CRON".equals(after.getScheduleType())
+            ? Objects.equals(before.cronExpression(), after.getCronExpression())
+            : Objects.equals(before.repeatInterval(), after.getRepeatInterval());
+        return Objects.equals(before.workflowId(), after.getWorkflow().getWorkflowId())
+            && Objects.equals(before.robotId(), after.getRobotId())
+            && Objects.equals(before.scheduleType(), after.getScheduleType())
+            && samePattern
+            && Objects.equals(before.timezone(), after.getTimezone())
+            && Objects.equals(before.startAt(), after.getStartAt())
+            && Objects.equals(before.endAt(), after.getEndAt());
+    }
+
+    @Transactional
+    public View toggle(Long accountId, Long houseId, Long id, boolean enabled) {
+        var schedule = lockForOwner(accountId, houseId, id);
+        if (enabled) {
+            activeWorkflow(houseId, schedule.getWorkflow() == null ? null : schedule.getWorkflow().getWorkflowId());
+            schedule.setRobotId(fixedRobot(houseId, schedule.getRobotId()));
+            if (!"ACTIVE".equals(schedule.getStatus()) || !Boolean.TRUE.equals(schedule.getEnabled())) {
+                schedule.setEnabled(true);
+                schedule.setStatus("ACTIVE");
+                schedule.setRetryCount(0);
+                schedule.setNextRunAt(firstUpcoming(schedule));
+            }
+            checkConflicts(schedule, houseId);
+        } else {
+            if (DEFERRED.equals(schedule.getLastError()) && schedule.getNextRunAt() != null) {
+                var pending = executions.findByScheduleScheduleIdAndScheduledAt(id, schedule.getNextRunAt()).orElse(null);
+                skip(schedule, schedule.getNextRunAt(), pending, "SCHEDULE_PAUSED");
+            }
+            schedule.setEnabled(false);
+            schedule.setStatus("PAUSED");
+        }
+        return view(schedule);
+    }
+
+    @Transactional
+    public void delete(Long accountId, Long houseId, Long id) {
+        var schedule = lockForOwner(accountId, houseId, id);
+        if (!executions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(id).isEmpty())
+            throw error(409, "SCHEDULE_HAS_HISTORY", "Lịch đã có lịch sử. Hãy tạm dừng lịch.");
+        schedules.delete(schedule);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Execution> history(Long accountId, Long houseId, Long id) {
+        get(accountId, houseId, id);
+        return executions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(id).stream().map(this::execution).toList();
+    }
+
+    private Schedule lockForOwner(Long accountId, Long houseId, Long id) {
+        access.owner(accountId, houseId);
+        // The worker holds the Schedule row while its separate Mission transaction locks the House.
+        var schedule = schedules.lockInHouse(houseId, id).orElseThrow(ScheduleService::notFound);
+        access.lock(houseId);
+        access.owner(accountId, houseId);
+        return schedule;
+    }
+
+    private void checkConflicts(Schedule schedule, Long houseId) {
+        if (Boolean.TRUE.equals(schedule.getEnabled()) && schedule.getNextRunAt() != null) {
+            boolean onlyRobot = robots.findByHouseHouseIdOrderByRobotId(houseId).size() == 1;
+            conflicts.check(schedule, houseId, onlyRobot, now());
+        }
+    }
+
+    private void apply(Schedule schedule, Write request, Long houseId) {
+        String type = upperOr(request.scheduleType(), "CRON");
+        String selection = upperOr(request.robotSelection(), "FIXED");
+        String misfire = upperOr(request.misfirePolicy(), "SKIP");
+        String timezone = request.timezone() == null ? "Asia/Ho_Chi_Minh" : request.timezone();
+        ZoneId zone;
+        try {
+            zone = ZoneId.of(timezone);
+        } catch (DateTimeException e) {
+            throw error(400, "INVALID_TIMEZONE", "Timezone phải là IANA ZoneId hợp lệ.");
+        }
+        if (!Set.of("CRON", "INTERVAL").contains(type))
+            throw error(400, "INVALID_SCHEDULE_TYPE", "scheduleType chỉ nhận CRON hoặc INTERVAL.");
+        if (!"FIXED".equals(selection))
+            throw error(400, "INVALID_ROBOT_SELECTION", "robotSelection chỉ nhận FIXED.");
+        if ("CRON".equals(type) && !CronExpression.isValidExpression(request.cronExpression()))
+            throw error(400, "INVALID_CRON", "cronExpression không hợp lệ.");
+        if ("INTERVAL".equals(type) && (request.repeatInterval() == null || request.repeatInterval() < 1))
+            throw error(400, "INVALID_REPEAT_INTERVAL", "INTERVAL cần repeatInterval dương.");
+        if (!Set.of("SKIP", "FIRE_NOW").contains(misfire))
+            throw error(400, "INVALID_MISFIRE_POLICY", "misfirePolicy chỉ nhận SKIP hoặc FIRE_NOW.");
+        var start = toUtc(request.startAt(), zone);
+        var end = toUtc(request.endAt(), zone);
+        if (start != null && end != null && !end.isAfter(start))
+            throw error(400, "INVALID_SCHEDULE_WINDOW", "Thời điểm kết thúc phải sau thời điểm bắt đầu.");
+
+        schedule.setWorkflow(activeWorkflow(houseId, request.workflowId()));
+        schedule.setRobotId(fixedRobot(houseId, request.robotId()));
+        schedule.setScheduleName(request.name());
+        schedule.setDescription(request.description());
+        schedule.setScheduleType(type);
+        schedule.setRobotSelection("FIXED");
+        schedule.setCronExpression(request.cronExpression());
+        schedule.setTimezone(timezone);
+        schedule.setStartAt(start);
+        schedule.setEndAt(end);
+        schedule.setRepeatInterval(request.repeatInterval());
+        schedule.setEnabled(request.enabled() == null || request.enabled());
+        schedule.setStatus(schedule.getEnabled() ? "ACTIVE" : "PAUSED");
+        schedule.setMisfirePolicy(misfire);
+        schedule.setMaxRetries(request.maxRetries() == null ? 0 : request.maxRetries());
+        if (request.busyDelaySeconds() != null) schedule.setBusyDelaySeconds(request.busyDelaySeconds());
+        schedule.setRetryCount(0);
+        schedule.setNextRunAt(schedule.getEnabled() ? firstUpcoming(schedule) : null);
+    }
+
+    @Transactional
+    public void processDue() {
+        for (var schedule : schedules.lockDue(now(), 50)) catchUp(schedule);
+    }
+
+    private void catchUp(Schedule schedule) {
+        var recurrence = new ScheduleRecurrence(schedule);
+        for (int remaining = CATCH_UP_BATCH; remaining > 0; remaining--) {
+            var occurrence = schedule.getNextRunAt();
+            if (occurrence == null || occurrence.isAfter(now())) return;
+            if (schedule.getEndAt() != null && !occurrence.isBefore(schedule.getEndAt())) {
+                advance(schedule, null);
+                return;
+            }
+            var next = recurrence.nextAfter(occurrence);
+            if (!processOccurrence(schedule, occurrence, next)) return;
+            advance(schedule, next);
+        }
+    }
+
+    /** A false result keeps the current occurrence pending until the next poll. */
+    private boolean processOccurrence(Schedule schedule, LocalDateTime occurrence, LocalDateTime next) {
+        var entry = executions.findByScheduleScheduleIdAndScheduledAt(schedule.getScheduleId(), occurrence).orElse(null);
+        if (entry != null && !"FAILED".equals(entry.getStatus())) return true;
+        // Preserve configured failure retries for existing schedules using the default skip policy.
+        var deadline = entry != null && schedule.getBusyDelaySeconds() == 0 ? null : deadline(schedule, occurrence, next);
+        Long robotId = resolveRobotId(schedule);
+        Long owner = schedule.getHouse().getOwnerAccount().getAccountId();
+        String key = key(schedule, occurrence);
+
+        // Recover a Mission that committed before its separate Schedule history transaction did.
+        if (robotId != null) {
+            var prior = missions.findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(robotId, owner, key);
+            if (prior.isPresent()) {
+                triggered(schedule, occurrence, entry, prior.get().getMissionId());
+                return true;
+            }
+        }
+        if (deadline != null && !now().isBefore(deadline)) {
+            expireOccurrence(schedule, occurrence, entry);
+            return true;
+        }
+        if (entry != null) {
+            if (entry.getAttempt() > schedule.getMaxRetries()) return true;
+            if (entry.getCompletedAt() != null && now().isBefore(entry.getCompletedAt().plusSeconds(60))) return false;
+        }
+        if (robotId == null) {
+            skip(schedule, occurrence, entry, "ROBOT_STATUS_UNKNOWN");
+            return true;
+        }
+        Long missionId;
+        try {
+            missionId = trigger.trigger(owner, schedule.getHouse().getHouseId(), robotId,
+                schedule.getWorkflow().getWorkflowId(), schedule.getScheduleName(), key, deadline);
+        } catch (ApiException e) {
+            if ("ROBOT_BUSY".equals(e.code())) {
+                if (schedule.getBusyDelaySeconds() > 0 && now().isBefore(deadline)) {
+                    schedule.setLastError(DEFERRED);
+                    return false;
+                }
+                skip(schedule, occurrence, entry, schedule.getBusyDelaySeconds() > 0 ? "ROBOT_BUSY_DELAY_EXPIRED" : "ROBOT_BUSY");
+                return true;
+            }
+            if ("SCHEDULE_TRIGGER_WINDOW_EXPIRED".equals(e.code())) {
+                expireOccurrence(schedule, occurrence, entry);
+                return true;
+            }
+            if (UNAVAILABLE.contains(e.code()) || "ROBOT_NOT_FOUND".equals(e.code())) {
+                skip(schedule, occurrence, entry, "ROBOT_NOT_FOUND".equals(e.code()) ? "ROBOT_STATUS_UNKNOWN" : e.code());
+                return true;
+            }
+            return failed(schedule, occurrence, entry, e.getMessage());
+        } catch (RuntimeException e) {
+            return failed(schedule, occurrence, entry, e.getMessage());
+        }
+        triggered(schedule, occurrence, entry, missionId);
+        return true;
+    }
+
+    private LocalDateTime deadline(Schedule schedule, LocalDateTime occurrence, LocalDateTime next) {
+        int seconds = schedule.getBusyDelaySeconds();
+        var until = occurrence.plusSeconds(seconds > 0 ? seconds : DEFAULT_GRACE_SECONDS);
+        if (seconds > 0 && next != null && next.isBefore(until)) until = next;
+        var end = schedule.getEndAt();
+        return end != null && end.isBefore(until) ? end : until;
+    }
+
+    private void expireOccurrence(Schedule schedule, LocalDateTime occurrence, ScheduleExecution entry) {
+        if (DEFERRED.equals(schedule.getLastError())) {
+            skip(schedule, occurrence, entry, "ROBOT_BUSY_DELAY_EXPIRED");
+        } else if (entry == null) {
+            skip(schedule, occurrence, null, "MISFIRE_WINDOW_EXPIRED");
+        } else {
+            schedule.setRetryCount(0);
+        }
+    }
+
+    private void triggered(Schedule schedule, LocalDateTime occurrence, ScheduleExecution entry, Long missionId) {
+        missions.findById(missionId).orElseThrow().setSchedule(schedule);
+        var result = row(schedule, occurrence, entry);
+        result.setMissionId(missionId);
+        close(result, "TRIGGERED", null);
+        schedule.setLastRunAt(occurrence);
+        schedule.setLastError(null);
+        schedule.setRetryCount(0);
+    }
+
+    private boolean failed(Schedule schedule, LocalDateTime occurrence, ScheduleExecution entry, String reason) {
+        var result = row(schedule, occurrence, entry);
+        close(result, "FAILED", reason);
+        schedule.setLastError(reason);
+        boolean done = result.getAttempt() > schedule.getMaxRetries();
+        schedule.setRetryCount(done ? 0 : result.getAttempt());
+        return done;
+    }
+
+    private void skip(Schedule schedule, LocalDateTime occurrence, ScheduleExecution entry, String reason) {
+        close(row(schedule, occurrence, entry), "SKIPPED", reason);
+        schedule.setLastError(reason);
+        schedule.setRetryCount(0);
+    }
+
+    private ScheduleExecution row(Schedule schedule, LocalDateTime occurrence, ScheduleExecution existing) {
+        if (existing != null) {
+            existing.setAttempt(existing.getAttempt() + 1);
+            return existing;
+        }
+        var fresh = new ScheduleExecution();
+        fresh.setSchedule(schedule);
+        fresh.setScheduledAt(occurrence);
+        fresh.setIdempotencyKey(key(schedule, occurrence));
+        fresh.setAttempt(1);
+        fresh.setCreatedAt(now());
+        return fresh;
+    }
+
+    private void close(ScheduleExecution entry, String status, String reason) {
+        entry.setStatus(status);
+        entry.setErrorMessage(reason);
+        entry.setCompletedAt(now());
+        executions.save(entry);
+    }
+
+    private void advance(Schedule schedule, LocalDateTime next) {
+        schedule.setNextRunAt(next);
+        if (next == null) {
+            schedule.setStatus("EXPIRED");
+            schedule.setEnabled(false);
+        }
+    }
+
+    private LocalDateTime firstUpcoming(Schedule schedule) {
+        var now = now();
+        var start = schedule.getStartAt();
+        return new ScheduleRecurrence(schedule).nextAfter(start != null && start.isAfter(now) ? start.minusNanos(1) : now);
+    }
+
+    private Workflow activeWorkflow(Long houseId, Long workflowId) {
+        if (workflowId == null) throw error(400, "WORKFLOW_REQUIRED", "Cần workflowId.");
+        var workflow = workflows.findByHouseHouseIdAndWorkflowId(houseId, workflowId)
+            .filter(w -> !Workflow.hidden(w))
+            .orElseThrow(() -> error(404, "WORKFLOW_NOT_FOUND", "Workflow không thuộc House."));
+        if (workflow.getStatus() != WorkflowStatus.ACTIVE)
+            throw error(409, "WORKFLOW_NOT_ACTIVE", "Workflow phải ACTIVE.");
+        return workflow;
+    }
+
+    private Long fixedRobot(Long houseId, Long requestedId) {
+        if (requestedId != null) {
+            return robots.findByRobotIdAndHouseHouseId(requestedId, houseId)
+                .orElseThrow(() -> error(404, "ROBOT_NOT_FOUND", "Robot không thuộc House.")).getRobotId();
+        }
+        var choice = robots.findByHouseHouseIdOrderByRobotId(houseId);
+        if (choice.isEmpty()) throw error(409, "ROBOT_NOT_FOUND", "Nhà chưa có Robot.");
+        if (choice.size() != 1) throw error(409, "ROBOT_NOT_UNIQUE", "Hãy chọn Robot cho lịch này.");
+        return choice.getFirst().getRobotId();
+    }
+
+    private Long resolveRobotId(Schedule schedule) {
+        if (schedule.getRobotId() != null) return schedule.getRobotId();
+        var robotsInHouse = robots.findByHouseHouseIdOrderByRobotId(schedule.getHouse().getHouseId());
+        return robotsInHouse.size() == 1 ? robotsInHouse.getFirst().getRobotId() : null;
+    }
+
+    private LocalDateTime now() { return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC); }
+    private static LocalDateTime toUtc(LocalDateTime value, ZoneId zone) {
+        return value == null ? null : value.atZone(zone).withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+    }
+    private static String upperOr(String value, String fallback) {
+        return value == null ? fallback : value.toUpperCase(Locale.ROOT);
+    }
+    private static String key(Schedule schedule, LocalDateTime occurrence) {
+        return "schedule:" + schedule.getScheduleId() + ":" + occurrence;
+    }
+    private static ApiException notFound() { return error(404, "SCHEDULE_NOT_FOUND", "Không tìm thấy Schedule trong House."); }
+
+    private View view(Schedule s) {
+        return new View(s.getScheduleId(), s.getHouse().getHouseId(), s.getWorkflow() == null ? null : s.getWorkflow().getWorkflowId(),
+            s.getRobotId(), s.getScheduleName(), s.getDescription(), s.getScheduleType(), s.getRobotSelection(), s.getTimezone(),
+            s.getStartAt(), s.getEndAt(), s.getRepeatInterval(), s.getCronExpression(), s.getEnabled(), s.getStatus(),
+            s.getMisfirePolicy(), s.getMaxRetries(), s.getRetryCount(), s.getNextRunAt(), s.getLastRunAt(), s.getLastError(),
+            s.getBusyDelaySeconds());
+    }
+
+    private Execution execution(ScheduleExecution e) {
+        return new Execution(e.getExecutionId(), e.getSchedule().getScheduleId(), e.getScheduledAt(), e.getMissionId(),
+            e.getIdempotencyKey(), e.getStatus(), e.getAttempt(), e.getErrorMessage(), e.getCreatedAt(), e.getCompletedAt());
+    }
 }

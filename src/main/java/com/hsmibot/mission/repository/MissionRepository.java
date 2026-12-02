@@ -6,8 +6,23 @@ import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.List;
 
 public interface MissionRepository extends JpaRepository<Mission, Long>, JpaSpecificationExecutor<Mission> {
+    interface Timing {
+        LocalDateTime getStartedAt();
+        LocalDateTime getCompletedAt();
+    }
+
+    @Query("""
+        select m.startedAt as startedAt, m.completedAt as completedAt
+        from Mission m
+        where m.robot.robotId=:robotId and m.workflow.workflowId=:workflowId
+          and m.status='COMPLETED' and m.startedAt is not null and m.completedAt > m.startedAt
+        order by m.completedAt desc, m.missionId desc
+        """)
+    List<Timing> recentTimings(@Param("robotId") Long robotId, @Param("workflowId") Long workflowId, Pageable page);
+
     Optional<Mission> findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(Long robotId,Long accountId,String requestKey);
     boolean existsByRobotRobotIdAndStatusIn(Long robotId,java.util.Collection<String> statuses);
     Optional<Mission> findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(Long robotId,String status);

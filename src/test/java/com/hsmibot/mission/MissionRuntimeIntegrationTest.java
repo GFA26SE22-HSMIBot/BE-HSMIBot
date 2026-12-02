@@ -11,6 +11,7 @@ import com.hsmibot.mission.service.MissionService;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
+import com.hsmibot.schedule.dto.ScheduleDtos;
 import com.hsmibot.workflow.entity.*;
 import com.hsmibot.workflow.repository.*;
 import com.hsmibot.workflow.mqtt.*;
@@ -116,7 +117,7 @@ class MissionRuntimeIntegrationTest {
   mvc.perform(post("/api/workflows/"+workflow+"/runs").with(jwt().jwt(j->j.subject(owner.toString()))).contentType("application/json").content("{\"robotId\":"+robot+"}")).andExpect(status().isNotFound());
  }
  @Test void scheduledOccurrenceCreatesAndStartsOneMission(){
-  var write=new com.hsmibot.schedule.dto.ScheduleDtos.Write("Schedule",null,workflow,"FIXED",robot,"INTERVAL",null,60,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
+  var write=new ScheduleDtos.Write("Schedule",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
   var schedule=schedules.create(owner,house,write);
   new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));
   schedules.processDue();schedules.processDue();
@@ -132,15 +133,108 @@ class MissionRuntimeIntegrationTest {
   var rows=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
   assertThat(rows).hasSize(1);assertThat(rows.getFirst().getStatus()).isEqualTo("SKIPPED");assertThat(rows.getFirst().getErrorMessage()).isEqualTo("ROBOT_OFFLINE");assertThat(rows.getFirst().getMissionId()).isNull();
  }
- @Test void busyRobotKeepsTheSlotQueuedBehindTheCurrentMission(){
+ @Test void busyRobotSkipsTheSlotByDefaultWithoutQueuingAMission(){
   Long current=create();
   var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Busy",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));
   new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1)));
   schedules.processDue();
   var rows=scheduleExecutions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(schedule.scheduleId());
-  assertThat(rows).singleElement().extracting(com.hsmibot.schedule.entity.ScheduleExecution::getStatus).isEqualTo("TRIGGERED");
-  assertThat(service.get(owner,current).status()).isEqualTo("RUNNING");
-  assertThat(service.get(owner,rows.getFirst().getMissionId()).status()).isEqualTo("QUEUED");
+  assertThat(rows).singleElement().satisfies(row -> {
+   assertThat(row.getStatus()).isEqualTo("SKIPPED");
+   assertThat(row.getErrorMessage()).isEqualTo("ROBOT_BUSY");
+   assertThat(row.getMissionId()).isNull();
+  });
+  assertThat(service.get(owner,current).status()).isEqualTo("QUEUED");
+ }
+
+ @Test void optedInScheduleRunsItsOriginalOccurrenceOnceWhenRobotBecomesFree(){
+  Long current=create();
+  execution.start(owner,current);
+  var schedule=schedules.create(owner,house,new ScheduleDtos.Write("Wait for Robot",null,workflow,"FIXED",robot,
+      "INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0,300));
+  var due=LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1).withNano(0);
+  new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(due));
+  schedules.processDue();
+  assertThat(schedules.get(owner,house,schedule.scheduleId()).lastError()).isEqualTo("ROBOT_BUSY_DEFERRED");
+  assertThat(schedules.get(owner,house,schedule.scheduleId()).nextRunAt()).isEqualTo(due);
+  assertThat(schedules.history(owner,house,schedule.scheduleId())).isEmpty();
+
+  var command=command(current);mqtt.prepare(current);
+  mqtt.receive(contract.parse(result(command,"SUCCEEDED").getBytes(java.nio.charset.StandardCharsets.UTF_8),"STEP_RESULT"));
+  schedules.processDue();
+  schedules.processDue();
+  assertThat(schedules.history(owner,house,schedule.scheduleId())).singleElement().satisfies(row -> {
+   assertThat(row.status()).isEqualTo("TRIGGERED");
+   assertThat(row.scheduledAt()).isEqualTo(due);
+   assertThat(service.get(owner,row.missionId()).status()).isEqualTo("RUNNING");
+  });
+ }
+
+ @Test void persistedBusyWaitExpiresWithoutStartingEvenIfRobotIsFreeDuringTheNextPoll(){
+  var schedule=schedules.create(owner,house,new ScheduleDtos.Write("Expired wait",null,workflow,"FIXED",robot,
+      "INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0,60));
+  var due=LocalDateTime.now(ZoneOffset.UTC).minusSeconds(65).withNano(0);
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   var waiting=scheduleRepository.findById(schedule.scheduleId()).orElseThrow();
+   waiting.setLastError("ROBOT_BUSY_DEFERRED");waiting.setNextRunAt(due);
+  });
+  schedules.processDue();
+  assertThat(schedules.history(owner,house,schedule.scheduleId())).singleElement().satisfies(row -> {
+   assertThat(row.status()).isEqualTo("SKIPPED");
+   assertThat(row.errorMessage()).isEqualTo("ROBOT_BUSY_DELAY_EXPIRED");
+   assertThat(row.missionId()).isNull();
+  });
+  assertThat(schedules.get(owner,house,schedule.scheduleId()).nextRunAt()).isEqualTo(due.plusHours(1));
+ }
+
+ @Test void cronCollisionAllowsExactBoundaryAndRejectsAtomicEditWithoutPausingOldSchedule() throws Exception {
+  var first=schedules.create(owner,house,cronSchedule("Morning","0 0 8 * * *",true));
+  var previous=schedules.create(owner,house,cronSchedule("After","0 11 8 * * *",true));
+  var paused=schedules.create(owner,house,cronSchedule("Paused","0 10 8 * * *",false));
+  assertThatThrownBy(()->schedules.toggle(owner,house,paused.scheduleId(),true))
+      .isInstanceOfSatisfying(com.hsmibot.common.api.ApiException.class,e->assertThat(e.code()).isEqualTo("SCHEDULE_CONFLICT"));
+  assertThat(schedules.get(owner,house,paused.scheduleId()).enabled()).isFalse();
+  mvc.perform(put("/api/houses/{houseId}/schedules/{scheduleId}",house,previous.scheduleId())
+      .queryParam("applyWhileActive","true").with(jwt().jwt(j->j.subject(owner.toString())))
+      .contentType("application/json").content(json.writeValueAsString(cronSchedule("After","0 10 8 * * *",true))))
+      .andExpect(status().isConflict())
+      .andExpect(jsonPath("$.code").value("SCHEDULE_CONFLICT"))
+      .andExpect(jsonPath("$.fieldErrors.conflictingScheduleId").value(first.scheduleId().toString()))
+      .andExpect(jsonPath("$.fieldErrors.minimumGapSeconds").value("660"));
+  assertThat(schedules.get(owner,house,previous.scheduleId()).enabled()).isTrue();
+  assertThat(schedules.get(owner,house,previous.scheduleId()).cronExpression()).isEqualTo("0 11 8 * * *");
+ }
+
+ @Test void estimatesUseOnlyValidCompletedMissionsAndRejectSelfOverlap() throws Exception {
+  var started=LocalDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0);
+  for(int i=1;i<=11;i++){
+   Long id=create();final int sample=i;
+   new TransactionTemplate(manager).executeWithoutResult(tx->{
+    var m=missions.findById(id).orElseThrow();
+    m.setStatus(sample==11?"FAILED":"COMPLETED");m.setStartedAt(started);m.setCompletedAt(started.plusSeconds(sample*10L));
+   });
+  }
+  var estimate=schedules.durationEstimate(owner,house,workflow,robot);
+  assertThat(estimate.sampleCount()).isEqualTo(10);
+  assertThat(estimate.averageSeconds()).isEqualTo(55);
+  assertThat(estimate.p90Seconds()).isEqualTo(90);
+  assertThat(estimate.reservationSeconds()).isEqualTo(150);
+  mvc.perform(get("/api/houses/{houseId}/schedules/duration-estimate",house)
+      .queryParam("workflowId",workflow.toString()).queryParam("robotId",robot.toString())
+      .with(jwt().jwt(j->j.subject(owner.toString()))))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.data.source").value("HISTORY"))
+      .andExpect(jsonPath("$.data.reservationSeconds").value(150));
+  assertThatThrownBy(()->schedules.create(owner,house,new ScheduleDtos.Write("Too frequent",null,workflow,"FIXED",robot,
+      "INTERVAL",null,149,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0)))
+      .isInstanceOfSatisfying(com.hsmibot.common.api.ApiException.class,e->{
+       assertThat(e.code()).isEqualTo("SCHEDULE_CONFLICT");
+       assertThat(e.fieldErrors()).containsEntry("sameSchedule","true");
+      });
+ }
+
+ private ScheduleDtos.Write cronSchedule(String name,String cron,boolean enabled){
+  return new ScheduleDtos.Write(name,null,workflow,"FIXED",robot,"CRON",cron,null,"Asia/Ho_Chi_Minh",
+      LocalDate.now(ZoneOffset.UTC).plusDays(2).atStartOfDay(),null,enabled,"SKIP",0);
  }
  @Test void slotInsideFiveMinutesStillRuns(){
   var schedule=schedules.create(owner,house,new com.hsmibot.schedule.dto.ScheduleDtos.Write("Grace",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0));
@@ -167,7 +261,7 @@ class MissionRuntimeIntegrationTest {
 
  @Test void failedScheduledStartDoesNotLeaveRobotReserved(){
   settings.setEnabled(false);
-  var write=new com.hsmibot.schedule.dto.ScheduleDtos.Write("Schedule failure",null,workflow,"FIXED",robot,"INTERVAL",null,60,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
+  var write=new ScheduleDtos.Write("Schedule failure",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
   var schedule=schedules.create(owner,house,write);
   new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));
   schedules.processDue();
