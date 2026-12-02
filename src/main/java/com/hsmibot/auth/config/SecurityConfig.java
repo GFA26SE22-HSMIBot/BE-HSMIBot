@@ -73,7 +73,8 @@ public class SecurityConfig {
         var cors = new CorsConfiguration();
         cors.setAllowedOrigins(properties.allowedOrigins());
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
-        cors.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Client-Type", "X-Robot-Gateway-Key", "X-Gateway-Ack-Type"));
+        cors.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Client-Type", "X-Robot-Gateway-Key", "X-Gateway-Ack-Type", "If-None-Match", "Range", "If-Range"));
+        cors.setExposedHeaders(List.of("ETag", "Accept-Ranges", "Content-Range"));
         cors.setAllowCredentials(true);
         cors.setMaxAge(3600L);
         var source = new UrlBasedCorsConfigurationSource();

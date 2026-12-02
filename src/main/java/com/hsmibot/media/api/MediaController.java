@@ -60,10 +60,15 @@ public class MediaController {
     @Operation(operationId="unpinMedia",summary="Bỏ giữ media",description="OWNER của House. Evidence ROBOT_EVENT trở lại thời hạn tính từ lúc upload; media khác vẫn không tự động xóa.")
     @ApiResponses({@ApiResponse(responseCode="200",description="Đã bỏ pin",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiResponse.class),examples=@ExampleObject(value="{\"data\":{\"id\":7,\"mediaSource\":\"ROBOT_EVENT\",\"pinned\":false}}"))),@ApiResponse(responseCode="409",description="MEDIA_DELETED: file đã bị xóa",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"MEDIA_DELETED\",\"message\":\"Media đã bị xóa.\",\"fieldErrors\":{}}"))),@ApiResponse(responseCode="404",description="Không tìm thấy",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Media not found\",\"fieldErrors\":{}}")))})
     @DeleteMapping("/{id}/pin") public com.hsmibot.common.api.ApiResponse<MediaResponse> unpin(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p,@io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id",required=false) Long h,@PathVariable Long id){return com.hsmibot.common.api.ApiResponse.of(service.pin(accounts.resolve(p,h),id,false));}
-    @Operation(operationId="downloadMediaContent",summary="Tải nội dung media")
-    @ApiResponses({@ApiResponse(responseCode="200",description="Bytes media",content=@Content(mediaType="application/octet-stream",schema=@Schema(type="string",format="binary"))),@ApiResponse(responseCode="404",description="Không tồn tại, chưa AVAILABLE hoặc không có quyền",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Media not found\",\"fieldErrors\":{}}")))})
-    @GetMapping("/{id}/content") public ResponseEntity<StreamingResponseBody> content(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p,@io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id",required=false) Long h,@io.swagger.v3.oas.annotations.Parameter(description="Media ID AVAILABLE; cần membership ACTIVE và chính sách MEDIA cho MEMBER",required=true,example="7") @PathVariable Long id,@RequestHeader(value="Range",required=false) String range){
+    @Operation(operationId="downloadMediaContent",summary="Tải nội dung media",description="Trả bytes media kèm ETag và Cache-Control private, no-cache để trình duyệt luôn xác thực lại quyền đọc và nhận 304 khi nội dung không đổi.")
+    @ApiResponses({@ApiResponse(responseCode="200",description="Bytes media",content=@Content(mediaType="application/octet-stream",schema=@Schema(type="string",format="binary"))),@ApiResponse(responseCode="304",description="ETag chưa đổi (khi không dùng Range), dùng bản cache đã xác thực của trình duyệt"),@ApiResponse(responseCode="404",description="Không tồn tại, chưa AVAILABLE hoặc không có quyền",content=@Content(mediaType="application/json",schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class),examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Media not found\",\"fieldErrors\":{}}")))})
+    @GetMapping("/{id}/content") public ResponseEntity<StreamingResponseBody> content(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p,@io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id",required=false) Long h,@io.swagger.v3.oas.annotations.Parameter(description="Media ID AVAILABLE; cần membership ACTIVE và chính sách MEDIA cho MEMBER",required=true,example="7") @PathVariable Long id,@RequestHeader(value="Range",required=false) String range,@RequestHeader(value=HttpHeaders.IF_NONE_MATCH,required=false) String ifNoneMatch){
         var file=uploads.download(accounts.resolve(p,h),id); if(file.stream()==null) throw new com.hsmibot.common.api.ApiException(org.springframework.http.HttpStatus.NOT_FOUND,"MEDIA_MISSING","Không tìm thấy file media."); long size=file.size()==null?-1:file.size(); long start=0,end=size<0?-1:size-1; boolean partial=false;
+        String etag=contentEtag(id,size,file.sha256());
+        if(range==null && etag!=null && etagMatches(ifNoneMatch,etag)){
+            close(file.stream());
+            return ResponseEntity.status(org.springframework.http.HttpStatus.NOT_MODIFIED).eTag(etag).header(HttpHeaders.CACHE_CONTROL,"private, no-cache").build();
+        }
         if(range!=null){
             if(size<0||!range.matches("bytes=\\d*-\\d*")){close(file.stream());return ResponseEntity.status(416).header(HttpHeaders.CONTENT_RANGE,"bytes */"+Math.max(size,0)).build();}
             String[] bounds=range.substring(6).split("-",-1);
@@ -72,8 +77,24 @@ public class MediaController {
         }
         long offset=start,length=size<0?-1:end-start+1;
         StreamingResponseBody body=out->{try(InputStream in=file.stream()){if(offset>0)in.skipNBytes(offset);if(length<0)in.transferTo(out);else{byte[] b=new byte[64*1024];long remaining=length;while(remaining>0){int n=in.read(b,0,(int)Math.min(b.length,remaining));if(n<0)break;out.write(b,0,n);remaining-=n;}}}};
-        var response=ResponseEntity.status(partial?206:200).header(HttpHeaders.CONTENT_DISPOSITION,"inline").header("Accept-Ranges","bytes").contentType(MediaType.parseMediaType(file.contentType()));
+        var response=ResponseEntity.status(partial?206:200).header(HttpHeaders.CONTENT_DISPOSITION,"inline").header("Accept-Ranges","bytes").header(HttpHeaders.CACHE_CONTROL,"private, no-cache").contentType(MediaType.parseMediaType(file.contentType()));
+        if(etag!=null)response.eTag(etag);
         if(length>=0)response.contentLength(length);if(partial)response.header(HttpHeaders.CONTENT_RANGE,"bytes "+start+"-"+end+"/"+size);return response.body(body);
+    }
+    private static String contentEtag(Long id,long size,String sha256){
+        if(sha256!=null && !sha256.isBlank()) return "\"media-"+id+"-"+sha256+"\"";
+        return size>=0 ? "\"media-"+id+"-"+size+"\"" : null;
+    }
+    private static boolean etagMatches(String header,String etag){
+        if(header==null || header.isBlank() || etag==null) return false;
+        String stripped=etag.startsWith("W/")?etag.substring(2):etag;
+        for(String raw:header.split(",")){
+            String token=raw.trim();
+            if("*".equals(token)) return true;
+            String candidate=token.startsWith("W/")?token.substring(2).trim():token;
+            if(etag.equals(candidate) || stripped.equals(candidate)) return true;
+        }
+        return false;
     }
     private static void close(java.io.InputStream in){try{in.close();}catch(java.io.IOException ignored){}}
     @Operation(operationId="downloadMediaThumbnail",summary="Tải thumbnail JPEG của media ảnh",description="Ảnh thu nhỏ (tối đa 640px cạnh dài) được Backend tạo một lần và cache trên VPS. Dùng cho lưới thư viện capture thay vì tải file gốc full-size. Media VIDEO trả 415.")

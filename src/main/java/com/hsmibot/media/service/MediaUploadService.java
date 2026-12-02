@@ -118,7 +118,7 @@ public class MediaUploadService {
         return operationLock.withLock(mediaId, () -> {
             Download file = write.execute(status -> downloadLocked(accountId, mediaId));
             if (file == null || file.stream() == null) return file;
-            return new Download(operationLock.guardStream(mediaId, file.stream()), file.contentType(), file.size());
+            return new Download(operationLock.guardStream(mediaId, file.stream()), file.contentType(), file.size(), file.sha256());
         });
     }
 
@@ -137,7 +137,7 @@ public class MediaUploadService {
                 current.setUploadStatus("MISSING"); current.setUploadError("Stored object missing"); media.save(current);
                 return new Download(null, null, null);
             }
-            return new Download(storage.open(current.getObjectKey()), current.getMimeType(), current.getStorageSizeBytes() == null ? current.getFileSize() : current.getStorageSizeBytes());
+            return new Download(storage.open(current.getObjectKey()), current.getMimeType(), current.getStorageSizeBytes() == null ? current.getFileSize() : current.getStorageSizeBytes(), current.getStorageSha256());
         } catch (IOException e) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "MEDIA_STORAGE_UNAVAILABLE", "Không thể đọc media lúc này.");
         }
@@ -258,6 +258,10 @@ public class MediaUploadService {
     private static ResourceNotFoundException notFound() { return new ResourceNotFoundException("Media not found"); }
     private static void requireNoTransaction() { if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Media mutex must be acquired before starting a transaction"); }
     private record UploadResult(MediaResponse response, ApiException error) {}
-    public record Download(InputStream stream, String contentType, Long size) {}
+    public record Download(InputStream stream, String contentType, Long size, String sha256) {
+        public Download(InputStream stream, String contentType, Long size) {
+            this(stream, contentType, size, null);
+        }
+    }
     private record Association(Long houseId, Long alertId, Long eventId) {}
 }
