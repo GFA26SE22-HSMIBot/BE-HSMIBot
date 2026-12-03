@@ -1,3 +1,9 @@
+> Schedule conflict and bounded catch-up (2026-12-02, source): estimate occupancy from successful
+> Mission timestamps for the same Robot and Workflow version. Active schedule writes check 90 days
+> of same-Robot occurrences. Robot-busy slots default to SKIPPED and can opt in to a bounded wait.
+> V81 adds the delay setting and duration query index. Schedule time columns and the due query
+> use UTC directly. See docs/integration/schedule-conflict-v1.md.
+>
 > Face enrollment integration follow-up (2026-11-13, source/test): FE's existing
 > slot1..slot5 endpoint is unchanged. Pi AI adds the missing /v1/faces/enroll
 > compatibility route; Robot adds authenticated IMAGES_READY/READY/ERROR ACKs,

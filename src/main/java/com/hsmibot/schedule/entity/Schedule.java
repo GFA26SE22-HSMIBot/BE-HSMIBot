@@ -7,6 +7,8 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import java.time.LocalDateTime;
 
 @Getter
@@ -30,15 +32,17 @@ public class Schedule extends AuditableEntity {
     @Column(name="robot_id") private Long robotId;
     @Column(name="cron_expression") private String cronExpression;
     @Column(name="timezone",nullable=false) private String timezone;
-    @Column(name="start_at") private LocalDateTime startAt;
-    @Column(name="end_at") private LocalDateTime endAt;
+    // Persist UTC wall times directly into timestamp-without-time-zone columns.
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME) @Column(name="start_at") private LocalDateTime startAt;
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME) @Column(name="end_at") private LocalDateTime endAt;
     @Column(name="repeat_interval") private Integer repeatInterval;
     @Column(name="enabled",nullable=false) private Boolean enabled;
     @Column(name="status",nullable=false) private String status;
     @Column(name="misfire_policy",nullable=false) private String misfirePolicy;
     @Column(name="max_retries",nullable=false) private Integer maxRetries;
     @Column(name="retry_count",nullable=false) private Integer retryCount;
-    @Column(name="next_run_at") private LocalDateTime nextRunAt;
-    @Column(name="last_run_at") private LocalDateTime lastRunAt;
+    @Column(name="busy_delay_seconds",nullable=false) private int busyDelaySeconds;
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME) @Column(name="next_run_at") private LocalDateTime nextRunAt;
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME) @Column(name="last_run_at") private LocalDateTime lastRunAt;
     @Column(name="last_error",columnDefinition="text") private String lastError;
 }
