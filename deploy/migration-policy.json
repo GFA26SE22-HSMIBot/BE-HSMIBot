@@ -251,5 +251,13 @@
    "79"
   ],
   "reason": "Adds only ai_conversation and ai_conversation_message tables with indexes. The V79 application ignores both new tables; no existing columns, constraints, or write paths change."
+ },
+ "V81__schedule_busy_delay.sql": {
+  "sha256": "62925a2e87241ea55f531f3ab40f636c19ebe5f06c51cdd573560e715c2b824f",
+  "backward_compatible": true,
+  "compatible_from": [
+   "80"
+  ],
+  "reason": "Adds a Schedule column with default 0 and an index for estimates. Older images can read and write existing rows; busy deferral requires V81 application code."
  }
 }

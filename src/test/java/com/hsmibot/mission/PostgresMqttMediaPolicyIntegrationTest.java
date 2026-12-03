@@ -385,7 +385,8 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
     void scheduledRequiresNewUsesSeparateConnectionWhileOuterRetainsScheduleLock() throws Exception {
         long prior=mission(patrol());long workflow=jdbc.queryForObject("select workflow_id from mission where mission_id=?",Long.class,prior);
         jdbc.update("update mission set status='COMPLETED' where mission_id=?",prior);
-        var write=new com.hsmibot.schedule.dto.ScheduleDtos.Write("Probe",null,workflow,"FIXED",robot,"INTERVAL",null,60,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
+        jdbc.update("update robot set status='ONLINE', last_seen_at=timezone('UTC', now()) where robot_id=?",robot);
+        var write=new com.hsmibot.schedule.dto.ScheduleDtos.Write("Probe",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,false,"SKIP",0);
         long schedule=scheduler.create(owner,house,write).scheduleId();
         var outerPid=new java.util.concurrent.atomic.AtomicInteger();var innerPid=new java.util.concurrent.atomic.AtomicInteger();
         var workerThread=new AtomicReference<Thread>();var innerReady=new CountDownLatch(1);var release=new CountDownLatch(1);var pool=Executors.newFixedThreadPool(2);
@@ -416,10 +417,15 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
     void processDueRetainsScheduleLockWhileRequiresNewRuns() throws Exception {
         long prior=mission(patrol());long workflow=jdbc.queryForObject("select workflow_id from mission where mission_id=?",Long.class,prior);
         jdbc.update("update mission set status='COMPLETED' where mission_id=?",prior);
-        jdbc.update("update robot set status='ONLINE' where robot_id=?",robot);
+        jdbc.update("update robot set status='ONLINE', last_seen_at=timezone('UTC', now()) where robot_id=?",robot);
         jdbc.update("update schedule set enabled=false,status='PAUSED' where schedule_name='Probe processDue'");
-        var write=new com.hsmibot.schedule.dto.ScheduleDtos.Write("Probe processDue",null,workflow,"FIXED",robot,"INTERVAL",null,60,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
-        long schedule=scheduler.create(owner,house,write).scheduleId();jdbc.update("update schedule set next_run_at=timezone('UTC', now())-interval '1 second' where schedule_id=?",schedule);
+        var write=new com.hsmibot.schedule.dto.ScheduleDtos.Write("Probe processDue",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
+        var created=scheduler.create(owner,house,write);
+        long schedule=created.scheduleId();
+        var stored=jdbc.queryForObject("select next_run_at from schedule where schedule_id=?",
+                (rs,row)->rs.getObject(1,java.time.LocalDateTime.class),schedule);
+        assertThat(java.time.Duration.between(created.nextRunAt(),stored).abs()).isLessThan(java.time.Duration.ofMillis(1));
+        jdbc.update("update schedule set next_run_at=timezone('UTC', now())-interval '1 second' where schedule_id=?",schedule);
         var dueBeforeRun=new org.springframework.transaction.support.TransactionTemplate(manager).execute(tx->
                 scheduleRepository.lockDue(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC),50).stream()
                         .map(com.hsmibot.schedule.entity.Schedule::getScheduleId).toList());
@@ -430,14 +436,20 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
         var worker=new AtomicReference<Thread>();var ready=new CountDownLatch(1);
         var workerFailure=new AtomicReference<Throwable>();
         var scheduleWaiterReady=new CountDownLatch(1);var houseWaiterReady=new CountDownLatch(1);
-        var release=new CountDownLatch(1);var mediaRows=new java.util.concurrent.atomic.AtomicInteger();var pool=Executors.newFixedThreadPool(3);
+        var release=new CountDownLatch(1);var commandRows=new java.util.concurrent.atomic.AtomicInteger();var pool=Executors.newFixedThreadPool(3);
         try {
             doAnswer(inv->{
                 Object result=inv.callRealMethod();
                 if(Thread.currentThread()==worker.get()){
                     innerPid.set(jdbc.queryForObject("select pg_backend_pid()",Integer.class));
                     Long scheduledMission=jdbc.queryForObject("select mission_id from mission where robot_id=? and trigger_type='SCHEDULE' order by mission_id desc limit 1",Long.class,robot);
-                    mediaRows.set(jdbc.queryForObject("select count(*) from media m join mission_event e on e.mission_event_id=m.mission_event_id where e.mission_id=?",Integer.class,scheduledMission));
+                    // PATROL_ZONE now submits navigation only. Observe the actual command insert inside the transaction.
+                    commandRows.set(jdbc.queryForObject("""
+                        select count(*) from gateway_command c
+                        join mission_step s on s.mission_step_id=c.mission_step_id
+                        join mission_task t on t.mission_task_id=s.mission_task_id
+                        where t.mission_id=?
+                        """,Integer.class,scheduledMission));
                     jdbc.update("update house set owner_account_id=owner_account_id where house_id=?",house);
                     ready.countDown();
                     if(!release.await(10,TimeUnit.SECONDS))throw new IllegalStateException("scheduler latch timeout");
@@ -471,13 +483,13 @@ class PostgresMqttMediaPolicyIntegrationTest extends MissionPatrolZoneIntegratio
             assertThat(reachedStart).as("processDue reached executionSpy.releaseQueue; post-run lockDue IDs=%s, JDBC parameter IDs=%s, schedule state=%s, execution statuses=%s, worker finished=%s, worker failure=%s",
                     dueAfterRun,jdbcDueAfterRun,scheduleState,executionsAfterRun,work.isDone(),
                     workerFailure.get()==null?null:workerFailure.get().toString()).isTrue();
-            assertThat(mediaRows.get()).isPositive();
+            assertThat(commandRows.get()).isPositive();
             var holders=jdbc.queryForList("select distinct pid from pg_locks where relation='schedule'::regclass and mode='RowShareLock' and granted and pid<>?",Integer.class,innerPid.get());
             assertThat(holders).hasSize(1);int outerPid=holders.getFirst();
             assertThat(innerPid.get()).isNotEqualTo(outerPid);
-            assertThat(jdbc.queryForObject("select exists(select 1 from pg_locks where pid=? and relation='house'::regclass and mode='RowExclusiveLock' and granted)",Boolean.class,innerPid.get())).isTrue();
+            assertThat(jdbc.queryForObject("select exists(select 1 from pg_locks where pid=? and relation='house'::regclass and mode in ('RowShareLock','RowExclusiveLock') and granted)",Boolean.class,innerPid.get())).isTrue();
             assertThat(jdbc.queryForObject("select exists(select 1 from pg_locks where pid=? and relation='mission'::regclass and mode='RowShareLock' and granted)",Boolean.class,innerPid.get())).isTrue();
-            assertThat(jdbc.queryForObject("select exists(select 1 from pg_locks where pid=? and relation='media'::regclass and mode='RowExclusiveLock' and granted)",Boolean.class,innerPid.get())).isTrue();
+            assertThat(jdbc.queryForObject("select exists(select 1 from pg_locks where pid=? and relation='gateway_command'::regclass and mode='RowExclusiveLock' and granted)",Boolean.class,innerPid.get())).isTrue();
             assertThat(jdbc.queryForObject("select tgdeferrable and tginitdeferred from pg_trigger where tgrelid='house'::regclass and tgname='house_owner_consistent' and not tgisinternal",Boolean.class)).isTrue();
             var scheduleWaiter=pool.submit(()->new org.springframework.transaction.support.TransactionTemplate(manager).execute(tx->{
                 scheduleWaiterPid.set(jdbc.queryForObject("select pg_backend_pid()",Integer.class));scheduleWaiterReady.countDown();

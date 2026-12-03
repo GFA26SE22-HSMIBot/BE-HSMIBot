@@ -6,8 +6,23 @@ import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.List;
 
 public interface MissionRepository extends JpaRepository<Mission, Long>, JpaSpecificationExecutor<Mission>, MissionRepositoryCustom {
+    interface Timing {
+        LocalDateTime getStartedAt();
+        LocalDateTime getCompletedAt();
+    }
+
+    @Query("""
+        select m.startedAt as startedAt, m.completedAt as completedAt
+        from Mission m
+        where m.robot.robotId=:robotId and m.workflow.workflowId=:workflowId
+          and m.status='COMPLETED' and m.startedAt is not null and m.completedAt > m.startedAt
+        order by m.completedAt desc, m.missionId desc
+        """)
+    List<Timing> recentTimings(@Param("robotId") Long robotId, @Param("workflowId") Long workflowId, Pageable page);
+
     @Query("select m from Mission m join fetch m.robot r join fetch r.house h where m.missionId=:id")
     Optional<Mission> findWithHouse(@Param("id") Long id);
     @Query("select new com.hsmibot.mission.repository.MissionExecutionHeader(m.missionId, r.house.houseId, m.status, m.contextJson) from Mission m join m.robot r where m.missionId=:id")

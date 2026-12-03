@@ -10,6 +10,8 @@ public final class AiConversationDtos {
 
     public record Summary(Long id, String title, Instant createdAt, Instant updatedAt, String lastMessage) {}
 
+    public record Bootstrap(List<Summary> conversations, Conversation activeConversation) {}
+
     public record Conversation(Long id, String title, Instant createdAt, Instant updatedAt,
                                List<Message> messages) {}
 

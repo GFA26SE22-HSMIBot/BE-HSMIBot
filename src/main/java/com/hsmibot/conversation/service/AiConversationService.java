@@ -52,6 +52,23 @@ public class AiConversationService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
+    public AiConversationDtos.Bootstrap bootstrap(Long accountId, Long houseId) {
+        authorize(accountId, houseId);
+        List<AiConversationDtos.Summary> summaries = conversations.listSummaries(accountId, houseId).stream()
+                .map(row -> new AiConversationDtos.Summary(row.getConversationId(), row.getTitle(),
+                        row.getCreatedAt(), row.getUpdatedAt(), row.getLastMessage()))
+                .toList();
+        if (summaries.isEmpty()) return new AiConversationDtos.Bootstrap(summaries, null);
+
+        AiConversation active = find(accountId, houseId, summaries.get(0).id());
+        List<AiConversationDtos.Message> history = messages.findRecentByConversationId(active.getConversationId())
+                .stream()
+                .map(this::messageView)
+                .toList();
+        return new AiConversationDtos.Bootstrap(summaries, view(active, history));
+    }
+
     @Transactional
     public AiConversationDtos.Conversation create(Long accountId, Long houseId, AiConversationDtos.CreateRequest request) {
         authorize(accountId, houseId);

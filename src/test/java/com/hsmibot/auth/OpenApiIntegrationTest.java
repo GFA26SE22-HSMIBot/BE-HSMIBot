@@ -18,6 +18,16 @@ class OpenApiIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
 
+    @Test void scheduleDocsDescribeTheEstimateAndConflictEnvelope() throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.paths['/api/houses/{houseId}/schedules/duration-estimate'].get.security[0].bearerAuth").exists())
+            .andExpect(jsonPath("$.components.schemas.ScheduleDurationEstimate.properties.reservationSeconds").exists())
+            .andExpect(jsonPath("$.components.schemas.ScheduleWrite.properties.busyDelaySeconds.maximum").value(300))
+            .andExpect(jsonPath("$.paths['/api/houses/{houseId}/schedules'].post.responses['409'].content['application/json'].examples.conflict.value.fieldErrors.suggestedStartAt").exists());
+        mvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
+        mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
+    }
+
     @Test void docsArePublicAndDescribeBearerAndWebRefreshWhileAccountRemainsProtected() throws Exception {
         mvc.perform(get("/swagger-ui.html")).andExpect(status().is3xxRedirection());
         mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
@@ -108,7 +118,8 @@ class OpenApiIntegrationTest {
                                 .contains(operation.path("operationId").asText());
                             boolean rawDownloadUrl = "createPrivateMediaDownloadUrl".equals(operation.path("operationId").asText());
                             boolean rawConfig = "downloadRobotConfigurationSnapshot".equals(operation.path("operationId").asText());
-                            assertThat(value.has(rawConfig ? "configuration" : rawMissionPage ? "content" : rawDownloadUrl ? "url" : "data")).isTrue();
+                            boolean rawMarkedCount = "markAllAlertsRead".equals(operation.path("operationId").asText());
+                            assertThat(value.has(rawConfig ? "configuration" : rawMissionPage ? "content" : rawDownloadUrl ? "url" : rawMarkedCount ? "markedCount" : "data")).isTrue();
                         }
                         else {
                             assertThat(value.has("code")).isTrue();
