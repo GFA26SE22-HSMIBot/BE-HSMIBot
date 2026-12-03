@@ -167,10 +167,10 @@ class MappingIntegrationTest {
    imported();var map=mapId(hid);var a=service.endpoints(owner,map).getFirst();
    var b=service.addEndpoint(owner,map,new EndpointCreate("B","B","map",BigDecimal.ONE,BigDecimal.ONE,BigDecimal.ZERO));
    var c=service.addEndpoint(owner,map,new EndpointCreate("C","C","map",BigDecimal.ONE,BigDecimal.ZERO,BigDecimal.ZERO));
-   var first=service.addZone(owner,map,zone("FIRST",rectangle(0,0,1,1),false));
-   var second=service.addZone(owner,map,zone("SECOND",rectangle(2,0,1,1),false));
+   var first=service.addZone(owner,map,new ZoneCreate("FIRST","FIRST",ZoneType.SPEED,"map",false,rectangle(0,0,1,1)));
+   var second=service.addZone(owner,map,new ZoneCreate("SECOND","SECOND",ZoneType.SPEED,"map",false,rectangle(2,0,1,1)));
    assertThat(service.zoneEndpoints(owner,map,first.zoneId())).isEmpty();
-   // The Zone's shape is not checked: A lies outside FIRST.
+   // The Zone's shape is not checked for membership: A lies outside FIRST.
    var set=service.setZoneEndpoints(owner,map,first.zoneId(),new ZoneEndpoints(List.of(c.endpointId(),a.endpointId())));
    assertThat(set).extracting(EndpointView::endpointId).containsExactly(c.endpointId(),a.endpointId());
    assertThat(set).extracting(EndpointView::zoneSequenceNo).containsExactly(1,2);

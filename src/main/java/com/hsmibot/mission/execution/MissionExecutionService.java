@@ -54,7 +54,7 @@ public class MissionExecutionService {
   * its computed budget, so exact budgets fail on any small delay. A stuck step still ends at its own timeout. */
  public static final int DELIVERY_SLACK_SECONDS=300;
  static final int WORKFLOW_MAX_COMMANDS=32, WORKFLOW_WRAPPER_BYTES=120, WORKFLOW_BUDGET_BYTES=4096-WORKFLOW_WRAPPER_BYTES, COMMAND_ENVELOPE_BYTES=300;
- /** A start pose older than this is not trusted for the NO_STOP start check. */
+ /** A start pose older than this is not trusted for route-plan start checks. */
  static final int START_POSE_MAX_AGE_MS=5000;
  private static final Set<String> TERMINAL=Set.of("COMPLETED","FAILED","CANCELLED");
  private static final Set<String> STEP_DONE=Set.of("COMPLETED","FAILED","CANCELLED","SKIPPED");

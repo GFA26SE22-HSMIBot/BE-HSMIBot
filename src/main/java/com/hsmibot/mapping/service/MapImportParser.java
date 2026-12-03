@@ -58,13 +58,13 @@ public class MapImportParser {
    if(value==null)throw error(400,"INVALID_MAP_METADATA","Thiếu endpoint_type.");
    if(!(value instanceof String s))throw error(400,"INVALID_MAP_METADATA","endpoint_type không hợp lệ.");
    try{return EndpointType.valueOf(s.strip().toUpperCase(Locale.ROOT));}
-   catch(IllegalArgumentException bad){throw error(400,"INVALID_MAP_METADATA","endpoint_type chỉ nhận WAYPOINT, CHARGER hoặc PARK.");}
+   catch(IllegalArgumentException bad){throw error(400,"INVALID_MAP_METADATA","endpoint_type chỉ nhận WAYPOINT, CHARGER, PARK hoặc EXIT.");}
  }
  private ZoneType zoneType(Object value) {
    if(value==null)throw error(400,"INVALID_MAP_METADATA","Thiếu zone_type.");
    if(!(value instanceof String s))throw error(400,"INVALID_MAP_METADATA","zone_type không hợp lệ.");
    try{return ZoneType.valueOf(s.strip().toUpperCase(Locale.ROOT));}
-   catch(IllegalArgumentException bad){throw error(400,"INVALID_MAP_METADATA","zone_type chỉ nhận KEEP_OUT, SPEED hoặc NO_STOP.");}
+   catch(IllegalArgumentException bad){throw error(400,"INVALID_MAP_METADATA","zone_type chỉ nhận KEEP_OUT, SPEED hoặc FREE_SPEED.");}
  }
  private Map<String,Object> object(Object value) {
    if(!(value instanceof Map<?,?> m)||m.keySet().stream().anyMatch(k->!(k instanceof String)))
