@@ -276,7 +276,19 @@ public class MissionService {
         if(req.zoneId()!=null)e.setDetectedZone(zones.findById(req.zoneId()).orElseThrow()); events.save(e); return eventView(e);
     }
     @Transactional(readOnly=true)
-    public Page<MissionDtos.EventView> eventList(Long accountId, Long houseId, String type, LocalDateTime from, LocalDateTime to, Pageable page) { policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to); return events.search(houseId,type,from,to,page).map(this::eventView); }
+    public Page<MissionDtos.EventView> eventList(Long accountId, Long houseId, String type, LocalDateTime from, LocalDateTime to, Pageable page) {
+        policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to);
+        Pageable deterministicPage = withEventTieBreaker(page);
+        return events.search(houseId,type,from,to,deterministicPage).map(this::eventView);
+    }
+    private static Pageable withEventTieBreaker(Pageable page) {
+        if (page == null || page.isUnpaged()) return page;
+        Sort sort = page.getSort();
+        if (sort.isUnsorted()) return PageRequest.of(page.getPageNumber(), page.getPageSize(), Sort.by(Sort.Direction.DESC, "missionEventId"));
+        if (sort.getOrderFor("missionEventId") != null) return page;
+        Sort.Direction primary = sort.iterator().next().getDirection();
+        return PageRequest.of(page.getPageNumber(), page.getPageSize(), sort.and(Sort.by(primary, "missionEventId")));
+    }
     public MissionDtos.View view(Mission m){return new MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());}
     private MissionDtos.EventView eventView(MissionEvent e){return new MissionDtos.EventView(e.getMissionEventId(),e.getMission().getMissionId(),e.getMissionStep()==null?null:e.getMissionStep().getMissionStepId(),e.getEventType(),e.getSeverity(),e.getSource(),e.getTitle(),e.getDescription(),e.getDetectedPositionX(),e.getDetectedPositionY(),e.getDetectedZone()==null?null:e.getDetectedZone().getZoneId(),e.getOccurredAt(),e.getIdempotencyKey());}
     private void validateWindow(LocalDateTime from,LocalDateTime to){if(from!=null&&to!=null&&!from.isBefore(to))throw error(400,"INVALID_REQUEST","from phải trước to.");}

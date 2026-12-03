@@ -23,7 +23,8 @@ class OpenApiIntegrationTest {
             .andExpect(jsonPath("$.paths['/api/houses/{houseId}/schedules/duration-estimate'].get.security[0].bearerAuth").exists())
             .andExpect(jsonPath("$.components.schemas.ScheduleDurationEstimate.properties.reservationSeconds").exists())
             .andExpect(jsonPath("$.components.schemas.ScheduleWrite.properties.busyDelaySeconds.maximum").value(300))
-            .andExpect(jsonPath("$.paths['/api/houses/{houseId}/schedules'].post.responses['409'].content['application/json'].examples.conflict.value.fieldErrors.suggestedStartAt").exists());
+            .andExpect(jsonPath("$.paths['/api/houses/{houseId}/schedules'].post.responses['409'].content['application/json'].examples.conflict.value.fieldErrors.suggestedStartAt").exists())
+            .andExpect(jsonPath("$.paths['/api/houses/{houseId}/schedules/{scheduleId}/history/page'].get.security[0].bearerAuth").exists());
         mvc.perform(get("/v3/api-docs.yaml")).andExpect(status().isOk());
         mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
     }

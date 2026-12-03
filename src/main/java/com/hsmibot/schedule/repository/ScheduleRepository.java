@@ -1,6 +1,6 @@
 package com.hsmibot.schedule.repository;
 import com.hsmibot.schedule.entity.Schedule; import org.springframework.data.domain.*; import org.springframework.data.jpa.repository.*; import org.springframework.data.repository.query.Param; import java.time.LocalDateTime; import java.util.*;
-public interface ScheduleRepository extends JpaRepository<Schedule,Long> {
+public interface ScheduleRepository extends JpaRepository<Schedule,Long>, JpaSpecificationExecutor<Schedule> {
  Page<Schedule> findByHouseHouseId(Long houseId,Pageable pageable); Optional<Schedule> findByHouseHouseIdAndScheduleId(Long houseId,Long scheduleId);
  default List<Schedule> lockDue(LocalDateTime now, int limit) {
      return lockDueUtc(now.toString(), limit);
