@@ -176,8 +176,9 @@ public class MissionRoutePlanner {
                     issues.add(new Issue("WORKFLOW_ZONE_NOT_FOUND", "Zone '" + key + "' không ACTIVE trên Map đang dùng của House.", v.stepId(), null));
                     return out;
                 }
-                if (zone.get().getZoneType() != null && !"SPEED".equals(zone.get().getZoneType())) {
-                    issues.add(new Issue("PATROL_ZONE_TYPE_INVALID", "PATROL_ZONE chỉ dùng Zone SPEED; '" + key + "' là " + zone.get().getZoneType() + ".", v.stepId(), null));
+                String zoneType = zone.get().getZoneType();
+                if (!"SPEED".equals(zoneType) && !"FREE_SPEED".equals(zoneType)) {
+                    issues.add(new Issue("PATROL_ZONE_TYPE_INVALID", "PATROL_ZONE chỉ dùng Zone SPEED hoặc FREE_SPEED; '" + key + "' là " + zoneType + ".", v.stepId(), null));
                     return out;
                 }
                 var stops = zoneEndpoints.endpoints(zone.get());

@@ -250,6 +250,8 @@ public class MappingService {
    catch(RuntimeException bad){throw error(409,"DATA_CONFLICT","Polygon lưu trữ cần được kiểm tra lại.");}
  }
  private ZoneType zoneType(Zone z){try{return z.getZoneType()==null?ZoneType.KEEP_OUT:ZoneType.valueOf(z.getZoneType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Zone có loại không được hỗ trợ.");}}
+ /** Patrol lists belong on SPEED and FREE_SPEED; KEEP_OUT never holds stops. */
+ private boolean patrolable(Zone z){var type=zoneType(z);return type==ZoneType.SPEED||type==ZoneType.FREE_SPEED;}
  private EndpointType endpointType(Endpoint e){try{return e.getEndpointType()==null?EndpointType.WAYPOINT:EndpointType.valueOf(e.getEndpointType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Endpoint có loại không được hỗ trợ.");}}
  private ZoneView view(Zone z){return new ZoneView(z.getZoneId(),z.getZoneKey(),z.getZoneName(),zoneType(z),z.getFrameId(),z.isWallFollowingEnabled(),points(z));}
  private EndpointView view(Endpoint e){
@@ -315,7 +317,7 @@ public class MappingService {
    releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);return view(z);}
  @Transactional public ZoneView updateZone(Long id,Long mapId,Long zid,ZoneWrite b){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);zones.saveAndFlush(z);
-   if(zoneType(z)!=ZoneType.SPEED)unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
+   if(!patrolable(z))unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
    releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);return view(z);}
  @Transactional public Deleted deleteZone(Long id,Long mapId,Long zid){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);
@@ -330,11 +332,11 @@ public class MappingService {
  @Transactional public List<EndpointView> zoneEndpoints(Long id,Long mapId,Long zid){
    var m=map(id,mapId,false);return endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zone(m,zid).getZoneId()).stream().map(this::view).toList();
  }
- /** Replaces the Zone's Endpoints in patrol order. Only SPEED Zones may hold WAYPOINT stops outside KEEP_OUT. */
+ /** Replaces the Zone's Endpoints in patrol order. SPEED and FREE_SPEED may hold WAYPOINT stops outside KEEP_OUT. */
  @Transactional public List<EndpointView> setZoneEndpoints(Long id,Long mapId,Long zid,ZoneEndpoints b){
    var m=map(id,mapId,true);var z=zone(m,zid);
-   if(zoneType(z)!=ZoneType.SPEED){
-     if(!b.endpointIds().isEmpty())throw error(409,"ZONE_ENDPOINTS_NOT_ALLOWED","Chỉ Zone SPEED được gán Endpoint tuần tra.");
+   if(!patrolable(z)){
+     if(!b.endpointIds().isEmpty())throw error(409,"ZONE_ENDPOINTS_NOT_ALLOWED","Chỉ Zone SPEED/FREE_SPEED được gán Endpoint tuần tra.");
      unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
      return List.of();
    }
