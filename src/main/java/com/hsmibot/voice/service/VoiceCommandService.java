@@ -345,12 +345,25 @@ public class VoiceCommandService {
     }
 
     private String intent(String text) {
-        if (containsAny(text, "phat tieng", "phat am thanh", "noi qua loa", "doc qua loa", "noi ", "doc ", "speak ", "say ")) return "SPEAK_TEXT";
+        if (isSpeakerCommand(text)) return "SPEAK_TEXT";
         if (containsAny(text, "ve tram sac", "quay ve tram sac", "di ve tram sac", "ve dock", "return to dock")) return "RETURN_TO_DOCK";
         if (containsAny(text, "tuan tra", "canh gioi", "patrol")) return "PATROL_LOCATION";
         if (containsAny(text, "kiem tra", "kiem sat", "inspect", "check")) return "INSPECT_LOCATION";
         if (containsAny(text, "di den", "di toi", "den ", "toi ", "navigate to", "go to")) return "GO_TO_LOCATION";
         return null;
+    }
+
+    private boolean isSpeakerCommand(String text) {
+        // "Phát hiện" is a common security phrase and must not be mistaken for TTS.
+        if (text.startsWith("phat hien ") || text.equals("phat hien")) return false;
+        return startsWithAny(text, "noi", "phat", "truyen", "doc", "speak", "say", "play audio")
+                || containsAny(text, "noi qua loa", "noi cho toi nghe", "phat tieng", "phat am thanh",
+                        "truyen tieng", "truyen am thanh", "doc qua loa", "play audio", "robot noi", "robot phat");
+    }
+
+    private boolean startsWithAny(String text, String... values) {
+        for (String value : values) if (text.equals(value) || text.startsWith(value + " ")) return true;
+        return false;
     }
 
     private boolean containsAny(String text, String... values) {

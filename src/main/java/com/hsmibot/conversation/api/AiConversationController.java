@@ -39,6 +39,14 @@ public class AiConversationController {
         return ApiResponse.of(service.list(accounts.resolve(principal, accountHeader), houseId));
     }
 
+    @GetMapping("/bootstrap")
+    public ApiResponse<AiConversationDtos.Bootstrap> bootstrap(
+            Principal principal,
+            @RequestHeader(value = "X-Account-Id", required = false) Long accountHeader,
+            @PathVariable Long houseId) {
+        return ApiResponse.of(service.bootstrap(accounts.resolve(principal, accountHeader), houseId));
+    }
+
     @PostMapping
     public ApiResponse<AiConversationDtos.Conversation> create(
             Principal principal,
