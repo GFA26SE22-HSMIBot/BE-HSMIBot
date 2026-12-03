@@ -240,9 +240,9 @@ public class MissionService {
     @Transactional(readOnly=true)
     public Page<MissionDtos.View> list(Long accountId, Long houseId, String status, Long robotId, LocalDateTime from, LocalDateTime to, Pageable page) {
         policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to); validateStatus(status);
-        return missions.search(houseId,status,robotId,from,to,page).map(this::view);
+        return missions.searchViews(houseId,status,robotId,from,to,page);
     }
-    private Mission getAccessible(Long accountId, Long id) { var m=missions.findById(id).orElseThrow(()->notFound()); access.member(accountId,m.getRobot().getHouse().getHouseId()); return m; }
+    private Mission getAccessible(Long accountId, Long id) { var m=missions.findWithHouse(id).orElseThrow(()->notFound()); access.member(accountId,m.getRobot().getHouse().getHouseId()); return m; }
     @Transactional(readOnly=true)
     public MissionDtos.View get(Long accountId, Long id) { var m=getAccessible(accountId,id);policies.require(accountId,m.getRobot().getHouse().getHouseId(),com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);return view(m); }
     public MissionDtos.View transition(Long accountId, Long id, MissionStatus target, String reason) {

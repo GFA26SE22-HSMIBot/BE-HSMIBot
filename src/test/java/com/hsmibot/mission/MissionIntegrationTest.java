@@ -84,7 +84,11 @@ class MissionIntegrationTest {
         mvc.perform(post("/api/missions/{id}/cancel",id).header("Authorization","Bearer "+jwt.issue(owner)))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
         mvc.perform(get("/api/missions/{id}/execution",id).header("Authorization","Bearer "+jwt.issue(owner)))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"))
+            .andExpect(jsonPath("$.data.snapshot").isMap());
+        mvc.perform(get("/api/missions/{id}/execution",id).param("includeSnapshot","false").header("Authorization","Bearer "+jwt.issue(owner)))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"))
+            .andExpect(jsonPath("$.data.snapshot").doesNotExist());
     }
 
     @Test void anonymousAndHeaderOnlyRequestsCannotAccessAnyMissionRoute() throws Exception {

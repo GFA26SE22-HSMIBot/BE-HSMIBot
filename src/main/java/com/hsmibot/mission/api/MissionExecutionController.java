@@ -30,7 +30,7 @@ public class MissionExecutionController {
  public record DetailResponse(MissionExecutionService.Detail data) {}
  @Operation(operationId="getMissionExecution",summary="Xem chi tiết thực thi Mission")
  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Snapshot và các Step, input/output JSON dạng chuỗi; không gọi Robot",content=@Content(mediaType="application/json",schema=@Schema(implementation=DetailResponse.class),examples=@ExampleObject(value="{\"data\":{\"missionId\":1,\"status\":\"QUEUED\",\"snapshot\":null,\"context\":\"{}\",\"tasks\":[],\"steps\":[]}}")))
- @GetMapping("/execution") public ApiResponse<MissionExecutionService.Detail> detail(@Parameter(hidden=true) Principal principal,@Parameter(description="ID Mission; cần quyền HISTORY hiện tại trong House",example="1") @PathVariable Long missionId){return ApiResponse.of(execution.detail(accounts.resolve(principal,null),missionId));}
+ @GetMapping("/execution") public ApiResponse<MissionExecutionService.Detail> detail(@Parameter(hidden=true) Principal principal,@Parameter(description="ID Mission; cần quyền HISTORY hiện tại trong House",example="1") @PathVariable Long missionId,@Parameter(description="Có trả executionSnapshot trong phản hồi (mặc định true; truyền false để giảm dung lượng JSON khi chỉ đọc danh sách bước).") @RequestParam(defaultValue="true") boolean includeSnapshot){return ApiResponse.of(execution.detail(accounts.resolve(principal,null),missionId,includeSnapshot));}
 
  @Schema(description="Envelope route plan của Mission")
  public record RouteResponse(com.hsmibot.mission.route.MissionRouteService.RouteView data) {}
