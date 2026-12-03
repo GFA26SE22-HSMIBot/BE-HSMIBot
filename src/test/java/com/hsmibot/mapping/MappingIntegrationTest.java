@@ -74,7 +74,7 @@ class MappingIntegrationTest {
    var row=maps.findByHouseHouseIdOrderByMapId(hid).getFirst();
    assertThat(storage.read(row.getBundleKey(),"endpoints.yaml")).isEqualTo(eps().getBytes());
    mvc.perform(get("/api/maps/"+mapId(hid)+"/image").header("Authorization","Bearer "+jwt.issue(member)))
-     .andExpect(status().isOk()).andExpect(content().contentType("image/png")).andExpect(header().string("Cache-Control","no-store"));
+     .andExpect(status().isOk()).andExpect(content().contentType("image/png")).andExpect(header().string("Cache-Control","private, no-cache"));
    mvc.perform(get("/api/houses/"+hid+"/map").header("Authorization","Bearer "+jwt.issue(member)))
      .andExpect(jsonPath("$.data.bundleKey").doesNotExist()).andExpect(jsonPath("$.data.robotMapKey").value("map_test"));
  }

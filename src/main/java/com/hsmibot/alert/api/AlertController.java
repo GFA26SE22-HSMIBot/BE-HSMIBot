@@ -55,16 +55,17 @@ public class AlertController {
     @ApiResponses({@ApiResponse(responseCode="200", description="Cảnh báo đã cập nhật", content=@Content(mediaType="application/json", schema=@Schema(implementation=AlertResponse.class), examples=@ExampleObject(value="{\"data\":{\"id\":1,\"readAt\":null}}"))), @ApiResponse(responseCode="404", description="Không tìm thấy hoặc không có quyền", content=@Content(mediaType="application/json", schema=@Schema(implementation=com.hsmibot.common.api.ApiError.class), examples=@ExampleObject(value="{\"code\":\"NOT_FOUND\",\"message\":\"Alert not found\",\"fieldErrors\":{}}")))})
     @DeleteMapping("/alerts/{id}/read") public ResponseEntity<AlertResponse> unread(@io.swagger.v3.oas.annotations.Parameter(hidden=true) Principal p, @io.swagger.v3.oas.annotations.Parameter(hidden=true) @RequestHeader(value="X-Account-Id", required=false) Long header, @PathVariable Long id) { return ResponseEntity.ok(service.markRead(accounts.resolve(p, header), id, false)); }
     @Operation(operationId = "markAllAlertsRead", summary = "Đánh dấu tất cả cảnh báo đã đọc")
-    @ApiResponse(responseCode = "200", description = "Số lượng cảnh báo đã đánh dấu đọc", content = @Content(mediaType = "application/json", examples = @ExampleObject(value = "{\"markedCount\":5}")))
+    @ApiResponse(responseCode = "200", description = "Số lượng cảnh báo đã đánh dấu đọc", content = @Content(mediaType = "application/json", schema = @Schema(implementation = MarkAllReadResponse.class), examples = @ExampleObject(value = "{\"markedCount\":5}")))
     @PutMapping("/alerts/read-all")
-    public java.util.Map<String, Integer> readAll(
+    public MarkAllReadResponse readAll(
             @io.swagger.v3.oas.annotations.Parameter(hidden = true) Principal p,
             @io.swagger.v3.oas.annotations.Parameter(hidden = true) @RequestHeader(value = "X-Account-Id", required = false) Long header,
             @Parameter(description = "ID ngôi nhà cần đánh dấu đã đọc toàn bộ", required = false) @RequestParam(required = false) Long houseId) {
-        return java.util.Map.of("markedCount", service.markAllRead(accounts.resolve(p, header), houseId));
+        return new MarkAllReadResponse(service.markAllRead(accounts.resolve(p, header), houseId));
     }
+    public record MarkAllReadResponse(int markedCount) {}
     @Operation(operationId = "unlinkAlertEvidence", summary = "Gỡ bằng chứng khỏi cảnh báo", description = "Chỉ xóa liên kết giữa cảnh báo và media trong alert_evidence; không xóa file Media vật lý.")
-    @ApiResponses({@ApiResponse(responseCode = "204", description = "Đã gỡ liên kết thành công"), @ApiResponse(responseCode = "404", description = "Không tìm thấy cảnh báo hoặc liên kết bằng chứng", content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class)))})
+    @ApiResponses({@ApiResponse(responseCode = "204", description = "Đã gỡ liên kết thành công"), @ApiResponse(responseCode = "404", description = "Không tìm thấy cảnh báo hoặc liên kết bằng chứng", content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class), examples = @ExampleObject(value = "{\"code\":\"NOT_FOUND\",\"message\":\"Không tìm thấy cảnh báo hoặc bằng chứng.\",\"fieldErrors\":{}}")))})
     @DeleteMapping("/alerts/{id}/evidence/{mediaId}")
     public ResponseEntity<Void> unlinkEvidence(@io.swagger.v3.oas.annotations.Parameter(hidden = true) Principal p, @io.swagger.v3.oas.annotations.Parameter(hidden = true) @RequestHeader(value = "X-Account-Id", required = false) Long header, @PathVariable Long id, @PathVariable Long mediaId) {
         service.unlinkEvidence(accounts.resolve(p, header), id, mediaId);

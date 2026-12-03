@@ -118,7 +118,8 @@ class OpenApiIntegrationTest {
                                 .contains(operation.path("operationId").asText());
                             boolean rawDownloadUrl = "createPrivateMediaDownloadUrl".equals(operation.path("operationId").asText());
                             boolean rawConfig = "downloadRobotConfigurationSnapshot".equals(operation.path("operationId").asText());
-                            assertThat(value.has(rawConfig ? "configuration" : rawMissionPage ? "content" : rawDownloadUrl ? "url" : "data")).isTrue();
+                            boolean rawMarkedCount = "markAllAlertsRead".equals(operation.path("operationId").asText());
+                            assertThat(value.has(rawConfig ? "configuration" : rawMissionPage ? "content" : rawDownloadUrl ? "url" : rawMarkedCount ? "markedCount" : "data")).isTrue();
                         }
                         else {
                             assertThat(value.has("code")).isTrue();
