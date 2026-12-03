@@ -18,7 +18,9 @@ import com.hsmibot.workflow.entity.WorkflowStatus;
 import com.hsmibot.workflow.repository.WorkflowRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -68,8 +70,34 @@ public class ScheduleService {
 
     @Transactional(readOnly = true)
     public Page<View> list(Long accountId, Long houseId, Pageable page) {
+        return list(accountId, houseId, null, null, page);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<View> list(Long accountId, Long houseId, String status, String search, Pageable page) {
         access.member(accountId, houseId);
-        return schedules.findByHouseHouseId(houseId, page).map(this::view);
+        Pageable deterministicPage = withTieBreaker(page, "scheduleId");
+        boolean hasStatus = status != null && !status.isBlank();
+        boolean hasSearch = search != null && !search.isBlank();
+        if (!hasStatus && !hasSearch) {
+            return schedules.findByHouseHouseId(houseId, deterministicPage).map(this::view);
+        }
+        org.springframework.data.jpa.domain.Specification<Schedule> spec = (root, query, cb) -> {
+            var predicates = new java.util.ArrayList<jakarta.persistence.criteria.Predicate>();
+            predicates.add(cb.equal(root.get("house").get("houseId"), houseId));
+            if (hasStatus) {
+                predicates.add(cb.equal(root.get("status"), status.trim().toUpperCase(java.util.Locale.ROOT)));
+            }
+            if (hasSearch) {
+                String pattern = "%" + search.trim().toLowerCase(java.util.Locale.ROOT) + "%";
+                predicates.add(cb.or(
+                    cb.like(cb.lower(root.get("scheduleName")), pattern),
+                    cb.like(cb.lower(cb.coalesce(root.get("description"), "")), pattern)
+                ));
+            }
+            return cb.and(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
+        };
+        return schedules.findAll(spec, deterministicPage).map(this::view);
     }
 
     @Transactional(readOnly = true)
@@ -160,6 +188,23 @@ public class ScheduleService {
     public List<Execution> history(Long accountId, Long houseId, Long id) {
         get(accountId, houseId, id);
         return executions.findTop100ByScheduleScheduleIdOrderByScheduledAtDesc(id).stream().map(this::execution).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Page<Execution> historyPage(Long accountId, Long houseId, Long id, Pageable page) {
+        get(accountId, houseId, id);
+        return executions.findByScheduleScheduleId(id, withTieBreaker(page, "executionId")).map(this::execution);
+    }
+
+    private static Pageable withTieBreaker(Pageable page, String tieBreakerField) {
+        if (page == null || page.isUnpaged()) return page;
+        Sort sort = page.getSort();
+        if (sort.isUnsorted()) {
+            return PageRequest.of(page.getPageNumber(), page.getPageSize(), Sort.by(Sort.Direction.DESC, tieBreakerField));
+        }
+        if (sort.getOrderFor(tieBreakerField) != null) return page;
+        Sort.Direction primary = sort.iterator().next().getDirection();
+        return PageRequest.of(page.getPageNumber(), page.getPageSize(), sort.and(Sort.by(primary, tieBreakerField)));
     }
 
     private Schedule lockForOwner(Long accountId, Long houseId, Long id) {

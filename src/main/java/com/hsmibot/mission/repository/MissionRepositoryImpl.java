@@ -29,13 +29,13 @@ public class MissionRepositoryImpl implements MissionRepositoryCustom {
         CriteriaQuery<MissionDtos.View> cq = cb.createQuery(MissionDtos.View.class);
         Root<Mission> root = cq.from(Mission.class);
         Join<Object, Object> robot = root.join("robot");
-        Join<Object, Object> house = robot.join("house");
+        Path<Long> robotHouseId = robot.get("house").get("houseId");
 
-        var predicates = buildPredicates(cb, root, robot, house, houseId, status, robotId, from, to);
+        var predicates = buildPredicates(cb, root, robot, robotHouseId, houseId, status, robotId, from, to);
         cq.select(cb.construct(
             MissionDtos.View.class,
             root.get("missionId"),
-            house.get("houseId"),
+            robotHouseId,
             robot.get("robotId"),
             root.get("missionName"),
             root.get("status"),
@@ -61,8 +61,8 @@ public class MissionRepositoryImpl implements MissionRepositoryCustom {
             CriteriaQuery<Long> countQuery = cb.createQuery(Long.class);
             Root<Mission> countRoot = countQuery.from(Mission.class);
             Join<Object, Object> countRobot = countRoot.join("robot");
-            Join<Object, Object> countHouse = countRobot.join("house");
-            var countPredicates = buildPredicates(cb, countRoot, countRobot, countHouse, houseId, status, robotId, from, to);
+            Path<Long> countHouseId = countRobot.get("house").get("houseId");
+            var countPredicates = buildPredicates(cb, countRoot, countRobot, countHouseId, houseId, status, robotId, from, to);
             countQuery.select(cb.count(countRoot));
             countQuery.where(countPredicates.toArray(Predicate[]::new));
             return em.createQuery(countQuery).getSingleResult();
@@ -70,11 +70,11 @@ public class MissionRepositoryImpl implements MissionRepositoryCustom {
     }
 
     private static List<Predicate> buildPredicates(CriteriaBuilder cb, Root<Mission> root,
-                                                   Join<Object, Object> robot, Join<Object, Object> house,
+                                                   Join<Object, Object> robot, Path<Long> robotHouseId,
                                                    Long houseId, String status, Long robotId,
                                                    LocalDateTime from, LocalDateTime to) {
         var predicates = new ArrayList<Predicate>();
-        predicates.add(cb.equal(house.get("houseId"), houseId));
+        predicates.add(cb.equal(robotHouseId, houseId));
         if (status != null) predicates.add(cb.equal(root.get("status"), status));
         if (robotId != null) predicates.add(cb.equal(robot.get("robotId"), robotId));
         if (from != null) predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), from));
@@ -83,12 +83,19 @@ public class MissionRepositoryImpl implements MissionRepositoryCustom {
     }
 
     private static List<Order> toOrders(Sort sort, CriteriaBuilder cb, Root<Mission> root) {
-        if (sort == null || sort.isUnsorted()) return List.of();
+        if (sort == null || sort.isUnsorted()) return List.of(cb.desc(root.get("missionId")));
         var orders = new ArrayList<Order>();
+        boolean hasMissionId = false;
+        Sort.Direction primaryDirection = Sort.Direction.DESC;
         for (var s : sort) {
+            if (orders.isEmpty()) primaryDirection = s.getDirection();
+            if ("missionId".equals(s.getProperty())) hasMissionId = true;
             Path<?> path = root;
             for (String part : s.getProperty().split("\\.")) path = path.get(part);
             orders.add(s.isAscending() ? cb.asc(path) : cb.desc(path));
+        }
+        if (!hasMissionId) {
+            orders.add(primaryDirection.isAscending() ? cb.asc(root.get("missionId")) : cb.desc(root.get("missionId")));
         }
         return orders;
     }

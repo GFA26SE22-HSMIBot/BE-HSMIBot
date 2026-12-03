@@ -46,7 +46,19 @@ import com.hsmibot.common.api.ApiError;
      @Parameter(description="ID Robot. Bỏ trống khi House chỉ có một Robot.",example="21") @RequestParam(required=false) Long robotId) {
   return ApiResponse.of(service.durationEstimate(id(p),houseId,workflowId,robotId));
  }
- @GetMapping @Operation(operationId="listHouseSchedules",summary="Liệt kê Schedule của House") @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Danh sách Schedule",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"content\":[],\"totalElements\":0}}"))) public ApiResponse<Page<View>> list(@Parameter(hidden=true) Principal p,@PathVariable Long houseId,@PageableDefault(size=20,sort="createdAt",direction=Sort.Direction.DESC) Pageable page){return ApiResponse.of(service.list(id(p),houseId,page));}
+ @GetMapping @Operation(operationId="listHouseSchedules",summary="Liệt kê Schedule của House")
+ @io.swagger.v3.oas.annotations.responses.ApiResponses({
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Danh sách Schedule theo trang (mặc định size=20, hỗ trợ lọc status và search). OWNER và MEMBER của House được xem.",useReturnTypeSchema=true,content=@Content(mediaType=JSON,examples=@ExampleObject(value="{\"data\":{\"content\":[],\"totalElements\":0,\"totalPages\":0,\"size\":9,\"number\":0}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="401",description="Chưa xác thực",content=@Content(mediaType=JSON,schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=UNAUTHORIZED))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Cần quyền OWNER hoặc MEMBER",content=@Content(mediaType=JSON,schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=HOUSE_DENIED)))
+ })
+ public ApiResponse<Page<View>> list(@Parameter(hidden=true) Principal p,
+     @Parameter(description="House mà tài khoản có membership ACTIVE",example="1") @PathVariable Long houseId,
+     @Parameter(description="Lọc trạng thái ACTIVE, PAUSED, EXPIRED hoặc FAILED; bỏ qua để lấy tất cả",example="ACTIVE") @RequestParam(required=false) String status,
+     @Parameter(description="Tìm gần đúng theo tên hoặc mô tả lịch trình",example="tuần tra") @RequestParam(required=false) String search,
+     @org.springdoc.core.annotations.ParameterObject @PageableDefault(size=20,sort="createdAt",direction=Sort.Direction.DESC) Pageable page){
+  return ApiResponse.of(service.list(id(p),houseId,status,search,page));
+ }
  @GetMapping("/{scheduleId}") @Operation(operationId="getHouseSchedule",summary="Xem Schedule") @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Chi tiết Schedule",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"scheduleId\":1,\"timezone\":\"Asia/Ho_Chi_Minh\"}}"))) public ApiResponse<View> get(@Parameter(hidden=true) Principal p,@PathVariable Long houseId,@PathVariable Long scheduleId){return ApiResponse.of(service.get(id(p),houseId,scheduleId));}
  @PutMapping("/{scheduleId}") @Operation(operationId="updateHouseSchedule",summary="Sửa Schedule")
  @io.swagger.v3.oas.annotations.responses.ApiResponses({
@@ -82,5 +94,21 @@ import com.hsmibot.common.api.ApiError;
  @PostMapping("/{scheduleId}/disable") @Operation(operationId="disableHouseSchedule",summary="Tạm dừng Schedule") @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Schedule PAUSED",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"status\":\"PAUSED\"}}"))) public ApiResponse<View> disable(@Parameter(hidden=true) Principal p,@PathVariable Long houseId,@PathVariable Long scheduleId){return ApiResponse.of(service.toggle(id(p),houseId,scheduleId,false));}
  @DeleteMapping("/{scheduleId}") @Operation(operationId="deleteHouseSchedule",summary="Xóa Schedule chưa chạy") @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="204",description="Đã xóa") public ResponseEntity<Void> delete(@Parameter(hidden=true) Principal p,@PathVariable Long houseId,@PathVariable Long scheduleId){service.delete(id(p),houseId,scheduleId);return ResponseEntity.noContent().build();}
  @GetMapping("/{scheduleId}/history") @Operation(operationId="listScheduleHistory",summary="Xem lịch sử kích hoạt Schedule") @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Execution history",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":[]}"))) public ApiResponse<List<Execution>> history(@Parameter(hidden=true) Principal p,@PathVariable Long houseId,@PathVariable Long scheduleId){return ApiResponse.of(service.history(id(p),houseId,scheduleId));}
+
+ @GetMapping("/{scheduleId}/history/page")
+ @Operation(operationId="listScheduleHistoryPage",summary="Phân trang lịch sử kích hoạt Schedule")
+ @io.swagger.v3.oas.annotations.responses.ApiResponses({
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Trang lịch sử kích hoạt của Schedule (mặc định size=10, mới nhất trước). OWNER và MEMBER của House được xem.",useReturnTypeSchema=true,content=@Content(mediaType=JSON,examples=@ExampleObject(value="{\"data\":{\"content\":[],\"totalElements\":0,\"totalPages\":0,\"size\":10,\"number\":0}}"))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="401",description="Chưa xác thực",content=@Content(mediaType=JSON,schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=UNAUTHORIZED))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Cần quyền OWNER hoặc MEMBER",content=@Content(mediaType=JSON,schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=HOUSE_DENIED))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="404",description="Không tìm thấy Schedule trong House",content=@Content(mediaType=JSON,schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=NOT_FOUND)))
+ })
+ public ApiResponse<Page<Execution>> historyPage(
+     @Parameter(hidden=true) Principal p,
+     @Parameter(description="House mà tài khoản có membership ACTIVE",example="1") @PathVariable Long houseId,
+     @Parameter(description="Schedule thuộc House",example="21") @PathVariable Long scheduleId,
+     @org.springdoc.core.annotations.ParameterObject @PageableDefault(size=10,sort="scheduledAt",direction=Sort.Direction.DESC) Pageable page) {
+  return ApiResponse.of(service.historyPage(id(p),houseId,scheduleId,page));
+ }
 }
 

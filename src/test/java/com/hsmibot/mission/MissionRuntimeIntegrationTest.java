@@ -274,4 +274,37 @@ class MissionRuntimeIntegrationTest {
   assertThat(service.create(owner,house,request()).status()).isEqualTo("QUEUED");
  }
 
+ @Test void scheduleListSupportsFilterSearchAndPagedHistory() throws Exception {
+  var active=schedules.create(owner,house,new ScheduleDtos.Write("Patrol Morning","Morning sweep",workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0));
+  schedules.create(owner,house,new ScheduleDtos.Write("Patrol Night","Evening check",workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,false,"SKIP",0));
+  var first=LocalDateTime.now(ZoneOffset.UTC).minusHours(25).withNano(0);
+  var entity=scheduleRepository.findById(active.scheduleId()).orElseThrow();
+  for(int i=0;i<15;i++){
+   var exec=new com.hsmibot.schedule.entity.ScheduleExecution();
+   exec.setSchedule(entity);exec.setScheduledAt(first.plusHours(i));exec.setCreatedAt(first.plusHours(i));
+   exec.setIdempotencyKey("hist-"+i);exec.setStatus("SKIPPED");exec.setAttempt(1);
+   scheduleExecutions.save(exec);
+  }
+  mvc.perform(get("/api/houses/{houseId}/schedules",house)
+      .queryParam("status","PAUSED").queryParam("search","night").queryParam("size","9")
+      .with(jwt().jwt(j->j.subject(owner.toString()))))
+      .andExpect(status().isOk())
+      .andExpect(jsonPath("$.data.totalElements").value(1))
+      .andExpect(jsonPath("$.data.content[0].name").value("Patrol Night"));
+
+  mvc.perform(get("/api/houses/{houseId}/schedules/{scheduleId}/history/page",house,active.scheduleId())
+      .queryParam("page","0").queryParam("size","10")
+      .with(jwt().jwt(j->j.subject(owner.toString()))))
+      .andExpect(status().isOk())
+      .andExpect(jsonPath("$.data.totalElements").value(15))
+      .andExpect(jsonPath("$.data.totalPages").value(2))
+      .andExpect(jsonPath("$.data.content.length()").value(10));
+
+  mvc.perform(get("/api/houses/{houseId}/schedules/{scheduleId}/history/page",house,active.scheduleId())
+      .queryParam("page","1").queryParam("size","10")
+      .with(jwt().jwt(j->j.subject(owner.toString()))))
+      .andExpect(status().isOk())
+      .andExpect(jsonPath("$.data.content.length()").value(5));
+ }
+
 }
