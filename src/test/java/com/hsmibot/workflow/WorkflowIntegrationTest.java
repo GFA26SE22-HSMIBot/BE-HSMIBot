@@ -149,6 +149,7 @@ class WorkflowIntegrationTest {
         empty.setMap(maps.findByHouseHouseIdOrderByMapId(houseId).getFirst());
         empty.setZoneKey("ZONE_EMPTY");
         empty.setZoneName("Zone trống");
+        empty.setZoneType("SPEED");
         empty.setFrameId("map");
         empty.setStatus("ACTIVE");
         empty.setBoundaryData("[{\"x\":6,\"y\":6},{\"x\":9,\"y\":6},{\"x\":9,\"y\":9},{\"x\":6,\"y\":9}]");
@@ -305,6 +306,7 @@ class WorkflowIntegrationTest {
         endpoint.setMap(map);
         endpoint.setEndpointKey("EP_START");
         endpoint.setEndpointName("Start");
+        endpoint.setEndpointType("WAYPOINT");
         endpoint.setFrameId("map");
         endpoint.setStatus("ACTIVE");
         endpoint.setPositionX(BigDecimal.ONE);
@@ -317,6 +319,7 @@ class WorkflowIntegrationTest {
         zone.setMap(map);
         zone.setZoneKey("ZONE_A");
         zone.setZoneName("Zone A");
+        zone.setZoneType("SPEED");
         zone.setFrameId("map");
         zone.setStatus("ACTIVE");
         zone.setWallFollowingEnabled(false);

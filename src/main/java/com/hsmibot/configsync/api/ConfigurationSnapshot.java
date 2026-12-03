@@ -36,14 +36,14 @@ public record ConfigurationSnapshot(
     @Schema(description="Polygon; không tự chứng nhận Nav2 đã áp dụng keep-out/speed masks") public record Zone(
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) Long id,@Schema(requiredMode=Schema.RequiredMode.REQUIRED) String key,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) String name,@Schema(requiredMode=Schema.RequiredMode.REQUIRED) Long mapId,
-        @Schema(allowableValues={"KEEP_OUT","SPEED","NO_STOP"},requiredMode=Schema.RequiredMode.REQUIRED) String type,
+        @Schema(allowableValues={"KEEP_OUT","SPEED","FREE_SPEED"},requiredMode=Schema.RequiredMode.REQUIRED) String type,
         @Schema(example="map",requiredMode=Schema.RequiredMode.REQUIRED) String frameId,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) boolean enabled,@Schema(requiredMode=Schema.RequiredMode.REQUIRED) boolean wallFollowingEnabled,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) List<Point> polygon) {}
     @Schema(description="Waypoint tuyệt đối; BE vẫn giải quyết endpointKey thành pose cho Mission") public record Endpoint(
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) Long id,@Schema(requiredMode=Schema.RequiredMode.REQUIRED) String key,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) String name,@Schema(requiredMode=Schema.RequiredMode.REQUIRED) Long mapId,
-        @Schema(allowableValues={"WAYPOINT","CHARGER","PARK"},requiredMode=Schema.RequiredMode.REQUIRED) String type,
+        @Schema(allowableValues={"WAYPOINT","CHARGER","PARK","EXIT"},requiredMode=Schema.RequiredMode.REQUIRED) String type,
         @Schema(example="map",requiredMode=Schema.RequiredMode.REQUIRED) String frameId,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED) boolean enabled,
         @Schema(description="Mét",requiredMode=Schema.RequiredMode.REQUIRED) BigDecimal x,

@@ -39,7 +39,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Offline Mission Route Plan: multi-zone ordering, Zone rules (SPEED_LIMIT, NO_STOP, KEEP_OUT), plan snapshot, DOCK and
+ * Offline Mission Route Plan: multi-zone ordering, Zone rules (SPEED_LIMIT, FREE_SPEED, KEEP_OUT), plan snapshot, DOCK and
  * WAIT durations, through the real services with MQTT doubles. Nothing reaches a Robot or a broker.
  */
 @SpringBootTest(properties={"app.robot.mqtt.enabled=false","app.schedule.enabled=false","app.auth.allow-account-header=false",
@@ -74,10 +74,10 @@ class MissionRoutePlanIntegrationTest {
    map=maps.saveAndFlush(m).getMapId();
    var a1=zone(m,"ZONE_A","SPEED",null,0,0,5,5);
    var b=zone(m,"ZONE_B","SPEED",new BigDecimal("0.10"),6,0,10,5);
-   zone(m,"ZONE_NS","NO_STOP",null,12,0,15,3);
+   zone(m,"ZONE_NS","FREE_SPEED",null,12,0,15,3);
    zone(m,"ZONE_KO","KEEP_OUT",null,12,10,15,13);
    var g=zone(m,"ZONE_G","KEEP_OUT",null,0,10,4,14);
-   zone(m,"ZONE_EMPTY","KEEP_OUT",null,6,10,9,13);
+   zone(m,"ZONE_EMPTY","FREE_SPEED",null,6,10,9,13);
    endpoint(m,"A1","1","1","WAYPOINT",a1,1);endpoint(m,"A2","4","1","WAYPOINT",a1,2);endpoint(m,"A3","4","4","WAYPOINT",a1,3);endpoint(m,"A4","1","4","WAYPOINT",a1,4);
    endpoint(m,"B1","7","1","WAYPOINT",b,1);endpoint(m,"B2","9","1","WAYPOINT",b,2);endpoint(m,"B3","8","4","WAYPOINT",b,3);
    endpoint(m,"G1","1","11","WAYPOINT",g,1);endpoint(m,"G2","3","13","WAYPOINT",g,2);
@@ -173,7 +173,8 @@ class MissionRoutePlanIntegrationTest {
   assertThat(speed.get("ZONE_A").path("ruleType").asText()).isEqualTo("SPEED_LIMIT");
   assertThat(speed.get("ZONE_A").path("maxLinearVelocity").asDouble()).isEqualTo(0.15);assertThat(speed.get("ZONE_A").path("maxAngularVelocity").asDouble()).isEqualTo(0.65);
   assertThat(speed.get("ZONE_B").path("maxLinearVelocity").asDouble()).as("the lower Zone limit wins").isEqualTo(0.10);
-  assertThat(speed.get("ZONE_NS").path("ruleType").asText()).isEqualTo("NO_STOP");assertThat(speed.get("ZONE_KO").path("ruleType").asText()).isEqualTo("KEEP_OUT");
+  assertThat(speed.get("ZONE_NS").path("ruleType").asText()).isEqualTo("FREE_SPEED");assertThat(speed.get("ZONE_NS").path("enforcement").asText()).isEqualTo("DISABLED");
+  assertThat(speed.get("ZONE_KO").path("ruleType").asText()).isEqualTo("KEEP_OUT");
   assertThat(plan.path("navigationDefaults").path("maxLinearVelocity").asDouble()).isEqualTo(0.20);
   assertThat(plan.path("navigationDefaults").path("maxAngularVelocity").asDouble()).isEqualTo(0.70);
   assertThat(plan.path("warnings").toString()).as("B3 -> dock as a straight line crosses ZONE_KO").contains("SEGMENT_MAY_CROSS_KEEP_OUT");
@@ -226,25 +227,33 @@ class MissionRoutePlanIntegrationTest {
   assertThat(plan(id).path("warnings").toString()).contains("DUPLICATE_ENDPOINT_VISIT");
  }
 
- @Test void noStopRefusesOnlyAStationaryStepInsideTheZone(){
-  refused(mission(move("IN_NS"),waitFor("Chờ trong vùng",5)),"NO_STOP_DWELL");
-  refused(mission(waitFor("Chờ",5),move("WP1")),"NO_STOP_START_POSITION_UNKNOWN");
-  for(var specs:List.of(new Spec[]{move("WP1"),waitFor("Chờ ngoài vùng",5)},new Spec[]{move("NEAR_NS"),waitFor("Chờ sát vùng",5),dock("NEAR_NS")},
-    new Spec[]{move("IN_NS"),move("WP1"),waitFor("Chờ",5)})){
+ @Test void freeSpeedAllowsStoppingAndExitEndpointsAreNotNavigable(){
+  for(var specs:List.of(new Spec[]{move("IN_NS"),waitFor("Chờ trong vùng",5)},new Spec[]{waitFor("Chờ",5),move("WP1")},
+    new Spec[]{move("WP1"),waitFor("Chờ ngoài vùng",5)},new Spec[]{move("NEAR_NS"),waitFor("Chờ sát vùng",5),dock("NEAR_NS")})){
    var ok=started(specs);
-   assertThat(missionStatus(ok)).as("a waypoint, stop or dock may sit anywhere outside KEEP_OUT").isEqualTo("RUNNING");
+   assertThat(missionStatus(ok)).as("FREE_SPEED no longer refuses WAIT; KEEP_OUT still blocks entry").isEqualTo("RUNNING");
    execution.cancel(owner,ok,null);
   }
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   var m=maps.findById(map).orElseThrow();
+   endpoint(m,"EXIT1","16","8","EXIT",null,null);
+  });
+  refused(mission(move("EXIT1")),"EXIT_ENDPOINT_NOT_NAVIGABLE");
  }
 
  @Test void keepOutRefusesTargetsEvenWhenTheEndpointIsAssignedToTheZone(){
   refused(mission(move("KO1")),"TARGET_IN_KEEP_OUT");
-  refused(mission(patrol("ZONE_G")),"KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT");
+  refused(mission(patrol("ZONE_G")),"PATROL_ZONE_TYPE_INVALID");
   refused(mission(move("G1")),"KEEP_OUT_ZONE_HAS_ASSIGNED_ENDPOINT");
  }
 
  @Test void unusableZonesAndDocksAreRefused(){
-  refused(mission(patrol("ZONE_EMPTY")),"PATROL_ZONE_NO_ENDPOINTS");
+  refused(mission(patrol("ZONE_EMPTY")),"PATROL_ZONE_TYPE_INVALID");
+  new TransactionTemplate(manager).executeWithoutResult(tx->{
+   var m=maps.findById(map).orElseThrow();
+   zone(m,"ZONE_EMPTY_SPEED","SPEED",null,16,10,18,12);
+  });
+  refused(mission(patrol("ZONE_EMPTY_SPEED")),"PATROL_ZONE_NO_ENDPOINTS");
   refused(mission(patrol("ZONE_MISSING")),"WORKFLOW_ZONE_NOT_FOUND");
   refused(mission(dock("WP1")),"DOCK_ENDPOINT_TYPE_INVALID");
   refused(mission(dock("NOPE")),"WORKFLOW_ENDPOINT_NOT_FOUND");
@@ -287,7 +296,7 @@ class MissionRoutePlanIntegrationTest {
 
  @Test void previewUsesTheSamePlannerWithoutPersisting() throws Exception{
   var good=workflow(patrol("ZONE_A"),waitFor("Chờ",5),dock("DOCK1"));
-  var bad=workflow(waitFor("Chờ",5),move("IN_NS"),waitFor("Chờ trong vùng",5));
+  var bad=workflow(move("KO1"));
   var ok=json.readTree(mvc.perform(get("/api/houses/"+house+"/workflows/"+good+"/route-preview").with(jwt().jwt(j->j.subject(owner.toString()))))
    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data");
   assertThat(ok.path("valid").asBoolean()).isTrue();assertThat(keys(ok.path("plan"))).containsExactly("A1","A2","A3","A4","DOCK1");
@@ -295,16 +304,9 @@ class MissionRoutePlanIntegrationTest {
   var no=json.readTree(mvc.perform(get("/api/houses/"+house+"/workflows/"+bad+"/route-preview").with(jwt().jwt(j->j.subject(owner.toString()))))
    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data");
   assertThat(no.path("valid").asBoolean()).isFalse();
-  assertThat(no.path("issues").toString()).contains("NO_STOP_DWELL").doesNotContain("NO_STOP_TARGET");
-  assertThat(no.path("plan").path("warnings").toString()).as("start position is only known at Mission start").contains("NO_STOP_START_POSITION_UNKNOWN");
+  assertThat(no.path("issues").toString()).contains("TARGET_IN_KEEP_OUT");
  }
- @Test void theLivePoseDrivesTheStartCheckTheActiveWaypointAndTheActiveRule() throws Exception{
-  telemetry(13,1);
-  refused(mission(waitFor("Chờ",5),move("WP1")),"NO_STOP_DWELL_AT_START");
-  telemetry(11.85,1);
-  var beside=started(waitFor("Chờ sát vùng",5),move("WP1"));
-  assertThat(missionStatus(beside)).as("only inside the polygon is a dwell in NO_STOP").isEqualTo("RUNNING");
-  execution.cancel(owner,beside,null);
+ @Test void theLivePoseDrivesTheActiveWaypointAndTheActiveRule() throws Exception{
   telemetry(17,8);
   var waiting=started(waitFor("Chờ",5),move("WP1"));
   assertThat(missionStatus(waiting)).isEqualTo("RUNNING");

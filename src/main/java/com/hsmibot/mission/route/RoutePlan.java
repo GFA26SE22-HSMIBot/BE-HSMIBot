@@ -36,7 +36,7 @@ public record RoutePlan(
     /** One Zone rule. polygon is the stored Zone; enforcedPolygon is what the Robot receives (convex, at most 8 vertices). */
     @Schema(name = "RoutePlanPolicy")
     public record Policy(String policyId, Long zoneId, String zoneKey, String zoneName,
-                         @Schema(allowableValues = {"SPEED_LIMIT", "NO_STOP", "KEEP_OUT"}) String ruleType,
+                         @Schema(allowableValues = {"SPEED_LIMIT", "FREE_SPEED", "KEEP_OUT"}) String ruleType,
                          @Schema(nullable = true) Double maxLinearVelocity, @Schema(nullable = true) Double maxAngularVelocity,
                          List<List<Double>> polygon, @Schema(nullable = true) List<List<Double>> enforcedPolygon,
                          @Schema(description = "Cách Robot thực thi luật này.", allowableValues = {"ROBOT_SPEED_ZONE", "PLAN_VALIDATION", "DISABLED"}) String enforcement) {}
