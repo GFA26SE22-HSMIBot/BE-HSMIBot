@@ -132,7 +132,8 @@ class VoiceCommandMissionExecutionTest {
         var response = service.analyze(4L, 9L, new VoiceCommandDtos.Request("tuần tra phòng ngủ 1", false, null));
 
         assertEquals("NOT_DISPATCHED", response.executionState());
-        verifyNoInteractions(missions);
+        verify(missions).voiceRobotOptions(9L);
+        verifyNoMoreInteractions(missions);
     }
 
     @Test

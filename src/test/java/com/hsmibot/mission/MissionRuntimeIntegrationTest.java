@@ -117,7 +117,7 @@ class MissionRuntimeIntegrationTest {
   mvc.perform(post("/api/workflows/"+workflow+"/runs").with(jwt().jwt(j->j.subject(owner.toString()))).contentType("application/json").content("{\"robotId\":"+robot+"}")).andExpect(status().isNotFound());
  }
  @Test void scheduledOccurrenceCreatesAndStartsOneMission(){
-  var write=new ScheduleDtos.Write("Schedule",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"SKIP",0);
+  var write=new ScheduleDtos.Write("Schedule",null,workflow,"FIXED",robot,"INTERVAL",null,3600,"Asia/Ho_Chi_Minh",null,null,true,"FIRE_NOW",0);
   var schedule=schedules.create(owner,house,write);
   new TransactionTemplate(manager).executeWithoutResult(tx->scheduleRepository.findById(schedule.scheduleId()).orElseThrow().setNextRunAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)));
   schedules.processDue();schedules.processDue();
