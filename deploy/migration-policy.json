@@ -259,5 +259,13 @@
    "80"
   ],
   "reason": "Adds a Schedule column with default 0 and an index for estimates. Older images can read and write existing rows; busy deferral requires V81 application code."
+ },
+ "V82__free_speed_and_exit_endpoint.sql": {
+  "sha256": "da3fb170e0dbb970a8cb10f16fc70778e03ab757de4478f19de5ebbd2e4a0fe0",
+  "backward_compatible": false,
+  "compatible_from": [
+   "81"
+  ],
+  "reason": "Renames zone_type NO_STOP to FREE_SPEED and expands endpoint_type CHECK with EXIT (keeps SAFE). Older images that still emit NO_STOP fail the new zone CHECK after migrate."
  }
 }

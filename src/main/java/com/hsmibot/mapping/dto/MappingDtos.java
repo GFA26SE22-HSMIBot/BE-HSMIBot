@@ -79,7 +79,7 @@ public final class MappingDtos {
  @Schema(name="ZoneCreateRequest")
  public record ZoneCreate(@Schema(description="Bỏ qua khi tạo qua API. Server cấp ZONE_0001, ZONE_0002, … trong Map và không tái sử dụng số đã xóa. Import YAML vẫn giữ key trong file.",example="ZONE_0001") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String zoneKey,
    @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
-   @Schema(description="Loại Zone: KEEP_OUT=cấm vào, SPEED=giới hạn tốc độ, NO_STOP=cấm dừng",allowableValues={"KEEP_OUT","SPEED","NO_STOP"},example="KEEP_OUT") @NotNull(message="Loại Zone không được để trống.") ZoneType zoneType,
+   @Schema(description="Loại Zone: KEEP_OUT=cấm vào, SPEED=giới hạn tốc độ, FREE_SPEED=không giới hạn tốc độ",allowableValues={"KEEP_OUT","SPEED","FREE_SPEED"},example="KEEP_OUT") @NotNull(message="Loại Zone không được để trống.") ZoneType zoneType,
    @Schema(description="Phải bằng frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
    @Schema(description="Chỉ yêu cầu convex; không bật hành vi robot") @NotNull(message="Không được để trống.") Boolean wallFollowingEnabled,
    @Schema(description="Polygon đơn, không lỗ, 3–256 đỉnh; không chung diện tích với Zone khác") @NotNull(message="Không được để trống.") @Size(min=3,max=256,message="Polygon cần 3–256 đỉnh.") List<@Valid @NotNull(message="Không được để trống.") Point> polygon) {
@@ -90,7 +90,7 @@ public final class MappingDtos {
  }
  @Schema(name="ZoneUpdateRequest")
  public record ZoneWrite(@Schema(description="Tên hiển thị; key giữ nguyên") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
-   @Schema(description="Loại Zone; null khi PUT cũ nghĩa là giữ nguyên",allowableValues={"KEEP_OUT","SPEED","NO_STOP"},example="SPEED") ZoneType zoneType,
+   @Schema(description="Loại Zone; null khi PUT cũ nghĩa là giữ nguyên",allowableValues={"KEEP_OUT","SPEED","FREE_SPEED"},example="SPEED") ZoneType zoneType,
    @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
    @Schema(description="Bắt buộc convex khi true") @NotNull(message="Không được để trống.") Boolean wallFollowingEnabled,
    @Schema(description="Polygon không chung diện tích") @NotNull(message="Không được để trống.") @Size(min=3,max=256,message="Polygon cần 3–256 đỉnh.") List<@Valid @NotNull(message="Không được để trống.") Point> polygon) {
@@ -106,7 +106,7 @@ public final class MappingDtos {
  @Schema(name="EndpointCreateRequest")
  public record EndpointCreate(@Schema(description="Bỏ qua khi tạo qua API. Server cấp EP_0001, EP_0002, … trong Map và không tái sử dụng số đã xóa. Import YAML vẫn giữ key trong file.",example="EP_0001") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String endpointKey,
    @Schema(description="Tên hiển thị") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
-   @Schema(description="Loại Endpoint: WAYPOINT=điểm đường, CHARGER=điểm sạc, PARK=điểm đỗ/chờ",allowableValues={"WAYPOINT","CHARGER","PARK"},example="WAYPOINT") @NotNull(message="Loại Endpoint không được để trống.") EndpointType endpointType,
+   @Schema(description="Loại Endpoint: WAYPOINT=điểm đường, CHARGER=điểm sạc, PARK=điểm đỗ/chờ, EXIT=lối thoát khẩn cấp",allowableValues={"WAYPOINT","CHARGER","PARK","EXIT"},example="WAYPOINT") @NotNull(message="Loại Endpoint không được để trống.") EndpointType endpointType,
    @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
    @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal x,
    @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal y,
@@ -118,7 +118,7 @@ public final class MappingDtos {
  }
  @Schema(name="EndpointUpdateRequest")
  public record EndpointWrite(@Schema(description="Tên hiển thị; key không đổi") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String name,
-   @Schema(description="Loại Endpoint; null khi PUT cũ nghĩa là giữ nguyên",allowableValues={"WAYPOINT","CHARGER","PARK"},example="CHARGER") EndpointType endpointType,
+   @Schema(description="Loại Endpoint; null khi PUT cũ nghĩa là giữ nguyên",allowableValues={"WAYPOINT","CHARGER","PARK","EXIT"},example="CHARGER") EndpointType endpointType,
    @Schema(description="Frame Map",example="map") @NotBlank(message="Không được để trống.") @Size(max=255,message="Không vượt quá 255 phần tử/ký tự.") String frameId,
    @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal x,
    @Schema(description="Mét") @NotNull(message="Không được để trống.") @Digits(integer=20,fraction=18,message="Số vượt quá precision 20/18.") BigDecimal y,
@@ -133,7 +133,9 @@ public final class MappingDtos {
    @Schema(description="Tên hiển thị") String name,@Schema(description="Loại Endpoint") EndpointType endpointType,@Schema(description="Frame") String frameId,
    @Schema(description="Mét") BigDecimal x,@Schema(description="Mét") BigDecimal y,@Schema(description="Radian") BigDecimal yaw,
    @Schema(description="Zone mà PATROL_ZONE tuần tra Endpoint này; null khi không thuộc Zone nào",example="12",nullable=true) Long zoneId,
-   @Schema(description="Thứ tự tuần tra trong Zone, từ 1; null khi không thuộc Zone nào",example="1",nullable=true) Integer zoneSequenceNo) {}
+   @Schema(description="Thứ tự tuần tra trong Zone, từ 1; null khi không thuộc Zone nào",example="1",nullable=true) Integer zoneSequenceNo,
+   @Schema(description="true khi điểm nằm trong Zone KEEP_OUT ACTIVE — không dùng cho MOVE_TO_POINT/DOCK/PATROL",example="false") boolean navigationBlocked,
+   @Schema(description="Lý do chặn điều hướng; null khi khả dụng",allowableValues={"INSIDE_KEEP_OUT"},nullable=true,example="INSIDE_KEEP_OUT") String navigationBlockReason) {}
  @Schema(name="ZoneEndpointsRequest")
  public record ZoneEndpoints(@Schema(description="ID Endpoint cùng Map theo thứ tự tuần tra (đầu → cuối); thay toàn bộ danh sách cũ, không trùng, rỗng = bỏ hết. Mỗi Endpoint thuộc tối đa một Zone; PATROL_ZONE nhận tối đa 16",example="[201,203,202]")
    @NotNull(message="Không được để trống.") @Size(max=16,message="Không vượt quá 16 phần tử/ký tự.")

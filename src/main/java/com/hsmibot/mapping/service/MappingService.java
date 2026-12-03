@@ -25,18 +25,20 @@ import static com.hsmibot.house.service.HouseAccess.error;
 public class MappingService {
  private static final Pattern ZONE_NUMBER=Pattern.compile("^ZONE_(\\d{1,9})$");
  private static final Pattern ENDPOINT_NUMBER=Pattern.compile("^EP_(\\d{1,9})$");
+ /** Dock / exit markers never join a Zone patrol list — only WAYPOINT may. */
+ private static final Set<String> NON_PATROL_ENDPOINT_TYPES=Set.of("CHARGER","PARK","EXIT","SAFE");
  private final HouseAccess access;private final MapRepository maps;private final ZoneRepository zones;
  private final EndpointRepository endpoints;private final GroupRepository groups;private final GroupMemberRepository members;
  private final MapImportParser parser;private final MapGeometry geometry;private final MapStorage storage;
- private final JsonMapper json;private final Clock clock;private final TransactionTemplate tx;private final JdbcTemplate jdbc;
+ private final KeepOutLookup keepOut;private final JsonMapper json;private final Clock clock;private final TransactionTemplate tx;private final JdbcTemplate jdbc;
  private final com.hsmibot.configsync.service.ConfigurationDocuments configurations;
  private final ActiveMaps activeMaps;
  public MappingService(HouseAccess access,MapRepository maps,ZoneRepository zones,EndpointRepository endpoints,
    GroupRepository groups,GroupMemberRepository members,MapImportParser parser,MapGeometry geometry,MapStorage storage,
-   JsonMapper json,Clock clock,PlatformTransactionManager manager,JdbcTemplate jdbc,com.hsmibot.configsync.service.ConfigurationDocuments configurations,
+   KeepOutLookup keepOut,JsonMapper json,Clock clock,PlatformTransactionManager manager,JdbcTemplate jdbc,com.hsmibot.configsync.service.ConfigurationDocuments configurations,
    ActiveMaps activeMaps) {
    this.access=access;this.activeMaps=activeMaps;this.maps=maps;this.zones=zones;this.endpoints=endpoints;this.groups=groups;this.members=members;
-   this.parser=parser;this.geometry=geometry;this.storage=storage;this.json=json;this.clock=clock;this.jdbc=jdbc;this.configurations=configurations;
+   this.parser=parser;this.geometry=geometry;this.storage=storage;this.keepOut=keepOut;this.json=json;this.clock=clock;this.jdbc=jdbc;this.configurations=configurations;
    tx=new TransactionTemplate(manager);tx.setTimeout(60);
  }
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
@@ -248,9 +250,15 @@ public class MappingService {
    catch(RuntimeException bad){throw error(409,"DATA_CONFLICT","Polygon lưu trữ cần được kiểm tra lại.");}
  }
  private ZoneType zoneType(Zone z){try{return z.getZoneType()==null?ZoneType.KEEP_OUT:ZoneType.valueOf(z.getZoneType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Zone có loại không được hỗ trợ.");}}
+ /** Patrol lists belong on SPEED and FREE_SPEED; KEEP_OUT never holds stops. */
+ private boolean patrolable(Zone z){var type=zoneType(z);return type==ZoneType.SPEED||type==ZoneType.FREE_SPEED;}
  private EndpointType endpointType(Endpoint e){try{return e.getEndpointType()==null?EndpointType.WAYPOINT:EndpointType.valueOf(e.getEndpointType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Endpoint có loại không được hỗ trợ.");}}
  private ZoneView view(Zone z){return new ZoneView(z.getZoneId(),z.getZoneKey(),z.getZoneName(),zoneType(z),z.getFrameId(),z.isWallFollowingEnabled(),points(z));}
- private EndpointView view(Endpoint e){return new EndpointView(e.getEndpointId(),e.getEndpointKey(),e.getEndpointName(),endpointType(e),e.getFrameId(),e.getPositionX(),e.getPositionY(),e.getOrientation(),e.getZoneId(),e.getZoneSequenceNo());}
+ private EndpointView view(Endpoint e){
+   boolean blocked=keepOut.inside(e.getMap(),e.getPositionX().doubleValue(),e.getPositionY().doubleValue());
+   return new EndpointView(e.getEndpointId(),e.getEndpointKey(),e.getEndpointName(),endpointType(e),e.getFrameId(),e.getPositionX(),e.getPositionY(),e.getOrientation(),e.getZoneId(),e.getZoneSequenceNo(),
+     blocked,blocked?"INSIDE_KEEP_OUT":null);
+ }
  private GroupView view(EndpointGroup g){return new GroupView(g.getEndpointGroupId(),g.getGroupName(),g.getDescription(),
    members.findByEndpointGroupEndpointGroupIdOrderBySequenceNo(g.getEndpointGroupId()).stream().map(v->v.getId().getEndpointId()).toList());}
  private void validateZone(RobotMap m,String frame,List<Point> polygon,boolean wall,Long except){
@@ -306,9 +314,11 @@ public class MappingService {
  @Transactional public ZoneView addZone(Long id,Long mapId,ZoneCreate b){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);
    var z=insertZone(m,new ZoneCreate(nextZoneKey(m),b.name(),b.zoneType(),b.frameId(),b.wallFollowingEnabled(),b.polygon()));
-   configurations.changed(m,before);return view(z);}
+   releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);return view(z);}
  @Transactional public ZoneView updateZone(Long id,Long mapId,Long zid,ZoneWrite b){
-   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);zones.saveAndFlush(z);configurations.changed(m,before);return view(z);}
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);zones.saveAndFlush(z);
+   if(!patrolable(z))unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
+   releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);return view(z);}
  @Transactional public Deleted deleteZone(Long id,Long mapId,Long zid){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);
    if(jdbc.queryForObject("select count(*) from mission_event where detected_zone_id=?",Long.class,zid)>0)
@@ -322,13 +332,25 @@ public class MappingService {
  @Transactional public List<EndpointView> zoneEndpoints(Long id,Long mapId,Long zid){
    var m=map(id,mapId,false);return endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zone(m,zid).getZoneId()).stream().map(this::view).toList();
  }
- /** Replaces the Zone's Endpoints in patrol order. An Endpoint belongs to at most one Zone; the Zone's shape is not checked. */
+ /** Replaces the Zone's Endpoints in patrol order. SPEED and FREE_SPEED may hold WAYPOINT stops outside KEEP_OUT. */
  @Transactional public List<EndpointView> setZoneEndpoints(Long id,Long mapId,Long zid,ZoneEndpoints b){
    var m=map(id,mapId,true);var z=zone(m,zid);
+   if(!patrolable(z)){
+     if(!b.endpointIds().isEmpty())throw error(409,"ZONE_ENDPOINTS_NOT_ALLOWED","Chỉ Zone SPEED/FREE_SPEED được gán Endpoint tuần tra.");
+     unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
+     return List.of();
+   }
    if(new HashSet<>(b.endpointIds()).size()!=b.endpointIds().size())throw error(400,"INVALID_REQUEST","Endpoint không được lặp trong Zone.");
    var selected=b.endpointIds().stream().map(eid->endpoint(m,eid)).toList();
-   for(var e:selected)if(e.getZoneId()!=null&&!e.getZoneId().equals(z.getZoneId()))
-     throw error(409,"ENDPOINT_ZONE_CONFLICT","Endpoint '"+e.getEndpointKey()+"' đã thuộc Zone khác; bỏ khỏi Zone đó trước.");
+   for(var e:selected){
+     if(e.getZoneId()!=null&&!e.getZoneId().equals(z.getZoneId()))
+       throw error(409,"ENDPOINT_ZONE_CONFLICT","Endpoint '"+e.getEndpointKey()+"' đã thuộc Zone khác; bỏ khỏi Zone đó trước.");
+     String type=e.getEndpointType()==null?"WAYPOINT":e.getEndpointType();
+     if(NON_PATROL_ENDPOINT_TYPES.contains(type)||!"WAYPOINT".equals(type))
+       throw error(409,"ENDPOINT_TYPE_NOT_PATROLABLE","Endpoint '"+e.getEndpointKey()+"' loại "+type+" không được gán vào Zone tuần tra.");
+     if(keepOut.inside(m,e.getPositionX().doubleValue(),e.getPositionY().doubleValue()))
+       throw error(409,"ENDPOINT_IN_KEEP_OUT","Endpoint '"+e.getEndpointKey()+"' nằm trong Zone cấm vào; không thể tuần tra.");
+   }
    // Clear first: two Endpoints never hold one position, even within this transaction.
    unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
    for(int i=0;i<selected.size();i++){var e=selected.get(i);e.setZoneId(z.getZoneId());e.setZoneSequenceNo(i+1);e.setUpdatedAt(now());}
@@ -339,6 +361,14 @@ public class MappingService {
    for(var e:linked){e.setZoneId(null);e.setZoneSequenceNo(null);e.setUpdatedAt(now());}
    endpoints.saveAllAndFlush(linked);
  }
+ /** Endpoints that fall inside KEEP_OUT keep their Map row but leave any SPEED patrol assignment. */
+ private void releasePatrolEndpointsBlockedByKeepOut(RobotMap m){
+   var blocked=endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()).stream()
+     .filter(e->e.getZoneId()!=null)
+     .filter(e->keepOut.inside(m,e.getPositionX().doubleValue(),e.getPositionY().doubleValue()))
+     .toList();
+   if(!blocked.isEmpty())unlink(blocked);
+ }
  @Transactional public List<EndpointView> endpoints(Long id,Long mapId){var m=map(id,mapId,false);return endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()).stream().map(this::view).toList();}
  @Transactional public EndpointView endpoint(Long id,Long mapId,Long eid){return view(endpoint(map(id,mapId,false),eid));}
  @Transactional public EndpointView addEndpoint(Long id,Long mapId,EndpointCreate b){
@@ -346,7 +376,12 @@ public class MappingService {
    var e=insertEndpoint(m,new EndpointCreate(nextEndpointKey(m),b.name(),b.endpointType(),b.frameId(),b.x(),b.y(),b.yaw()));
    configurations.changed(m,before);return view(e);}
  @Transactional public EndpointView updateEndpoint(Long id,Long mapId,Long eid,EndpointWrite b){
-   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);validateEndpoint(m,b);write(e,b);endpoints.saveAndFlush(e);configurations.changed(m,before);return view(e);}
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);validateEndpoint(m,b);write(e,b);
+   String type=e.getEndpointType()==null?"WAYPOINT":e.getEndpointType();
+   if(e.getZoneId()!=null&&(NON_PATROL_ENDPOINT_TYPES.contains(type)||keepOut.inside(m,e.getPositionX().doubleValue(),e.getPositionY().doubleValue())))
+     unlink(List.of(e));
+   else endpoints.saveAndFlush(e);
+   configurations.changed(m,before);return view(e);}
  @Transactional public Deleted deleteEndpoint(Long id,Long mapId,Long eid){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var e=endpoint(m,eid);if(members.existsByEndpointEndpointId(eid))throw error(409,"RESOURCE_IN_USE","Endpoint đang nằm trong Group.");
    endpoints.delete(e);endpoints.flush();configurations.changed(m,before);return new Deleted(eid);
