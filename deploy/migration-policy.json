@@ -261,7 +261,7 @@
   "reason": "Adds a Schedule column with default 0 and an index for estimates. Older images can read and write existing rows; busy deferral requires V81 application code."
  },
  "V82__free_speed_and_exit_endpoint.sql": {
-  "sha256": "f19139990683453eaf07b4826a7a0091725011d584f2dd993941e7f93d47f3b2",
+  "sha256": "da3fb170e0dbb970a8cb10f16fc70778e03ab757de4478f19de5ebbd2e4a0fe0",
   "backward_compatible": false,
   "compatible_from": [
    "81"
