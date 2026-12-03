@@ -248,7 +248,7 @@ class MissionRoutePlanIntegrationTest {
  }
 
  @Test void unusableZonesAndDocksAreRefused(){
-  refused(mission(patrol("ZONE_EMPTY")),"PATROL_ZONE_TYPE_INVALID");
+  refused(mission(patrol("ZONE_EMPTY")),"PATROL_ZONE_NO_ENDPOINTS");
   new TransactionTemplate(manager).executeWithoutResult(tx->{
    var m=maps.findById(map).orElseThrow();
    zone(m,"ZONE_EMPTY_SPEED","SPEED",null,16,10,18,12);
