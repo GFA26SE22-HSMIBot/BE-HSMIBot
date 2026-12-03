@@ -79,7 +79,7 @@ public class MissionRouteService {
     public record Preview(Long workflowId, boolean valid, @Schema(nullable = true) RoutePlan plan, List<Issue> issues) {}
 
     public RouteView view(Long accountId, Long missionId) {
-        var m = missions.findById(missionId).orElseThrow(() -> error(404, "MISSION_NOT_FOUND", "Không tìm thấy Mission."));
+        var m = missions.findWithHouse(missionId).orElseThrow(() -> error(404, "MISSION_NOT_FOUND", "Không tìm thấy Mission."));
         policies.require(accountId, m.getRobot().getHouse().getHouseId(), HousePolicyService.Permission.HISTORY);
         var plan = RoutePlans.of(json, m).orElse(null);
         var ordered = steps.ordered(missionId);

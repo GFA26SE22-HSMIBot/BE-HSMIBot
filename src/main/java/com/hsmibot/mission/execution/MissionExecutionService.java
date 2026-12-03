@@ -365,7 +365,7 @@ public class MissionExecutionService {
   }
  }
  @Transactional(readOnly=true) public com.hsmibot.mission.api.MissionDtos.View currentView(Long accountId,Long id){
-  var m=missions.findById(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));control(accountId,m);
+  var m=missions.findWithHouse(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));control(accountId,m);
   return new com.hsmibot.mission.api.MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());
  }
  @Schema(description="Step của Mission; input là definition snapshot, output là kết quả robot")
@@ -373,9 +373,18 @@ public class MissionExecutionService {
  @Schema(description="Một lần thực thi Workflow, định danh duy nhất là missionId")
  public record TaskDetail(Long id,String name,Integer sequenceNo,String status){}
  public record Detail(Long missionId,String status,Map<String,Object> snapshot,String context,List<TaskDetail> tasks,List<StepDetail> steps){}
- @Transactional(readOnly=true) public Detail detail(Long accountId,Long id){
-  var m=missions.findById(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));
-  policies.require(accountId,m.getRobot().getHouse().getHouseId(),HousePolicyService.Permission.HISTORY);
-  return new Detail(id,m.getStatus(),m.getExecutionSnapshot(),m.getContextJson(),tasks.findByMissionMissionIdOrderBySequenceNo(id).stream().map(t->new TaskDetail(t.getMissionTaskId(),t.getTaskName(),t.getSequenceNo(),t.getStatus())).toList(),steps.ordered(id).stream().map(s->new StepDetail(s.getMissionStepId(),s.getMissionTask().getMissionTaskId(),s.getSequenceNo(),s.getStepType(),s.getAction(),s.getStatus(),s.getInputData(),s.getOutputData(),s.getErrorMessage(),s.getStartedAt(),s.getCompletedAt())).toList());
+ @Transactional(readOnly=true) public Detail detail(Long accountId,Long id){return detail(accountId,id,true);}
+ @Transactional(readOnly=true) public Detail detail(Long accountId,Long id,boolean includeSnapshot){
+  String status; String context; Map<String,Object> snapshot=null;
+  if(includeSnapshot){
+   var m=missions.findWithHouse(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));
+   policies.require(accountId,m.getRobot().getHouse().getHouseId(),HousePolicyService.Permission.HISTORY);
+   status=m.getStatus(); context=m.getContextJson(); snapshot=m.getExecutionSnapshot();
+  }else{
+   var h=missions.findExecutionHeader(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));
+   policies.require(accountId,h.houseId(),HousePolicyService.Permission.HISTORY);
+   status=h.status(); context=h.contextJson();
+  }
+  return new Detail(id,status,snapshot,context,tasks.findByMissionMissionIdOrderBySequenceNo(id).stream().map(t->new TaskDetail(t.getMissionTaskId(),t.getTaskName(),t.getSequenceNo(),t.getStatus())).toList(),steps.ordered(id).stream().map(s->new StepDetail(s.getMissionStepId(),s.getMissionTask().getMissionTaskId(),s.getSequenceNo(),s.getStepType(),s.getAction(),s.getStatus(),s.getInputData(),s.getOutputData(),s.getErrorMessage(),s.getStartedAt(),s.getCompletedAt())).toList());
  }
 }
