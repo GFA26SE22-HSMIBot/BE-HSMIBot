@@ -188,7 +188,7 @@ public class DurableMediaUploadService {
 
     private Media validateOwner(long robotId,long mediaId,String type){
         Media row=media.lockById(mediaId).orElseThrow(()->error(HttpStatus.NOT_FOUND,"MEDIA_NOT_FOUND"));
-        MediaOwnershipValidator.requireRobotHouse(row,robotId,liveEvents,liveFireEvents);
+        MediaOwnershipValidator.requireRobotHouse(row,robotId,liveEvents,liveFireEvents,jdbc);
         if(row.getCaptureRequest()!=null && !Objects.equals(row.getCaptureRequest().getLocalMimeType(),type))
             throw error(HttpStatus.BAD_REQUEST,"MEDIA_TYPE_MISMATCH");
         if("DELETED".equals(row.getUploadStatus()))throw error(HttpStatus.CONFLICT,"MEDIA_DELETED");

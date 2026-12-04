@@ -78,6 +78,7 @@ public class MediaService {
             return eventHouse;
         }
         if(a.getZone()!=null&&a.getZone().getMap()!=null)return a.getZone().getMap().getHouse().getHouseId();
+        if("PERSON_DETECTED".equals(a.getAlertType()) && a.getHouse()!=null)return a.getHouse().getHouseId();
         throw com.hsmibot.house.service.HouseAccess.error(409,"MEDIA_HOUSE_UNRESOLVED","Không xác định được House của media.");
     }
     private void read(Long id,Long hid){policies.require(id,hid,com.hsmibot.house.service.HousePolicyService.Permission.MEDIA);}

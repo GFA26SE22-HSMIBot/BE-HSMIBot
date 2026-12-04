@@ -50,6 +50,28 @@ final class MediaOwnershipValidator {
     static long requireRobotHouse(Media media,long robotId,
             com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
             com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents) {
+        return requireRobotHouse(media,robotId,liveEvents,liveFireEvents,null);
+    }
+    static long requireRobotHouse(Media media,long robotId,
+            com.hsmibot.face.live.repository.LiveRecognitionEventRepository liveEvents,
+            com.hsmibot.fire.live.repository.LiveFireEventRepository liveFireEvents,
+            org.springframework.jdbc.core.JdbcTemplate jdbc) {
+        if(jdbc!=null && media.getMediaId()!=null && media.getAlert()!=null
+                && "PERSON_DETECTED".equals(media.getAlert().getAlertType())) {
+            var person=jdbc.query("""
+                SELECT house_id,robot_id,alert_id FROM person_detection_event
+                WHERE image_media_id=? OR video_media_id=?
+                """,(rs,n)->new Long[]{rs.getLong(1),rs.getLong(2),rs.getObject(3,Long.class)},
+                    media.getMediaId(),media.getMediaId());
+            if(!person.isEmpty()) {
+                var event=person.get(0);
+                if(!Objects.equals(event[1],robotId) || media.getAlert()==null
+                        || !Objects.equals(media.getAlert().getAlertId(),event[2])
+                        || media.getAlert().getHouse()==null
+                        || !Objects.equals(media.getAlert().getHouse().getHouseId(),event[0]))throw mismatch();
+                return event[0];
+            }
+        }
         if(media.getCaptureRequest()==null && media.getMissionEvent()==null && media.getAlert()==null) {
             if(liveEvents!=null) {
                 var event=liveEvents.findFirstByMediaId(media.getMediaId()).orElse(null);

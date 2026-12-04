@@ -267,5 +267,11 @@
    "81"
   ],
   "reason": "Renames zone_type NO_STOP to FREE_SPEED and expands endpoint_type CHECK with EXIT (keeps SAFE). Older images that still emit NO_STOP fail the new zone CHECK after migrate."
+ },
+ "V83__person_detection_configuration.sql": {
+  "sha256": "01b6f5d8cb863d2616d2192a47438c9aab1a5c5e69046efa4326ecc646aba900",
+  "backward_compatible": true,
+  "compatible_from": ["82"],
+  "reason": "Adds House-scoped Person configuration, detection event, and Worker status tables only. Older V82 images ignore these new tables; Person remains OFF by default."
  }
 }
