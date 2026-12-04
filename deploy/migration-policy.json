@@ -271,7 +271,17 @@
  "V83__person_detection_configuration.sql": {
   "sha256": "01b6f5d8cb863d2616d2192a47438c9aab1a5c5e69046efa4326ecc646aba900",
   "backward_compatible": true,
-  "compatible_from": ["82"],
+  "compatible_from": [
+   "82"
+  ],
   "reason": "Adds House-scoped Person configuration, detection event, and Worker status tables only. Older V82 images ignore these new tables; Person remains OFF by default."
+ },
+ "V84__person_alert_observation.sql": {
+  "sha256": "a15d64810476dc4d7dfdb0d04a0837559558385c936982095d05a7c5d987e67e",
+  "backward_compatible": true,
+  "compatible_from": [
+   "83"
+  ],
+  "reason": "Adds nullable Person metadata columns to alert_observation and backfills verified V83 events. The V83 table remains for old-image rollback; existing alert paths remain valid."
  }
 }
