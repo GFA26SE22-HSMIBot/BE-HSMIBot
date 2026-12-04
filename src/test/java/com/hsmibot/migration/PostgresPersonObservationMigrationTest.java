@@ -60,6 +60,8 @@ class PostgresPersonObservationMigrationTest {
                     """);
                 Files.copy(Path.of("src/main/resources/db/migration/V84__person_alert_observation.sql"),
                         scripts.resolve("V84__person_alert_observation.sql"));
+                Files.copy(Path.of("src/main/resources/db/migration/V85__retire_person_detection_event.sql"),
+                        scripts.resolve("V85__retire_person_detection_event.sql"));
                 Flyway.configure().dataSource(url, user, password).schemas(schema).defaultSchema(schema)
                         .locations("filesystem:" + scripts.toAbsolutePath()).load().migrate();
                 try (var rows = statement.executeQuery("""
@@ -79,6 +81,13 @@ class PostgresPersonObservationMigrationTest {
                     assertThat(rows.getLong(4)).isEqualTo(103);
                     assertThat(rows.getString(5)).isEqualTo("IR");
                     assertThat(rows.next()).isFalse();
+                }
+                try (var rows = statement.executeQuery("""
+                    SELECT count(*) FROM information_schema.tables
+                    WHERE table_schema = current_schema() AND table_name = 'person_detection_event'
+                    """)) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getLong(1)).isZero();
                 }
             } finally {
                 statement.execute("DROP SCHEMA " + schema + " CASCADE");

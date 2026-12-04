@@ -283,5 +283,13 @@
    "83"
   ],
   "reason": "Adds nullable Person metadata columns to alert_observation and backfills verified V83 events. The V83 table remains for old-image rollback; existing alert paths remain valid."
+ },
+ "V85__retire_person_detection_event.sql": {
+  "sha256": "2403074823a37195bc50b4fc35a3e58bc79bd4145a4dd70b50708fd6fffcb9d6",
+  "backward_compatible": false,
+  "compatible_from": [
+   "84"
+  ],
+  "reason": "Final verified backfill then drops V83 Person event table. Old V83/V84 code cannot run after this; deploy requires a release-scoped incompatible migration approval and stops old Backend before migration."
  }
 }
