@@ -18,7 +18,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class MediaRetentionPolicy {
     public static final String ROBOT_EVENT = "ROBOT_EVENT", USER_REQUEST = "USER_REQUEST", FACE_REGISTRATION = "FACE_REGISTRATION";
     /** Days kept after upload, per event classification. */
-    static final Map<String, Integer> DAYS = Map.of("KNOWN", 3, "UNKNOWN", 14, "UNVERIFIED", 7, "FIRE", 14, "MOTION", 3);
+    static final Map<String, Integer> DAYS = Map.of("KNOWN", 3, "UNKNOWN", 14, "UNVERIFIED", 7, "FIRE", 14, "MOTION", 3, "PERSON", 14);
     /** ROBOT_EVENT evidence whose event was never classified (e.g. analysis skipped). */
     static final int UNCLASSIFIED_DAYS = 7;
     private final MediaRepository media;
