@@ -1,12 +1,15 @@
 package com.hsmibot.person;
 
 import com.hsmibot.alert.service.AlertDistributionService;
+import com.hsmibot.alert.repository.AlertRepository;
 import com.hsmibot.face.service.PrivateFaceStorage;
 import com.hsmibot.house.service.HouseAccess;
 import com.hsmibot.media.entity.Media;
 import com.hsmibot.media.repository.MediaRepository;
 import com.hsmibot.media.service.MediaRetentionPolicy;
-import com.hsmibot.media.service.MediaStorage;
+import com.hsmibot.media.service.MediaUploadAdmission;
+import com.hsmibot.media.service.DurableMediaUploadService;
+import com.hsmibot.media.service.UploadAttemptContext;
 import com.hsmibot.robot.repository.RobotRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -30,16 +33,20 @@ public class PersonEventService {
     private final RobotRepository robots;
     private final JdbcTemplate jdbc;
     private final AlertDistributionService alerts;
+    private final AlertRepository alertRepo;
     private final MediaRepository media;
-    private final MediaStorage storage;
+    private final MediaUploadAdmission admission;
+    private final DurableMediaUploadService durable;
     private final PrivateFaceStorage imageValidator;
     private final TransactionTemplate transactions;
 
     public PersonEventService(HouseAccess houses, RobotRepository robots, JdbcTemplate jdbc,
-            AlertDistributionService alerts, MediaRepository media, MediaStorage storage,
+            AlertDistributionService alerts, AlertRepository alertRepo, MediaRepository media,
+            MediaUploadAdmission admission, DurableMediaUploadService durable,
             PrivateFaceStorage imageValidator, PlatformTransactionManager manager) {
         this.houses = houses; this.robots = robots; this.jdbc = jdbc; this.alerts = alerts;
-        this.media = media; this.storage = storage; this.imageValidator = imageValidator;
+        this.alertRepo = alertRepo; this.media = media; this.admission = admission;
+        this.durable = durable; this.imageValidator = imageValidator;
         this.transactions = new TransactionTemplate(manager);
     }
 
@@ -99,6 +106,8 @@ public class PersonEventService {
                     dedupeKey, cooldownKey, LocalDateTime.now(ZoneOffset.UTC),
                     LocalDateTime.now(ZoneOffset.UTC).plusSeconds(60), List.of(mediaId));
             Long alertId = dispatch.alertId();
+            m.setAlert(alertRepo.findById(alertId).orElseThrow());
+            media.save(m);
             jdbc.update("""
                 INSERT INTO person_detection_event(house_id,robot_id,event_key,config_version,source,
                     confidence,bbox_json,image_media_id,alert_id,detected_at)
@@ -112,12 +121,8 @@ public class PersonEventService {
             return new Created(eventId, alertId, mediaId, false, key);
         });
         if (created == null) throw new IllegalStateException("person event transaction returned null");
-        String uploadStatus = upload(created.mediaId(), created.key(), prepared);
+        String uploadStatus = upload(robotId, created.mediaId(), prepared.contentType(), prepared.bytes());
         return new Result(created.eventId(), created.alertId(), created.mediaId(), created.duplicate(), uploadStatus);
-    }
-
-    private String upload(Long mediaId, String key, PrivateFaceStorage.Prepared prepared) {
-        return upload(mediaId, key, prepared.contentType(), prepared.bytes());
     }
 
     public VideoResult ingestVideo(Long robotId, String eventKey, long configVersion, MultipartFile video) {
@@ -152,6 +157,7 @@ public class PersonEventService {
                 m.setFileSize((long) bytes.length); m.setUploadStatus("PENDING"); m.setUploadAttempt(0);
                 m.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC));
                 m.setMediaSource(MediaRetentionPolicy.ROBOT_EVENT); m.setRetentionClass("PERSON");
+                m.setAlert(alertRepo.findById((Long) row[1]).orElseThrow());
                 mediaId = media.saveAndFlush(m).getMediaId();
                 jdbc.update("UPDATE person_detection_event SET video_media_id=? WHERE event_id=?", mediaId, row[0]);
                 alerts.linkEvidenceToAlert((Long) row[1], List.of(mediaId));
@@ -160,30 +166,35 @@ public class PersonEventService {
             return new Created((Long) row[0], (Long) row[1], mediaId, row[2] != null, key);
         });
         if (created == null) throw new IllegalStateException("person video transaction returned null");
-        return new VideoResult(created.mediaId(), upload(created.mediaId(), created.key(), "video/mp4", bytes));
+        return new VideoResult(created.mediaId(), upload(robotId, created.mediaId(), "video/mp4", bytes));
     }
 
-    private String upload(Long mediaId, String key, String contentType, byte[] bytes) {
-        var current = media.findById(mediaId).orElseThrow();
-        if ("AVAILABLE".equals(current.getUploadStatus())) return "AVAILABLE";
+    private String upload(Long robotId, Long mediaId, String contentType, byte[] bytes) {
         try {
-            var stored = storage.store(key, contentType,
-                    new ByteArrayInputStream(bytes), bytes.length);
-            transactions.executeWithoutResult(tx -> media.lockById(mediaId).ifPresent(m -> {
-                m.setObjectKey(stored.objectKey()); m.setFilePath(stored.objectKey());
-                m.setMimeType(stored.contentType()); m.setFileSize(stored.size());
-                m.setStorageProvider("LOCAL_VPS"); m.setStorageSha256(stored.sha256());
-                m.setStorageSizeBytes(stored.size()); m.setUploadStatus("AVAILABLE");
-                m.setUploadError(null); m.setUploadedAt(LocalDateTime.now(ZoneOffset.UTC));
-                MediaRetentionPolicy.refresh(m);
-            }));
+            var attempt = admission.admit(robotId, mediaId);
+            try {
+                durable.upload(robotId, UploadAttemptContext.from(attempt),
+                        new PreparedMultipartFile("VIDEO".equals(media.findById(mediaId).orElseThrow().getMediaType())
+                                ? "evidence.mp4" : "evidence.jpg", contentType, bytes));
+            } finally {
+                admission.finishRequest(attempt);
+            }
             return "AVAILABLE";
         } catch (IOException | RuntimeException failed) {
-            transactions.executeWithoutResult(tx -> media.lockById(mediaId).ifPresent(m -> {
-                m.setUploadStatus("FAILED"); m.setUploadError("Evidence storage failed");
-            }));
             return "FAILED";
         }
+    }
+
+    private record PreparedMultipartFile(String originalFilename, String contentType, byte[] bytes) implements MultipartFile {
+        public String getName() { return "file"; }
+        public String getOriginalFilename() { return originalFilename; }
+        public String getContentType() { return contentType; }
+        public boolean isEmpty() { return bytes == null || bytes.length == 0; }
+        public long getSize() { return bytes == null ? 0 : bytes.length; }
+        public byte[] getBytes() { return bytes.clone(); }
+        public java.io.InputStream getInputStream() { return new ByteArrayInputStream(bytes); }
+        public void transferTo(java.io.File dest) throws IOException { java.nio.file.Files.write(dest.toPath(), bytes); }
+        public void transferTo(java.nio.file.Path dest) throws IOException { java.nio.file.Files.write(dest, bytes); }
     }
 
     private static int[] parseBox(String raw) {

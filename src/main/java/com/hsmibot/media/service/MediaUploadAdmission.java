@@ -131,7 +131,7 @@ public class MediaUploadAdmission {
 
     private Attempt admitLocked(long robotId,long mediaId) {
         Media row=media.lockById(mediaId).orElseThrow(()->error(HttpStatus.NOT_FOUND,"MEDIA_NOT_FOUND"));
-        long house=MediaOwnershipValidator.requireRobotHouse(row,robotId,liveEvents,liveFireEvents);
+        long house=MediaOwnershipValidator.requireRobotHouse(row,robotId,liveEvents,liveFireEvents,jdbc);
         String state=Objects.requireNonNullElse(row.getUploadStatus(),"PENDING");
         if ("DELETED".equals(state)) throw error(HttpStatus.CONFLICT,"MEDIA_DELETED");
         if ("AVAILABLE".equals(state)) {
