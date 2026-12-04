@@ -6,6 +6,8 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import com.hsmibot.media.repository.MediaStorageOperationTransitions;
 import com.hsmibot.media.service.MediaOperationLock;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -37,6 +39,7 @@ public class MediaUploadRecovery implements ApplicationRunner {
     private final MediaUploadReadiness readiness;
     private final MediaOperationLock operationLock;
     private final TransactionTemplate transaction;
+    private volatile boolean scheduledEnabled = true;
 
     public MediaUploadRecovery(JdbcTemplate jdbc, MediaStorage storage, MediaStorageOperationTransitions transitions,
                                MediaUploadFinalizer finalizer, MediaUploadAdmission admission,
@@ -50,6 +53,11 @@ public class MediaUploadRecovery implements ApplicationRunner {
         this.readiness=readiness;
         this.operationLock=operationLock;
         this.transaction=new TransactionTemplate(manager);
+    }
+
+    @Autowired(required = false)
+    void setScheduledEnabled(@Value("${app.media.recovery.scheduled-enabled:true}") boolean scheduledEnabled) {
+        this.scheduledEnabled = scheduledEnabled;
     }
 
     @Override public void run(ApplicationArguments args) throws Exception {
@@ -94,7 +102,7 @@ public class MediaUploadRecovery implements ApplicationRunner {
     @Scheduled(fixedDelayString = "${app.media.recovery.retry-ms:30000}",
             initialDelayString = "${app.media.recovery.initial-delay-ms:30000}")
     public void retryPending() {
-        if (!readiness.isReady()) return;
+        if (!scheduledEnabled || !readiness.isReady()) return;
         List<Pending> pending = jdbc.query("""
                 select media_id,operation_id,generation,attempt_token,staging_token,operation_type,object_key,status,
                        expected_size,expected_sha256,content_type,device_id,inode,mount_identity
@@ -231,6 +239,10 @@ public class MediaUploadRecovery implements ApplicationRunner {
         var expected=new MediaStorage.DeleteEvidence(expectedObject,op.deviceId(),op.inode(),op.mountIdentity());
         operationLock.withLock(op.mediaId(),()->{
             try {
+                if(!operationLock.awaitStreamsClosed(op.mediaId(),1000)) {
+                    log.info("Recovered Media deletion {} deferred: download stream active",op.operationId());
+                    return null;
+                }
                 if(storage.exists(op.objectKey())) {
                     var current=storage.inspectForDelete(op.objectKey(),op.contentType());
                     if(!expected.equals(current)) {
