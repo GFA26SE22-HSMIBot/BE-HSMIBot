@@ -62,6 +62,21 @@ public class AlertObservationEntity {
     @Column(name = "media_id")
     private Long mediaId;
 
+    @Column(name = "robot_id")
+    private Long robotId;
+
+    @Column(name = "config_version")
+    private Long configVersion;
+
+    @Column(name = "image_source")
+    private String imageSource;
+
+    @Column(name = "bbox_json")
+    private String bboxJson;
+
+    @Column(name = "video_media_id")
+    private Long videoMediaId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 }

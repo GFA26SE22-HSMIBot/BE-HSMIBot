@@ -84,9 +84,10 @@ public class PersonEventService {
                     || "IR".equals(config.get(0)[2]) && !"IR".equals(source))
                 throw error(409, "PERSON_SOURCE_CONFLICT", "Nguồn ảnh không khớp cấu hình.");
             var existing = jdbc.query("""
-                SELECT event_id,alert_id,image_media_id FROM person_detection_event
-                WHERE robot_id=? AND event_key=?
-                """, (rs, row) -> new Long[]{rs.getLong(1), rs.getLong(2), rs.getLong(3)}, robotId, eventKey);
+                SELECT observation_id,alert_id,media_id FROM alert_observation
+                WHERE source_type='PERSON_DETECTED' AND robot_id=? AND observation_key=?
+                """, (rs, row) -> new Long[]{rs.getLong(1), rs.getLong(2), rs.getLong(3)}, robotId,
+                    "person-event:" + robotId + ":" + eventKey);
             if (!existing.isEmpty()) {
                 var e = existing.get(0);
                 return new Created(e[0], e[1], e[2], true,
@@ -109,14 +110,15 @@ public class PersonEventService {
             m.setAlert(alertRepo.findById(alertId).orElseThrow());
             media.save(m);
             jdbc.update("""
-                INSERT INTO person_detection_event(house_id,robot_id,event_key,config_version,source,
-                    confidence,bbox_json,image_media_id,alert_id,detected_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
-                """, houseId, robotId, eventKey, configVersion, source, confidence, bboxJson,
-                    mediaId, alertId, java.sql.Timestamp.from(detectedAt));
+                INSERT INTO alert_observation(alert_id,observation_key,source_type,confidence,observed_at,
+                    media_id,robot_id,config_version,image_source,bbox_json)
+                VALUES (?,?,'PERSON_DETECTED',?,?,?,?,?,?,?)
+                """, alertId, dedupeKey, confidence, java.sql.Timestamp.from(detectedAt),
+                    mediaId, robotId, configVersion, source, bboxJson);
             Long eventId = jdbc.queryForObject("""
-                SELECT event_id FROM person_detection_event WHERE robot_id=? AND event_key=?
-                """, Long.class, robotId, eventKey);
+                SELECT observation_id FROM alert_observation
+                WHERE source_type='PERSON_DETECTED' AND robot_id=? AND observation_key=?
+                """, Long.class, robotId, dedupeKey);
             String key = "media/house-" + houseId + "/robot-" + robotId + "/person/media-" + mediaId + "/evidence.jpg";
             return new Created(eventId, alertId, mediaId, false, key);
         });
@@ -142,11 +144,15 @@ public class PersonEventService {
             Long houseId = robot.getHouse().getHouseId();
             houses.lock(houseId);
             var rows = jdbc.query("""
-                SELECT e.event_id,e.alert_id,e.video_media_id,c.enabled,c.config_version
-                FROM person_detection_event e JOIN person_detection_configuration c ON c.house_id=e.house_id
-                WHERE e.robot_id=? AND e.event_key=? AND e.house_id=?
+                SELECT e.observation_id,e.alert_id,e.video_media_id,c.enabled,c.config_version
+                FROM alert_observation e
+                JOIN alert a ON a.alert_id=e.alert_id
+                JOIN person_detection_configuration c ON c.house_id=a.house_id
+                WHERE e.source_type='PERSON_DETECTED' AND e.robot_id=? AND e.observation_key=?
+                  AND a.house_id=? AND a.alert_type='PERSON_DETECTED'
                 """, (rs, row) -> new Object[]{rs.getLong(1), rs.getLong(2),
-                    rs.getObject(3, Long.class), rs.getBoolean(4), rs.getLong(5)}, robotId, eventKey, houseId);
+                    rs.getObject(3, Long.class), rs.getBoolean(4), rs.getLong(5)}, robotId,
+                    "person-event:" + robotId + ":" + eventKey, houseId);
             if (rows.isEmpty() || !(Boolean) rows.get(0)[3] || (Long) rows.get(0)[4] != configVersion)
                 throw error(409, "PERSON_DISABLED_OR_STALE", "Giám sát người đã tắt hoặc cấu hình đã thay đổi.");
             Object[] row = rows.get(0);
@@ -159,7 +165,7 @@ public class PersonEventService {
                 m.setMediaSource(MediaRetentionPolicy.ROBOT_EVENT); m.setRetentionClass("PERSON");
                 m.setAlert(alertRepo.findById((Long) row[1]).orElseThrow());
                 mediaId = media.saveAndFlush(m).getMediaId();
-                jdbc.update("UPDATE person_detection_event SET video_media_id=? WHERE event_id=?", mediaId, row[0]);
+                jdbc.update("UPDATE alert_observation SET video_media_id=? WHERE observation_id=?", mediaId, row[0]);
                 alerts.linkEvidenceToAlert((Long) row[1], List.of(mediaId));
             }
             String key = "media/house-" + houseId + "/robot-" + robotId + "/person/media-" + mediaId + "/evidence.mp4";

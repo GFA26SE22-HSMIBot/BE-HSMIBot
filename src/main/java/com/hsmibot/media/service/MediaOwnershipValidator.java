@@ -59,9 +59,11 @@ final class MediaOwnershipValidator {
         if(jdbc!=null && media.getMediaId()!=null && media.getAlert()!=null
                 && "PERSON_DETECTED".equals(media.getAlert().getAlertType())) {
             var person=jdbc.query("""
-                SELECT house_id,robot_id,alert_id FROM person_detection_event
-                WHERE image_media_id=? OR video_media_id=?
-                """,(rs,n)->new Long[]{rs.getLong(1),rs.getLong(2),rs.getObject(3,Long.class)},
+                SELECT a.house_id,o.robot_id,o.alert_id FROM alert_observation o
+                JOIN alert a ON a.alert_id=o.alert_id
+                WHERE o.source_type='PERSON_DETECTED'
+                  AND (o.media_id=? OR o.video_media_id=?)
+                """,(rs,n)->new Long[]{rs.getLong(1),rs.getLong(2),rs.getLong(3)},
                     media.getMediaId(),media.getMediaId());
             if(!person.isEmpty()) {
                 var event=person.get(0);
