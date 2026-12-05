@@ -31,6 +31,8 @@ public class PatrolZoneHandler implements RobotStepHandler {
     public static final int MAX_ENDPOINTS=MqttContract.PATROL_MAX_STOPS;
     /** dwellSeconds: how long the Robot stands still at each Endpoint (1..30). A legacy sensors list is accepted and ignored. */
     static final int DEFAULT_DWELL_SECONDS=5, MAX_DWELL_SECONDS=30;
+    /** Base patrol speed when no per-step preference is supplied; map speed zones may still lower it. */
+    public static final double DEFAULT_MAX_SPEED_MPS=0.18;
     static int dwell(Map<String,Object> config){return config.get("dwellSeconds") instanceof Number n?n.intValue():DEFAULT_DWELL_SECONDS;}
     private final JsonMapper json;
     private final ActiveMaps activeMaps;
@@ -78,7 +80,7 @@ public class PatrolZoneHandler implements RobotStepHandler {
     private Command command(Mission m,StepView step,List<Stop> stops){
         int timeout=timeout(step);
         if(timeout<1||timeout>120)throw error(409,"NAVIGATION_TIMEOUT_UNSUPPORTED","PATROL_ZONE cần timeoutSeconds 1..120 cho mỗi chặng.");
-        var c=StepChecks.config(step);double speed=c.get("maxSpeed") instanceof Number n?n.doubleValue():0.1;
+        var c=StepChecks.config(step);double speed=c.get("maxSpeed") instanceof Number n?n.doubleValue():DEFAULT_MAX_SPEED_MPS;
         var input=json.createObjectNode();var waypoints=input.putArray("waypoints");
         for(int i=0;i<stops.size();i++){
             var e=stops.get(i);double yaw=e.yaw();
