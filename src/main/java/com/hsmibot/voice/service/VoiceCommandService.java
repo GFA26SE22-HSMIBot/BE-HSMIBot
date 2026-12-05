@@ -354,10 +354,13 @@ public class VoiceCommandService {
     }
 
     private boolean isSpeakerCommand(String text) {
+        // Speech transcripts commonly prepend the polite Vietnamese imperative "hãy".
+        // Strip only that leading particle before matching the command verb.
+        String command = text.startsWith("hay ") ? text.substring("hay ".length()).stripLeading() : text;
         // "Phát hiện" is a common security phrase and must not be mistaken for TTS.
-        if (text.startsWith("phat hien ") || text.equals("phat hien")) return false;
-        return startsWithAny(text, "noi", "phat", "truyen", "doc", "speak", "say", "play audio")
-                || containsAny(text, "noi qua loa", "noi cho toi nghe", "phat tieng", "phat am thanh",
+        if (command.startsWith("phat hien ") || command.equals("phat hien")) return false;
+        return startsWithAny(command, "noi", "phat", "truyen", "doc", "speak", "say", "play audio")
+                || containsAny(command, "noi qua loa", "noi cho toi nghe", "phat tieng", "phat am thanh",
                         "truyen tieng", "truyen am thanh", "doc qua loa", "play audio", "robot noi", "robot phat");
     }
 
