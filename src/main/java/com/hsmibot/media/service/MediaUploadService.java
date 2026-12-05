@@ -113,6 +113,18 @@ public class MediaUploadService {
         }
     }
 
+    /**
+     * Authorizes read access for an AVAILABLE VPS media without acquiring write row locks or opening storage streams.
+     */
+    @Transactional(readOnly = true)
+    public ReadableMeta inspectReadable(Long accountId, Long mediaId) {
+        Media current = media.findById(mediaId).orElseThrow(MediaUploadService::notFound);
+        authorizeRead(current, accountId);
+        validateReadableState(current);
+        Long size = current.getStorageSizeBytes() == null ? current.getFileSize() : current.getStorageSizeBytes();
+        return new ReadableMeta(current.getMimeType(), size);
+    }
+
     public Download download(Long accountId, Long mediaId) {
         requireNoTransaction();
         return operationLock.withLock(mediaId, () -> {
@@ -125,11 +137,7 @@ public class MediaUploadService {
     private Download downloadLocked(Long accountId, Long mediaId) {
         Media current = media.lockById(mediaId).orElseThrow(MediaUploadService::notFound);
         authorizeRead(current, accountId);
-        requireCaptureAvailable(current);
-        if (!"LOCAL_VPS".equals(current.getStorageProvider()))
-            throw new ApiException(HttpStatus.GONE, "LEGACY_MEDIA_UNAVAILABLE", "Media lịch sử chưa được chuyển sang VPS storage.");
-        if (!"AVAILABLE".equals(current.getUploadStatus()) || current.getObjectKey() == null)
-            throw new ApiException(HttpStatus.NOT_FOUND, "MEDIA_NOT_AVAILABLE", "Media chưa sẵn sàng.");
+        validateReadableState(current);
         try {
             if (!storage.exists(current.getObjectKey())) {
                 if (!"LOCAL_VPS".equals(current.getStorageProvider()))
@@ -147,12 +155,16 @@ public class MediaUploadService {
     public void downloadUrl(Long accountId, Long mediaId, int expiresInSeconds) {
         Media current = media.findById(mediaId).orElseThrow(MediaUploadService::notFound);
         authorizeRead(current, accountId);
+        validateReadableState(current);
+        throw new ApiException(HttpStatus.GONE, "LOCAL_MEDIA_REQUIRES_AUTHENTICATED_CONTENT", "Hãy tải media qua content API có xác thực.");
+    }
+
+    private void validateReadableState(Media current) {
         requireCaptureAvailable(current);
         if (!"LOCAL_VPS".equals(current.getStorageProvider()))
             throw new ApiException(HttpStatus.GONE, "LEGACY_MEDIA_UNAVAILABLE", "Media lịch sử chưa được chuyển sang VPS storage.");
         if (!"AVAILABLE".equals(current.getUploadStatus()) || current.getObjectKey() == null)
             throw new ApiException(HttpStatus.NOT_FOUND, "MEDIA_NOT_AVAILABLE", "Media chưa sẵn sàng.");
-        throw new ApiException(HttpStatus.GONE, "LOCAL_MEDIA_REQUIRES_AUTHENTICATED_CONTENT", "Hãy tải media qua content API có xác thực.");
     }
 
     private void requireCaptureAvailable(Media current) {
@@ -258,6 +270,7 @@ public class MediaUploadService {
     private static ResourceNotFoundException notFound() { return new ResourceNotFoundException("Media not found"); }
     private static void requireNoTransaction() { if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Media mutex must be acquired before starting a transaction"); }
     private record UploadResult(MediaResponse response, ApiException error) {}
+    public record ReadableMeta(String contentType, Long size) {}
     public record Download(InputStream stream, String contentType, Long size, String sha256) {
         public Download(InputStream stream, String contentType, Long size) {
             this(stream, contentType, size, null);

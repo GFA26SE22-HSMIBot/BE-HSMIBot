@@ -36,10 +36,18 @@ import java.util.UUID;
 public class MediaThumbnailService {
     private static final String JPEG = "jpg";
     private static final int MAX_EDGE_DEFAULT = 640;
+    private static final int GENERATION_STRIPES = 64;
 
     private final MediaUploadService uploads;
     private final Path cacheDir;
     private final int maxEdge;
+    private final Object[] generationLocks = initLocks();
+
+    private static Object[] initLocks() {
+        Object[] locks = new Object[GENERATION_STRIPES];
+        for (int i = 0; i < GENERATION_STRIPES; i++) locks[i] = new Object();
+        return locks;
+    }
 
     public MediaThumbnailService(MediaUploadService uploads,
                                  @Value("${app.media.thumbnail.dir:./var/media-thumbs}") String dir,
@@ -56,29 +64,58 @@ public class MediaThumbnailService {
 
     /** Returns the cached/generated thumbnail for an image media the account is allowed to read. */
     public Thumbnail get(Long accountId, Long mediaId) {
+        MediaUploadService.ReadableMeta meta = uploads.inspectReadable(accountId, mediaId);
+        if (meta != null) {
+            ThumbnailSpec spec = resolveSpec(mediaId, meta.contentType(), meta.size());
+            if (Files.isRegularFile(spec.target())) {
+                return new Thumbnail(spec.target(), spec.etag());
+            }
+            synchronized (generationLocks[Math.floorMod(mediaId, GENERATION_STRIPES)]) {
+                if (Files.isRegularFile(spec.target())) {
+                    return new Thumbnail(spec.target(), spec.etag());
+                }
+                return generateFromDownload(accountId, mediaId);
+            }
+        }
+        return generateFromDownload(accountId, mediaId);
+    }
+
+    private Thumbnail generateFromDownload(Long accountId, Long mediaId) {
         MediaUploadService.Download original = uploads.download(accountId, mediaId);
         if (original == null || original.stream() == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, "MEDIA_MISSING", "Không tìm thấy file media.");
         }
-        String contentType = original.contentType() == null ? "" : original.contentType().toLowerCase(Locale.ROOT);
-        if (!contentType.startsWith("image/")) {
+        ThumbnailSpec spec;
+        try {
+            spec = resolveSpec(mediaId, original.contentType(), original.size());
+        } catch (ApiException unsupported) {
             closeQuietly(original.stream());
-            throw new ApiException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "THUMBNAIL_UNSUPPORTED", "Chỉ tạo thumbnail cho media ảnh.");
+            throw unsupported;
         }
-        long size = original.size() == null || original.size() < 0 ? 0 : original.size();
-        String etag = "\"thumb-" + mediaId + "-" + size + "-" + maxEdge + "\"";
-        Path target = cacheDir.resolve(mediaId + "-" + size + "-" + maxEdge + ".jpg");
-        if (!Files.isRegularFile(target)) {
+        if (!Files.isRegularFile(spec.target())) {
             try (InputStream in = original.stream()) {
-                writeAtomically(in, target);
+                writeAtomically(in, spec.target());
             } catch (IOException e) {
                 throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "THUMBNAIL_FAILED", "Không thể tạo thumbnail cho media này.");
             }
         } else {
             closeQuietly(original.stream());
         }
-        return new Thumbnail(target, etag);
+        return new Thumbnail(spec.target(), spec.etag());
     }
+
+    private ThumbnailSpec resolveSpec(Long mediaId, String rawContentType, Long rawSize) {
+        String contentType = rawContentType == null ? "" : rawContentType.toLowerCase(Locale.ROOT);
+        if (!contentType.startsWith("image/")) {
+            throw new ApiException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "THUMBNAIL_UNSUPPORTED", "Chỉ tạo thumbnail cho media ảnh.");
+        }
+        long size = rawSize == null || rawSize < 0 ? 0 : rawSize;
+        String etag = "\"thumb-" + mediaId + "-" + size + "-" + maxEdge + "\"";
+        Path target = cacheDir.resolve(mediaId + "-" + size + "-" + maxEdge + ".jpg");
+        return new ThumbnailSpec(target, etag);
+    }
+
+    private record ThumbnailSpec(Path target, String etag) {}
 
     private void writeAtomically(InputStream in, Path target) throws IOException {
         Path temp = cacheDir.resolve(target.getFileName() + ".tmp-" + UUID.randomUUID());

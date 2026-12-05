@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -122,6 +123,36 @@ class MediaThumbnailServiceTest {
 
         assertArrayEquals(cached, Files.readAllBytes(second.path()));
         verify(uploads, times(2)).download(any(), any());
+    }
+
+    @Test
+    void skipsDownloadStreamAndWriteLocksWhenInspectReadableMatchesDiskCache() throws Exception {
+        byte[] original = jpeg(1280, 960);
+        when(uploads.inspectReadable(ACCOUNT, MEDIA))
+                .thenReturn(new MediaUploadService.ReadableMeta("image/jpeg", (long) original.length));
+        when(uploads.download(ACCOUNT, MEDIA)).thenAnswer(invocation -> download(original, "image/jpeg"));
+
+        MediaThumbnailService.Thumbnail first = service.get(ACCOUNT, MEDIA);
+        assertTrue(Files.isRegularFile(first.path()));
+        verify(uploads, times(1)).download(ACCOUNT, MEDIA);
+
+        MediaThumbnailService.Thumbnail second = service.get(ACCOUNT, MEDIA);
+        assertEquals(first.path(), second.path());
+        assertEquals(first.etag(), second.etag());
+        // Cache hit must NOT call uploads.download a second time
+        verify(uploads, times(1)).download(ACCOUNT, MEDIA);
+    }
+
+    @Test
+    void rejectsNonImageViaInspectReadableWithoutOpeningStorageStream() {
+        when(uploads.inspectReadable(ACCOUNT, MEDIA))
+                .thenReturn(new MediaUploadService.ReadableMeta("video/mp4", 4096L));
+
+        ApiException error = assertThrows(ApiException.class, () -> service.get(ACCOUNT, MEDIA));
+
+        assertEquals(HttpStatus.UNSUPPORTED_MEDIA_TYPE, error.status());
+        assertEquals("THUMBNAIL_UNSUPPORTED", error.code());
+        verify(uploads, never()).download(any(), any());
     }
 
     private static MediaUploadService.Download download(byte[] bytes, String contentType) {
