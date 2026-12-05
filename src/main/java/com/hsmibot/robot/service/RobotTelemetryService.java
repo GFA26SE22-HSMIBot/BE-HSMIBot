@@ -15,6 +15,8 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -165,6 +167,7 @@ public class RobotTelemetryService {
     /** The per-sensor LIVE/STALE/UNAVAILABLE tuple last pushed, so a sweep only pushes real transitions. */
     private final Map<Long, String> environmentState = new ConcurrentHashMap<>();
     private volatile boolean reconciled;
+    private volatile boolean sweepScheduledEnabled = true;
     private volatile long nextRejectLog;
     // Database work stays off the MQTT callback thread; bounded so a slow DB drops old samples.
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -183,6 +186,11 @@ public class RobotTelemetryService {
         this.realtime=realtime; this.environment=environment; this.monitoring=monitoring; this.events=events;
         this.poseHistory = poseHistory;
         environment.validate();
+    }
+
+    @Autowired(required = false)
+    void setSweepScheduledEnabled(@Value("${app.robot.mqtt.telemetry-sweep-enabled:true}") boolean sweepScheduledEnabled) {
+        this.sweepScheduledEnabled = sweepScheduledEnabled;
     }
 
     public void accept(byte[] payload, boolean retained) {
@@ -332,6 +340,10 @@ public class RobotTelemetryService {
     }
 
     @Scheduled(fixedDelayString="${app.robot.mqtt.telemetry-sweep-ms:1000}")
+    void sweepScheduled() {
+        if (sweepScheduledEnabled) sweep();
+    }
+
     public void sweep() {
         // A tick that races application shutdown must not reject work onto the scheduler thread.
         if (!settings.isEnabled() || settings.getRobotDatabaseId() == null || worker.isShutdown()) return;
