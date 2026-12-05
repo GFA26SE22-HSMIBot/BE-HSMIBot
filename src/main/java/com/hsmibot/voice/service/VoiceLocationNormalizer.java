@@ -55,4 +55,15 @@ final class VoiceLocationNormalizer {
         }
         return paddedTranscript.contains(" " + target + " ");
     }
+
+    static boolean isGenericBedroom(String normalizedTranscript) {
+        String value = " " + (normalizedTranscript == null ? "" : normalizedTranscript) + " ";
+        boolean bedroom = value.contains(" phong ngu ") || value.contains(" bedroom ");
+        return bedroom && !value.matches("(?s).*(?:\\bpn ?[12]\\b|\\bphong ngu (?:so )?[12]\\b|\\bbedroom (?:number )?(?:1|2|one|two)\\b).*");
+    }
+
+    static boolean isBedroomTarget(String targetNameOrKey) {
+        String target = normalize(targetNameOrKey);
+        return target.matches("(?s).*\\b(?:pn[12]|bedroom [12])\\b.*");
+    }
 }

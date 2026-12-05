@@ -112,13 +112,27 @@ public class VoiceCommandService {
                 .filter(t -> VoiceLocationNormalizer.containsLocation(normalized, t.name())
                         || VoiceLocationNormalizer.containsLocation(normalized, t.key()))
                 .toList();
+        boolean genericBedroom = VoiceLocationNormalizer.isGenericBedroom(normalized);
+        List<Target> bedroomTargets = genericBedroom ? targets.stream()
+                .filter(t -> "ENDPOINT".equals(t.type()) && (VoiceLocationNormalizer.isBedroomTarget(t.name())
+                        || VoiceLocationNormalizer.isBedroomTarget(t.key()))
+                )
+                .toList() : List.of();
+        if (bedroomTargets.size() > 1) {
+            return response("NEEDS_CLARIFICATION", intent, null,
+                    "Có nhiều vị trí phù hợp. Hãy chọn Phòng ngủ 1 hoặc Phòng ngủ 2 để tiếp tục.",
+                    bedroomTargets.stream().map(t -> new VoiceCommandDtos.Option(
+                            optionId(t), t.name(), t.type())).toList());
+        }
         if (matches.size() == 1) {
             return continueWithTarget(accountId, houseId, request, intent, matches.get(0), activeMap, targets);
         }
-        List<Target> choices = matches.size() > 1 ? matches : targets;
+        List<Target> choices = matches.size() > 1 ? matches
+                : !bedroomTargets.isEmpty() ? bedroomTargets : targets;
+        boolean ambiguous = choices.size() > 1;
         String message = choices.isEmpty()
                 ? "Chưa có vị trí hoạt động trên bản đồ của nhà này. Hãy cấu hình endpoint hoặc zone trước."
-                : matches.size() > 1
+                : ambiguous
                     ? "Có nhiều vị trí phù hợp. Hãy chọn một vị trí để tiếp tục."
                     : "Chưa xác định được vị trí. Hãy chọn một vị trí trên bản đồ đang dùng.";
         return response("NEEDS_CLARIFICATION", intent, null, message, options(choices));
