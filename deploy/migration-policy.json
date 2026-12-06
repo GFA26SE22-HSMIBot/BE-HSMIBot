@@ -283,5 +283,13 @@
    "83"
   ],
   "reason": "Adds nullable Person metadata columns to alert_observation and backfills verified V83 events. The V83 table remains for old-image rollback; existing alert paths remain valid."
+ },
+ "V85__person_media_retention_class.sql": {
+  "sha256": "c0561765154a459722c46a7844ed1c29e3cb300cf8cdcfa7e1f0c0e33eb31fb1",
+  "backward_compatible": true,
+  "compatible_from": [
+   "84"
+  ],
+  "reason": "Allows the PERSON media retention class already emitted by the Person event path while preserving every V50 class. Older V84 images can still read and write their existing media classes."
  }
 }
