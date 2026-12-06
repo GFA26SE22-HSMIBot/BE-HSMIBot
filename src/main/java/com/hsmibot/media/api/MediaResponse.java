@@ -27,7 +27,7 @@ public record MediaResponse(
     @Schema(description="Số lần Backend thử ghi Storage; retry sau AVAILABLE không tăng", example="1") Integer uploadAttempt,
     @Schema(description="Lần thử upload gần nhất (UTC)", type="string", format="date-time") LocalDateTime lastUploadAttemptAt,
     @Schema(description="Nguồn tạo media; chỉ ROBOT_EVENT được tự động xóa, null là không rõ nguồn (không bao giờ tự xóa)", allowableValues={"ROBOT_EVENT","USER_REQUEST","FACE_REGISTRATION"}, example="ROBOT_EVENT") String mediaSource,
-    @Schema(description="Phân loại sự kiện quyết định thời hạn lưu", allowableValues={"KNOWN","UNKNOWN","UNVERIFIED","FIRE","MOTION"}, example="UNKNOWN") String retentionClass,
+    @Schema(description="Phân loại sự kiện quyết định thời hạn lưu", allowableValues={"KNOWN","UNKNOWN","UNVERIFIED","FIRE","MOTION","PERSON"}, example="UNKNOWN") String retentionClass,
     @Schema(description="Media được giữ lại; không bao giờ tự động xóa", example="false") boolean pinned,
     @Schema(description="Thời điểm evidence ROBOT_EVENT có thể bị tự động xóa (UTC); null nếu không tự xóa", type="string", format="date-time") LocalDateTime expiresAt,
     @Schema(description="Thời điểm file đã được xóa khỏi Storage (UTC)", type="string", format="date-time") LocalDateTime deletedAt) {
