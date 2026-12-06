@@ -7,7 +7,6 @@ import com.hsmibot.mapping.entity.Zone;
 import com.hsmibot.mapping.repository.EndpointRepository;
 import com.hsmibot.mapping.repository.ZoneRepository;
 import com.hsmibot.mapping.service.MapGeometry;
-import com.hsmibot.mapping.service.ZoneEndpointResolver;
 import com.hsmibot.mission.execution.RobotStepHandler;
 import com.hsmibot.mission.execution.StepHandlerRegistry;
 import com.hsmibot.mission.route.RoutePlan.*;
@@ -46,7 +45,6 @@ public class MissionRoutePlanner {
 
     private final ZoneRepository zones;
     private final EndpointRepository endpoints;
-    private final ZoneEndpointResolver zoneEndpoints;
     private final MapGeometry geometry;
     private final StepHandlerRegistry handlers;
     private final NavigationPolicySettings settings;
@@ -55,11 +53,33 @@ public class MissionRoutePlanner {
     private final GeometryFactory factory = new GeometryFactory();
 
     private record Rule(Policy policy, Zone zone, Polygon shape) {}
+    /** Loaded once for one plan. Repository results are not cached across requests. */
+    private record PlanningContext(Map<String, Endpoint> endpointsByKey, Map<String, Zone> zonesByKey,
+                                   Map<Long, List<Endpoint>> endpointsByZoneId, List<Zone> zones) {
+        List<Endpoint> patrolStops(Zone zone) { return endpointsByZoneId.getOrDefault(zone.getZoneId(), List.of()); }
+    }
+
+    private PlanningContext load(RobotMap map, List<PlanStep> steps) {
+        var allZones = zones.findByMapMapIdOrderByZoneId(map.getMapId());
+        var zonesByKey = new HashMap<String, Zone>();
+        allZones.forEach(z -> zonesByKey.put(z.getZoneKey(), z));
+        var endpointsByKey = new HashMap<String, Endpoint>();
+        var endpointsByZoneId = new HashMap<Long, List<Endpoint>>();
+        boolean needsEndpoints = steps.stream().anyMatch(s -> Set.of("MOVE_TO_POINT", "DOCK", "PATROL_ZONE").contains(s.view().action()));
+        if (needsEndpoints) for (var e : endpoints.findByMapMapIdOrderByEndpointId(map.getMapId())) {
+            endpointsByKey.put(e.getEndpointKey(), e);
+            if (e.getZoneId() != null && "ACTIVE".equals(e.getStatus()))
+                endpointsByZoneId.computeIfAbsent(e.getZoneId(), ignored -> new ArrayList<>()).add(e);
+        }
+        endpointsByZoneId.values().forEach(list -> list.sort(Comparator.comparing(Endpoint::getZoneSequenceNo)));
+        return new PlanningContext(endpointsByKey, zonesByKey, endpointsByZoneId, allZones);
+    }
 
     public Result plan(RobotMap map, Long missionId, Long workflowId, List<PlanStep> steps, StartPose start, String snapshotPolicy) {
         var issues = new ArrayList<Issue>();
         var warnings = new ArrayList<Issue>();
-        var rules = rules(map, issues);
+        var context = load(map, steps);
+        var rules = rules(context.zones(), issues);
         var stepPlans = new ArrayList<StepPlan>();
         var targets = new ArrayList<Target>();
         var visited = new HashSet<Long>();
@@ -70,7 +90,7 @@ public class MissionRoutePlanner {
             var handler = handlers.find(v.stepType(), v.action()).orElse(null);
             if (!(handler instanceof RobotStepHandler robot)) continue;
             if (!robot.navigation()) continue;
-            var resolved = resolve(map, v, issues);
+            var resolved = resolve(map, context, v, issues);
             var seqs = new ArrayList<Integer>();
             for (int i = 0; i < resolved.size(); i++) {
                 var r = resolved.get(i);
@@ -96,7 +116,7 @@ public class MissionRoutePlanner {
             }
             var config = config(v);
             Zone zone = "PATROL_ZONE".equals(v.action()) && config.get("zoneKey") instanceof String key
-                ? zones.findByMapMapIdAndZoneKey(map.getMapId(), key).orElse(null) : null;
+                ? context.zonesByKey().get(key) : null;
             stepPlans.add(new StepPlan(step.missionStepId(), v.stepId(), v.name(), v.action(),
                 zone == null ? null : zone.getZoneId(), zone == null ? null : zone.getZoneKey(),
                 "PATROL_ZONE".equals(v.action()) ? returnToStart(config) : null, seqs, conditional));
@@ -143,7 +163,7 @@ public class MissionRoutePlanner {
 
     private record Resolved(String kind, Endpoint endpoint, double x, double y, double yaw, String label) {}
 
-    private List<Resolved> resolve(RobotMap map, StepView v, List<Issue> issues) {
+    private List<Resolved> resolve(RobotMap map, PlanningContext context, StepView v, List<Issue> issues) {
         var c = config(v);
         var out = new ArrayList<Resolved>();
         switch (v.action()) {
@@ -155,13 +175,13 @@ public class MissionRoutePlanner {
                     }
                     double x = number(t.get("x")), y = number(t.get("y")), yaw = number(t.get("yaw"));
                     out.add(new Resolved("MAP_TARGET", null, x, y, normalize(yaw), String.format(Locale.ROOT, "(%.2f, %.2f)", x, y)));
-                } else endpoint(map, c.get("endpointKey"), v, issues).ifPresent(e -> {
+                } else endpoint(context, c.get("endpointKey"), v, issues).ifPresent(e -> {
                     if (NON_NAVIGABLE_ENDPOINT_TYPES.contains(e.getEndpointType()))
                         issues.add(new Issue("EXIT_ENDPOINT_NOT_NAVIGABLE", "Endpoint '" + e.getEndpointKey() + "' loại " + e.getEndpointType() + " không dùng cho MOVE_TO_POINT.", v.stepId(), null));
                     else out.add(resolved("ENDPOINT", e));
                 });
             }
-            case "DOCK" -> endpoint(map, c.get("dockEndpointKey"), v, issues).ifPresent(e -> {
+            case "DOCK" -> endpoint(context, c.get("dockEndpointKey"), v, issues).ifPresent(e -> {
                 if (!DOCK_ENDPOINT_TYPES.contains(e.getEndpointType()))
                     issues.add(new Issue("DOCK_ENDPOINT_TYPE_INVALID", "DOCK cần Endpoint loại CHARGER hoặc PARK; '" + e.getEndpointKey() + "' là " + e.getEndpointType() + ".", v.stepId(), null));
                 else out.add(resolved("DOCK", e));
@@ -171,7 +191,7 @@ public class MissionRoutePlanner {
                     issues.add(new Issue("WORKFLOW_ZONE_NOT_FOUND", "zoneKey là bắt buộc.", v.stepId(), null));
                     return out;
                 }
-                var zone = zones.findByMapMapIdAndZoneKey(map.getMapId(), key).filter(z -> "ACTIVE".equals(z.getStatus()));
+                var zone = Optional.ofNullable(context.zonesByKey().get(key)).filter(z -> "ACTIVE".equals(z.getStatus()));
                 if (zone.isEmpty()) {
                     issues.add(new Issue("WORKFLOW_ZONE_NOT_FOUND", "Zone '" + key + "' không ACTIVE trên Map đang dùng của House.", v.stepId(), null));
                     return out;
@@ -181,7 +201,7 @@ public class MissionRoutePlanner {
                     issues.add(new Issue("PATROL_ZONE_TYPE_INVALID", "PATROL_ZONE chỉ dùng Zone SPEED hoặc FREE_SPEED; '" + key + "' là " + zoneType + ".", v.stepId(), null));
                     return out;
                 }
-                var stops = zoneEndpoints.endpoints(zone.get());
+                var stops = context.patrolStops(zone.get());
                 if (stops.isEmpty()) issues.add(new Issue("PATROL_ZONE_NO_ENDPOINTS", "Zone '" + key + "' chưa được gán Endpoint ACTIVE nào.", v.stepId(), null));
                 else if (stops.size() > MqttContract.PATROL_MAX_STOPS)
                     issues.add(new Issue("PATROL_ZONE_TOO_MANY_ENDPOINTS", "Zone '" + key + "' có hơn " + MqttContract.PATROL_MAX_STOPS + " Endpoint.", v.stepId(), null));
@@ -203,12 +223,12 @@ public class MissionRoutePlanner {
         return out;
     }
 
-    private Optional<Endpoint> endpoint(RobotMap map, Object key, StepView v, List<Issue> issues) {
+    private Optional<Endpoint> endpoint(PlanningContext context, Object key, StepView v, List<Issue> issues) {
         if (!(key instanceof String k) || k.isBlank()) {
             issues.add(new Issue("WORKFLOW_ENDPOINT_NOT_FOUND", "Endpoint là bắt buộc.", v.stepId(), null));
             return Optional.empty();
         }
-        var e = endpoints.findByMapMapIdAndEndpointKey(map.getMapId(), k).filter(x -> "ACTIVE".equals(x.getStatus()));
+        var e = Optional.ofNullable(context.endpointsByKey().get(k)).filter(x -> "ACTIVE".equals(x.getStatus()));
         if (e.isEmpty()) issues.add(new Issue("WORKFLOW_ENDPOINT_NOT_FOUND", "Endpoint '" + k + "' không ACTIVE trên Map đang dùng của House.", v.stepId(), null));
         else if (!"map".equals(e.get().getFrameId())) {
             issues.add(new Issue("NAVIGATION_FRAME_UNSUPPORTED", "Endpoint phải thuộc frame map.", v.stepId(), null));
@@ -223,9 +243,9 @@ public class MissionRoutePlanner {
     }
 
     /** Every ACTIVE Zone of the Map as a rule; a legacy null type is KEEP_OUT, like the mapping API. FREE_SPEED is display-only. */
-    private List<Rule> rules(RobotMap map, List<Issue> issues) {
+    private List<Rule> rules(List<Zone> zones, List<Issue> issues) {
         var out = new ArrayList<Rule>();
-        for (var z : zones.findByMapMapIdOrderByZoneId(map.getMapId())) {
+        for (var z : zones) {
             if (!"ACTIVE".equals(z.getStatus())) continue;
             Polygon shape;
             try { shape = geometry.polygon(Arrays.asList(json.readValue(z.getBoundaryData(), Point[].class))); }

@@ -59,6 +59,8 @@ class MissionRoutePlanIntegrationTest {
  @MockitoBean com.hsmibot.media.service.MediaUploadRecovery uploadRecovery;
  @MockitoBean MediaStorage storage;
  @Autowired com.hsmibot.robot.service.RobotTelemetryService telemetry;
+ @Autowired com.hsmibot.mission.route.MissionRoutePlanner routePlanner;
+ @Autowired org.hibernate.SessionFactory sessionFactory;
  final String bootId=UUID.randomUUID().toString().replace("-","");
  long sequence;
  Long owner,house,robot,map;
@@ -160,6 +162,23 @@ class MissionRoutePlanIntegrationTest {
   if(plan.length>0){var p=n.putObject("plan").put("frameId","map").put("ageMs",100);var pts=p.putArray("points");for(var pt:plan)pts.addArray().add(pt[0]).add(pt[1]);}
   telemetry.accept(n.toString().getBytes(),false);
   assertThat(telemetry.liveStatus(robot)).isNotNull();
+ }
+
+ @Test void routePlannerSqlCountForTenRepeatedNavigationSteps(){
+  var views=new ArrayList<com.hsmibot.mission.route.MissionRoutePlanner.PlanStep>();
+  for(long i=1;i<=10;i++)views.add(new com.hsmibot.mission.route.MissionRoutePlanner.PlanStep(null,
+   new com.hsmibot.workflow.dto.WorkflowDtos.StepView(i,"Waypoint "+i,"NAVIGATE","MOVE_TO_POINT",null,(int)i,60,0,0,
+    DefinitionStatus.ENABLED,Map.of("schemaVersion",1,"endpointKey",i%2==0?"A1":"A2"),Map.of(),Map.of())));
+  var stats=sessionFactory.getStatistics();boolean wasEnabled=stats.isStatisticsEnabled();stats.setStatisticsEnabled(true);
+  try{
+   var result=new TransactionTemplate(manager).execute(tx->{
+    var selected=maps.findById(map).orElseThrow();stats.clear();
+    var planned=routePlanner.plan(selected,null,null,views,null,com.hsmibot.mission.route.MissionRoutePlanner.PREVIEW);
+    return new Object[]{planned,stats.getPrepareStatementCount()};
+   });
+   assertThat(((com.hsmibot.mission.route.MissionRoutePlanner.Result)result[0]).valid()).isTrue();
+   assertThat((Long)result[1]).as("one Zone read and one Endpoint read for ten steps").isLessThanOrEqualTo(2L);
+  }finally{stats.setStatisticsEnabled(wasEnabled);}
  }
 
  @Test void twoZonesAndADockBecomeOneOrderedRoutePlanAndOneWorkflowMessage() throws Exception{

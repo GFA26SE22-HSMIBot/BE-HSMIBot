@@ -7,7 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /** The polygon the Robot receives for a SPEED Zone: at most 8 vertices and never smaller than the Zone. */
 class MissionRoutePlannerTest {
-    final MissionRoutePlanner planner = new MissionRoutePlanner(null, null, null, null, null, new NavigationPolicySettings(), null, null);
+    final MissionRoutePlanner planner = new MissionRoutePlanner(null, null, null, null, new NavigationPolicySettings(), null, null);
     final GeometryFactory factory = new GeometryFactory();
 
     Polygon polygon(double[][] points) {

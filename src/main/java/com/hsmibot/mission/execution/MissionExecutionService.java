@@ -21,6 +21,21 @@ import static com.hsmibot.house.service.HouseAccess.error;
 /** Mission is the only execution aggregate. Lock order: House -> Robot -> Mission -> Command. */
 @Service @RequiredArgsConstructor @Transactional
 public class MissionExecutionService {
+ private static final org.slf4j.Logger timingLog=org.slf4j.LoggerFactory.getLogger(MissionExecutionService.class);
+ /** Monotonic durations for one start; log only after the containing transaction commits. */
+ private static final class StartTiming {
+  final Long missionId;final String source;final long entered=System.nanoTime();
+  long houseLocked,robotLocked,missionLocked,validated,routeStarted,routeFinished,prepared;
+  StartTiming(Long id,String source){missionId=id;this.source=source;}
+  static long ms(long from,long to){return from==0||to==0?-1:java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(to-from);}
+  void committed(String status){long committed=System.nanoTime();timingLog.info(
+   "mission_start_timing missionId={} source={} outcome=COMMITTED status={} committedAtEpochMs={} entryToHouseMs={} houseToRobotMs={} robotToMissionMs={} missionToValidationMs={} routeMs={} routeToPreparedMs={} preparedToCommitMs={} totalMs={}",
+   missionId,source,status,System.currentTimeMillis(),ms(entered,houseLocked),ms(houseLocked,robotLocked),
+   ms(robotLocked,missionLocked),ms(missionLocked,validated),ms(routeStarted,routeFinished),
+   ms(routeFinished,prepared),ms(prepared,committed),ms(entered,committed));}
+  void rejected(RuntimeException e){timingLog.info("mission_start_timing missionId={} source={} outcome=REJECTED reason={} elapsedMs={}",
+   missionId,source,e.getClass().getSimpleName(),ms(entered,System.nanoTime()));}
+ }
  private final HouseAccess access;
  private final HousePolicyService policies;
  private final MissionRepository missions;
@@ -76,9 +91,16 @@ public class MissionExecutionService {
   }
  }
  public Mission lock(Long id){
+  return lock(id,null);
+ }
+ private Mission lock(Long id,StartTiming timing){
   access.lock(missions.houseId(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission.")));
+  if(timing!=null)timing.houseLocked=System.nanoTime();
   robots.lock(missions.findById(id).orElseThrow().getRobot().getRobotId()).orElseThrow();
-  return missions.lock(id).orElseThrow();
+  if(timing!=null)timing.robotLocked=System.nanoTime();
+  var mission=missions.lock(id).orElseThrow();
+  if(timing!=null)timing.missionLocked=System.nanoTime();
+  return mission;
  }
  private void control(Long accountId,Mission m){
   var member=access.member(accountId,m.getRobot().getHouse().getHouseId());
@@ -87,13 +109,19 @@ public class MissionExecutionService {
  }
  /** Validates every enabled step before anything runs, then executes them in order (Task, then Step sequence). */
  public void start(Long accountId,Long id){
-  var m=lock(id);control(accountId,m);
+  var timing=new StartTiming(id,"API");
+  try{startTimed(accountId,id,timing);}catch(RuntimeException e){timing.rejected(e);throw e;}
+ }
+ private void startTimed(Long accountId,Long id,StartTiming timing){
+  var m=lock(id,timing);control(accountId,m);
   if(!"QUEUED".equals(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Chỉ bắt đầu Mission QUEUED.");
   if(executing(m.getRobot().getRobotId()))throw error(409,"ROBOT_BUSY","Robot đang chạy Mission khác.");
   modes.requireNavigation(m.getRobot().getRobotId());
   var head=missions.findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(m.getRobot().getRobotId(),"QUEUED");
   if(head.isEmpty()||!id.equals(head.get().getMissionId()))throw error(409,"MISSION_QUEUE_BLOCKED","Mission này chưa tới lượt.");
-  run(m);
+  run(m,timing);
+  org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+   new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){timing.committed(m.getStatus());}});
  }
  /** Starts the oldest QUEUED Mission once the Robot is idle. A Mission that cannot start is failed and the next one is tried. */
  public void releaseQueue(Long robotId){
@@ -101,15 +129,18 @@ public class MissionExecutionService {
   if(executing(robotId)||blockedByMode(robotId))return;
   var head=missions.findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(robotId,"QUEUED");
   if(head.isEmpty())return;
-  var m=lock(head.get().getMissionId());
+  var timing=new StartTiming(head.get().getMissionId(),"QUEUE");
+  var m=lock(head.get().getMissionId(),timing);
   if(!"QUEUED".equals(m.getStatus())||executing(robotId))return;
-  try{run(m);}
-  catch(com.hsmibot.common.api.ApiException e){if("QUEUED".equals(m.getStatus()))finish(m,"FAILED",e.getMessage());}
+  try{run(m,timing);}
+  catch(com.hsmibot.common.api.ApiException e){timing.rejected(e);if("QUEUED".equals(m.getStatus()))finish(m,"FAILED",e.getMessage());return;}
+  org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+   new org.springframework.transaction.support.TransactionSynchronization(){@Override public void afterCommit(){timing.committed(m.getStatus());}});
  }
  private boolean blockedByMode(Long robotId){
   try{modes.requireNavigation(robotId);return false;}catch(com.hsmibot.common.api.ApiException e){return true;}
  }
- private void run(Mission m){
+ private void run(Mission m,StartTiming timing){
   Long id=m.getMissionId();
   var enabled=steps.ordered(id).stream().filter(s->"PENDING".equals(s.getStatus())).toList();
   if(enabled.isEmpty())throw error(409,"WORKFLOW_NOT_EXECUTABLE","Mission không có Step thực thi.");
@@ -126,6 +157,7 @@ public class MissionExecutionService {
   if(!robotSteps.isEmpty()&&(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId())))
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
   if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
+  if(timing!=null){timing.validated=System.nanoTime();timing.routeStarted=timing.validated;}
   // The Mission Route Plan: every navigation target in order with the Zone rules, validated and frozen before anything moves.
   if(robotSteps.stream().anyMatch(v->robot(v).navigation())){
    var planned=routes.plan(activeMaps.forMission(m),id,m.getWorkflow()==null?null:m.getWorkflow().getWorkflowId(),
@@ -137,12 +169,14 @@ public class MissionExecutionService {
    }
    m.setRoutePlan(com.hsmibot.mission.route.RoutePlans.store(json,planned.plan()));
   }
+  if(timing!=null)timing.routeFinished=System.nanoTime();
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
   teleop.missionStarting(m.getRobot().getRobotId());
   m.setStatus("RUNNING");m.setStartedAt(now());
   realtime.missionStatus(m);
   advance(m);
+  if(timing!=null)timing.prepared=System.nanoTime();
  }
  private StepView view(MissionStep s){return json.readValue(s.getInputData(),StepView.class);}
  private com.hsmibot.mission.route.MissionRoutePlanner.StartPose startPose(Mission m){

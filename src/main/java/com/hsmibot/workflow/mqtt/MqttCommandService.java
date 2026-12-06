@@ -17,7 +17,8 @@ import java.util.*;
 
 @Service @RequiredArgsConstructor
 public class MqttCommandService {
- public record Publication(String payload,long expirySeconds){}
+ /** createdAt precedes commit, so its age at publish bounds post-commit dispatch from above. */
+ public record Publication(String payload,long expirySeconds,Long firstCommandId,LocalDateTime firstCreatedAt,int highestAttempt){}
  private final GatewayCommandRepository commands;
  private final GatewayMessageRepository messages;
  private final com.hsmibot.media.repository.MediaRepository media;
@@ -54,7 +55,8 @@ public class MqttCommandService {
    c.setStatus("DELIVERED");c.setDeliveredAt(now());c.setAttempts(c.getAttempts()+1);send.add(c);
   }
   // Expiry 1 s: the broker never hands a stale copy to a Robot that reconnects later.
-  return send.isEmpty()?null:new Publication(contract.workflow(m,send),1);
+  return send.isEmpty()?null:new Publication(contract.workflow(m,send),1,
+   send.getFirst().getCommandId(),send.getFirst().getCreatedAt(),send.stream().mapToInt(GatewayCommand::getAttempts).max().orElse(1));
  }
  public String receive(JsonNode n){return mediaCoordinator.forCommand(n.path("commandId").asLong(),()->receiveLocked(n));}
  private String receiveLocked(JsonNode n){
