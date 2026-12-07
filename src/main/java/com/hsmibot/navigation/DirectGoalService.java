@@ -53,7 +53,7 @@ public class DirectGoalService {
   var robot=robots.findByRobotIdAndHouseHouseId(robotId,houseId).orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
   robots.lock(robotId).orElseThrow();
   if(requestKey!=null&&!requestKey.matches("[A-Za-z0-9_.:-]{1,128}"))throw error(400,"INVALID_REQUEST","Idempotency-Key không hợp lệ.");
-  int timeout=req.timeoutSeconds()==null?600:req.timeoutSeconds();double speed=req.maxSpeed()==null?0.1:req.maxSpeed();
+  int timeout=req.timeoutSeconds()==null?600:req.timeoutSeconds();double speed=req.maxSpeed()==null?0.2:req.maxSpeed();
   if(timeout<1||timeout>600)throw error(400,"INVALID_REQUEST","timeoutSeconds phải 1..600.");
   if(!(speed>0&&speed<=0.2))throw error(400,"INVALID_REQUEST","maxSpeed phải trong (0, 0.20].");
   var fingerprint=fingerprint(req,timeout,speed);

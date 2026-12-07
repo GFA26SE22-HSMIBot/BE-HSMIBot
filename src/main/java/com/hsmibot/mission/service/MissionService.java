@@ -124,7 +124,7 @@ public class MissionService {
           if(target.zoneKey()==null||target.zoneKey().isBlank())
             throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","V\u1ECB tr\u00ED tu\u1EA7n tra ph\u1EA3i thu\u1ED9c m\u1ED9t khu v\u1EF1c \u0111ang ho\u1EA1t \u0111\u1ED9ng.");
           config.put("zoneKey",target.zoneKey());
-          config.put("maxSpeed",0.1);
+          config.put("maxSpeed",0.2);
         }else{
           if(target.endpointKey()==null||target.endpointKey().isBlank())
             throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","\u0110i\u1EC1u h\u01B0\u1EDBng c\u1EA7n m\u1ED9t \u0111i\u1EC3m \u0111\u1EBFn c\u1EE5 th\u1EC3.");

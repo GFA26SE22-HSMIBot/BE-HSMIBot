@@ -122,10 +122,10 @@ class DirectGoalIntegrationTest {
   var input=cmd.path("input");
   // The Map's SPEED Zone travels with the goal: the Robot lowers its limit inside it (route plan, speed_zones).
   assertThat(input.propertyNames()).containsExactlyInAnyOrder("x","y","yaw","timeout_seconds","frame_id","max_speed","speed_zones");
-  assertThat(input.path("speed_zones").toString()).isEqualTo("[{\"max_speed\":0.15,\"max_angular\":0.65,\"polygon\":[[0.0,0.0],[0.0,1.0],[1.0,1.0],[1.0,0.0]]}]");
+  assertThat(input.path("speed_zones").toString()).isEqualTo("[{\"max_speed\":0.15,\"max_angular\":0.5,\"polygon\":[[0.0,0.0],[0.0,1.0],[1.0,1.0],[1.0,0.0]]}]");
   assertThat(input.path("x").asDouble()).isEqualTo(1.25);assertThat(input.path("y").asDouble()).isEqualTo(-0.5);
   assertThat(input.path("yaw").asDouble()).isEqualTo(1.5708);assertThat(input.path("timeout_seconds").asInt()).isEqualTo(600);
-  assertThat(input.path("max_speed").asDouble()).isEqualTo(0.1);assertThat(input.path("frame_id").asText()).isEqualTo("map");
+  assertThat(input.path("max_speed").asDouble()).isEqualTo(0.2);assertThat(input.path("frame_id").asText()).isEqualTo("map");
   var c=command(id);assertThat(c.getExpiresAt()).as("60 s COMMAND_ACK window, independent of the 600 s deadline").isEqualTo(c.getCreatedAt().plusSeconds(60+com.hsmibot.mission.execution.MissionExecutionService.DELIVERY_SLACK_SECONDS));
   mvc.perform(get("/api/houses/"+house+"/robots/"+robot+"/navigation/goals/current").with(jwt().jwt(j->j.subject(member.toString()))))
    .andExpect(status().isOk()).andExpect(jsonPath("$.data.missionId").value(id));

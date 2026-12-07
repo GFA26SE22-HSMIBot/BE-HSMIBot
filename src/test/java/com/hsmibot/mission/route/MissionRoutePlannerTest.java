@@ -47,13 +47,13 @@ class MissionRoutePlannerTest {
     }
 
     @Test void speedZonesCarryTheLowestLimitAndOnlyRobotEnforcedRules() {
-        var slow = new RoutePlan.Policy("zone-1", 1L, "Z1", "Z1", "SPEED_LIMIT", 0.10, 0.65, List.of(), List.of(List.of(0.0, 0.0), List.of(1.0, 0.0), List.of(1.0, 1.0)), "ROBOT_SPEED_ZONE");
-        var off = new RoutePlan.Policy("zone-2", 2L, "Z2", "Z2", "SPEED_LIMIT", 0.15, 0.65, List.of(), List.of(List.of(2.0, 0.0), List.of(3.0, 0.0), List.of(3.0, 1.0)), "DISABLED");
+        var slow = new RoutePlan.Policy("zone-1", 1L, "Z1", "Z1", "SPEED_LIMIT", 0.10, 0.50, List.of(), List.of(List.of(0.0, 0.0), List.of(1.0, 0.0), List.of(1.0, 1.0)), "ROBOT_SPEED_ZONE");
+        var off = new RoutePlan.Policy("zone-2", 2L, "Z2", "Z2", "SPEED_LIMIT", 0.15, 0.50, List.of(), List.of(List.of(2.0, 0.0), List.of(3.0, 0.0), List.of(3.0, 1.0)), "DISABLED");
         var free = new RoutePlan.Policy("zone-3", 3L, "Z3", "Z3", "FREE_SPEED", null, null, List.of(), null, "DISABLED");
         var plan = new RoutePlan(1, "id", 1, 1L, 1L, 1L, "m", "t", MissionRoutePlanner.FROZEN, new RoutePlan.Limits(0.2, 0.7),
             new RoutePlan.Geometry(0.2, 0.1), List.of(slow, off, free), List.of(), List.of(), List.of(), List.of());
         var zones = MissionRoutePlanner.speedZones(plan);
         assertThat(zones).hasSize(1);
-        assertThat(zones.getFirst()).containsEntry("max_speed", 0.10).containsEntry("max_angular", 0.65);
+        assertThat(zones.getFirst()).containsEntry("max_speed", 0.10).containsEntry("max_angular", 0.50);
     }
 }

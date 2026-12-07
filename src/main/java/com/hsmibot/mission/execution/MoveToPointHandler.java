@@ -69,7 +69,7 @@ public class MoveToPointHandler implements RobotStepHandler {
             if(!"map".equals(endpoint.getFrameId()))throw error(409,"NAVIGATION_FRAME_UNSUPPORTED","Endpoint phải thuộc frame map.");
             x=endpoint.getPositionX().doubleValue();y=endpoint.getPositionY().doubleValue();yaw=endpoint.getOrientation().doubleValue();
         }
-        double speed=config.get("maxSpeed") instanceof Number n?n.doubleValue():0.1;
+        double speed=config.get("maxSpeed") instanceof Number n?n.doubleValue():0.2;
         var input=json.createObjectNode().put("x",x).put("y",y)
             .put("yaw",Math.atan2(Math.sin(yaw),Math.cos(yaw))).put("timeout_seconds",timeout).put("frame_id","map")
             .put("max_speed",Math.min(speed,0.2)); // the Robot enforces 0.2 m/s; never request more

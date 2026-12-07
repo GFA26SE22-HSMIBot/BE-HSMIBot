@@ -27,7 +27,7 @@ public record RoutePlan(
         List<Issue> warnings) {
 
     @Schema(name = "RoutePlanLimits")
-    public record Limits(@Schema(example = "0.2") double maxLinearVelocity, @Schema(example = "0.7") double maxAngularVelocity) {}
+    public record Limits(@Schema(example = "0.2") double maxLinearVelocity, @Schema(example = "0.5") double maxAngularVelocity) {}
 
     @Schema(name = "RoutePlanGeometry")
     public record Geometry(@Schema(description = "Bán kính footprint robot (m).", example = "0.2") double footprintRadius,
