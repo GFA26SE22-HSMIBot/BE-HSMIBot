@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class MqttInbound {
+    private static final org.slf4j.Logger timingLog=org.slf4j.LoggerFactory.getLogger(MqttInbound.class);
     private final MqttSettings settings;
     private final MqttContract contract;
     private final MqttCommandService service;
@@ -33,7 +34,11 @@ public class MqttInbound {
         else throw MqttContract.invalid();
         var n=contract.parse(payload,type);
         // service is a separate Spring transaction proxy: commit (including flush) precedes publish.
+        long receiveStarted=System.nanoTime();
         String ack=service.receive(n);
+        timingLog.info("mission_mqtt_inbound missionId={} commandId={} type={} persistedMs={} receivedAtEpochMs={}",
+                n.path("missionId").asLong(),n.path("commandId").asLong(),type,
+                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-receiveStarted),System.currentTimeMillis());
         if (ack!=null) {
             cancels.resolved(n.path("commandId").asLong());
             wire.publish(settings.resultAcks(),ack,86400);
