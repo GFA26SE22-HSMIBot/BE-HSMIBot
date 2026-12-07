@@ -25,6 +25,7 @@ public class MqttCommandService {
  private final MissionExecutionService execution;
  private final MqttSettings settings;
  private final MqttContract contract;
+ private final MqttCancelPublisher cancels;
  private final MqttMediaCoordinator mediaCoordinator;
  private final Clock clock;
  private LocalDateTime now(){return LocalDateTime.ofInstant(clock.instant(),ZoneOffset.UTC);}
@@ -38,6 +39,8 @@ public class MqttCommandService {
  public Publication prepare(Long missionId,boolean connected){return mediaCoordinator.forMission(missionId,()->prepareLocked(missionId,connected));}
  private Publication prepareLocked(Long missionId,boolean connected){
   var m=execution.lock(missionId);var send=new ArrayList<GatewayCommand>();
+  // Keep republishing CANCEL while the Mission waits for Robot evidence; the in-memory window alone is not enough.
+  if("CANCEL_REQUESTED".equals(m.getStatus())) rearmCancels(missionId);
   for(var c:commands.forMission(missionId)){
    if(!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId())||!Set.of("QUEUED","DELIVERED","RECEIVED").contains(c.getStatus()))continue;
    // MOVE_TO_POINT: expiresAt is the ACK wait. Once the Robot has accepted the message, a long Nav2
@@ -162,6 +165,14 @@ public class MqttCommandService {
     ||command.getMissionStep().getMissionTask()==null
     ||command.getMissionStep().getMissionTask().getMission()==null
     ||!Objects.equals(captured.getMissionEvent().getMission().getMissionId(),command.getMissionStep().getMissionTask().getMission().getMissionId()))throw MqttContract.invalid();
+ }
+ /** Re-queue MQTT CANCEL for every still-open command so a short publish window cannot leave CANCEL_REQUESTED stuck. */
+ private void rearmCancels(Long missionId){
+  for(var c:commands.forMission(missionId)){
+   if(!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId()))continue;
+   if(c.getAttempts()>0&&Set.of("DELIVERED","RECEIVED").contains(c.getStatus())&&!cancels.pending(c.getCommandId()))
+    cancels.afterCommit(c.getCommandId(),contract.cancel(c));
+  }
  }
  private ApiException err(int status,String code){return new ApiException(HttpStatus.valueOf(status),code,"MQTT command/result không khớp trạng thái hoặc định danh Mission.");}
  private String hash(JsonNode n){var sorted=new TreeMap<String,JsonNode>();n.properties().forEach(e->sorted.put(e.getKey(),e.getValue()));try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(sorted.toString().getBytes(StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}
