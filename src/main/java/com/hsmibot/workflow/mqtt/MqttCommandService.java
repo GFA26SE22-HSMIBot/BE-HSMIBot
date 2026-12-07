@@ -39,7 +39,7 @@ public class MqttCommandService {
  public Publication prepare(Long missionId,boolean connected){return mediaCoordinator.forMission(missionId,()->prepareLocked(missionId,connected));}
  private Publication prepareLocked(Long missionId,boolean connected){
   var m=execution.lock(missionId);var send=new ArrayList<GatewayCommand>();
-  // Keep republishing CANCEL while the Mission waits for Robot evidence; the in-memory window alone is not enough.
+  // Keep republishing CANCEL while waiting for Robot stop evidence; the in-memory window alone is not enough.
   if("CANCEL_REQUESTED".equals(m.getStatus())) rearmCancels(missionId);
   for(var c:commands.forMission(missionId)){
    if(!"MQTT".equals(c.getTransport())||!Objects.equals(c.getRobot().getRobotId(),settings.getRobotDatabaseId())||!Set.of("QUEUED","DELIVERED","RECEIVED").contains(c.getStatus()))continue;
