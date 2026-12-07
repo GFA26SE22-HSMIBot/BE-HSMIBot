@@ -358,7 +358,7 @@ class MissionMultiStepIntegrationTest {
   var message=json.readTree(mqtt.prepare(id).payload());
   for(var command:message.path("commands")){
    assertThat(command.path("action").asText()).isEqualTo("MOVE_TO_POINT");
-   assertThat(command.path("input").toString()).isEqualTo("{\"x\":1.4,\"y\":2.0,\"yaw\":0.5,\"timeout_seconds\":30,\"frame_id\":\"map\",\"max_speed\":0.1}");
+   assertThat(command.path("input").toString()).isEqualTo("{\"x\":1.4,\"y\":2.0,\"yaw\":0.5,\"timeout_seconds\":30,\"frame_id\":\"map\",\"max_speed\":0.2}");
   }
   var first=sent(id).getFirst();var second=last(id);
   assertThat(second.getExpiresAt()).as("the queued step waits for the first").isAfter(first.getExpiresAt());
