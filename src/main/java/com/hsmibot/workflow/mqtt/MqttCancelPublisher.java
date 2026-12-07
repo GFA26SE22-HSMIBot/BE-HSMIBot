@@ -35,7 +35,12 @@ public class MqttCancelPublisher {
 
     /** Registers publication for after the caller's transaction commits; rollback publishes nothing. */
     public void afterCommit(Long commandId, String payload) {
-        Runnable add = () -> { long now = System.nanoTime(); pending.put(commandId, new Pending(payload, now + WINDOW_NANOS, now)); };
+        Runnable add = () -> {
+            long now = System.nanoTime();
+            pending.put(commandId, new Pending(payload, now + WINDOW_NANOS, now));
+            // Do not wait for the next scheduler tick: a running MOVE_TO_POINT must stop ASAP.
+            drain();
+        };
         if (!TransactionSynchronizationManager.isSynchronizationActive()) { add.run(); return; }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override public void afterCommit() { add.run(); }
@@ -56,6 +61,7 @@ public class MqttCancelPublisher {
             try {
                 wire.publish(settings.cancels(), p.payload(), EXPIRY_SECONDS);
                 pending.replace(entry.getKey(), p, new Pending(p.payload(), p.until(), now + INTERVAL_NANOS));
+                log.info("MQTT cancel {} published", entry.getKey());
             } catch (RuntimeException e) {
                 log.warn("MQTT cancel {} publication deferred ({})", entry.getKey(), e.getClass().getSimpleName());
             }

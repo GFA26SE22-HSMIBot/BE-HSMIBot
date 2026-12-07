@@ -302,7 +302,7 @@ public class MissionExecutionService {
   if(TERMINAL.contains(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Mission đã kết thúc.");
   m.setCancelRequestedAt(now());m.setErrorMessage(reason);
   if(commands.forMission(id).stream().anyMatch(c->c.getAttempts()>0&&!"ACKED".equals(c.getStatus()))){
-   // Retain occupancy until the Robot reports; CANCEL stops the running step and every queued one.
+   // UI stays CANCEL_REQUESTED until the Robot stops and reports; CANCEL is published immediately.
    m.setStatus("CANCEL_REQUESTED");
    cancelOutstanding(m);
   }else finish(m,"CANCELLED",reason);
@@ -324,16 +324,17 @@ public class MissionExecutionService {
   var m=s.getMissionTask().getMission();
   // A long MOVE_TO_POINT must not leave the next step's delivery window already in the past.
   keepLaterDeadlines(m);
-  // Only a requested cancel turns the Robot's CANCELED_BY_BACKEND failure into CANCELLED.
-  boolean canceled="FAILED".equals(wireStatus)&&com.hsmibot.workflow.mqtt.MqttContract.CANCELED_BY_BACKEND.equals(errorMessage)
-   &&"CANCEL_REQUESTED".equals(m.getStatus());
+  // User cancel wins every Robot failure (CANCELED_BY_BACKEND or a stop-induced graph/authority loss).
+  // A genuine SUCCEEDED result can still win the race and complete the Mission.
+  boolean canceled="FAILED".equals(wireStatus)&&"CANCEL_REQUESTED".equals(m.getStatus());
   var status=canceled?"CANCELLED":"SUCCEEDED".equals(wireStatus)?"COMPLETED":"FAILED";
   // DOCK travelled as MOVE_TO_POINT: record what was reached, and that charging was not observed.
   if("COMPLETED".equals(status)&&"DOCK".equals(s.getAction()))
    output=DockHandler.output(json,String.valueOf(StepChecks.config(view(s)).get("dockEndpointKey")));
+  // Keep the Robot wire error on the step (Direct Goal errorCode); Mission reason stays the operator text.
   boolean cont=settle(m,s,status,output,errorMessage);
   if(!canceled) safety.afterStep(s);
-  if(!cont){finish(m,status,errorMessage);return;}
+  if(!cont){finish(m,status,canceled?m.getErrorMessage():errorMessage);return;}
   if("RUNNING".equals(m.getStatus())){advance(m);return;}
   // A final-step success still wins a cancel race; otherwise nothing further is dispatched.
   if(steps.ordered(m.getMissionId()).stream().allMatch(x->STEP_DONE.contains(x.getStatus())))finish(m,"COMPLETED",null);

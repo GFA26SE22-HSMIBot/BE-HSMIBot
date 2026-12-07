@@ -167,6 +167,15 @@ class MissionNavigationIntegrationTest {
   inbound.accept(settings.results(),result(id,c,false,MqttContract.CANCELED_BY_BACKEND),false,1,wire);
   assertThat(missionStatus(id)).isEqualTo("FAILED");
  }
+ @Test void cancelRequestedMapsAnyRobotFailureToCancelled(){
+  var id=started();var c=command(id);mqtt.prepare(id);
+  execution.cancel(owner,id,"operator stop");
+  assertThat(missionStatus(id)).isEqualTo("CANCEL_REQUESTED");
+  inbound.accept(settings.results(),result(id,c,false,"ROS_GRAPH_ISOLATION_LOST"),false,1,wire);
+  assertThat(missionStatus(id)).isEqualTo("CANCELLED");
+  assertThat(service.get(owner,id).errorMessage()).isEqualTo("operator stop");
+  assertThat(cancels.pending(c.getCommandId())).isFalse();
+ }
  @Test void anExpiredSentNavigationRetainsOccupancyUntilGenuineRobotResult(){
   var id=started();var c=command(id);mqtt.prepare(id);
   pastDeadline(c,1);
