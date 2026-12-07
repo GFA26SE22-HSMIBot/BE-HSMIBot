@@ -61,7 +61,23 @@ public class MqttCommandService {
   return send.isEmpty()?null:new Publication(contract.workflow(m,send),1,
    send.getFirst().getCommandId(),send.getFirst().getCreatedAt(),send.stream().mapToInt(GatewayCommand::getAttempts).max().orElse(1));
  }
- public String receive(JsonNode n){return mediaCoordinator.forCommand(n.path("commandId").asLong(),()->receiveLocked(n));}
+ public String receive(JsonNode n){
+  // A replay of a stored receipt must not take the mission/media locks. That lock held the MQTT
+  // callback for seconds, the 20s keepalive died, and the broker redelivered the same QoS 1 results.
+  var replay=replay(n); if(replay.known()) return replay.ack();
+  return mediaCoordinator.forCommand(n.path("commandId").asLong(),()->receiveLocked(n));
+ }
+ private record Replay(boolean known,String ack){}
+ private static final Replay MISS=new Replay(false,null);
+ private Replay replay(JsonNode n){
+  boolean result="STEP_RESULT".equals(n.path("type").asText());
+  long id=n.path("commandId").asLong();
+  var old=messages.findByMessageId("mqtt:"+(result?"result:":"received:")+id).orElse(null);
+  if(old==null) return MISS;
+  if(!hash(n).equals(old.getPayloadHash())) throw err(409,"MQTT_RESULT_CONFLICT");
+  if(!result) return new Replay(true,null);
+  return new Replay(true,contract.resultAck(commands.findForReplay(id).orElseThrow(MqttContract::invalid)));
+ }
  private String receiveLocked(JsonNode n){
   var c=locked(n.path("commandId").asLong());var s=c.getMissionStep();var m=s.getMissionTask().getMission();
   if(!"MQTT".equals(c.getTransport())||!Objects.equals(settings.getRobotDatabaseId(),c.getRobot().getRobotId())

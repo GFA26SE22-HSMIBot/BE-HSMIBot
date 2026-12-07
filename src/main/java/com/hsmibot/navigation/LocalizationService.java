@@ -60,6 +60,14 @@ public class LocalizationService {
   access.owner(accountId,houseId);robot(houseId,robotId);modes.requireNavigation(robotId);
   return send(houseId,robotId,"CONFIRM_LOCALIZATION",json.createObjectNode());
  }
+ /**
+  * Asks the idle Robot to restart its connection process. The host Mode Manager restarts that
+  * process; this does not move the robot and is refused while a Mission or Teleop is active.
+  */
+ @Transactional(readOnly=true) public LocalizationRequestView restartGateway(Long accountId,Long houseId,Long robotId){
+  access.owner(accountId,houseId);robot(houseId,robotId);
+  return send(houseId,robotId,"RESTART_GATEWAY",json.createObjectNode());
+ }
  /** The Robot matches its current scan against its registered map and seeds AMCL there; never START or READY. */
  @Transactional(readOnly=true) public LocalizationRequestView autoLocalize(Long accountId,Long houseId,Long robotId){
   access.owner(accountId,houseId);robot(houseId,robotId);modes.requireNavigation(robotId);

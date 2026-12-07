@@ -37,7 +37,7 @@ public final class NavigationDtos {
  @Schema(name="LocalizationRequestView",description="Yêu cầu OPERATION trong bộ nhớ (giới hạn); EXPIRED khi không có ACK sau 15 giây")
  public record LocalizationRequestView(
    @Schema(description="UUID chữ thường",example="3f0c2a8e-6b1d-4c1e-9a55-0d7f1d7f6a01") String requestId,
-   @Schema(allowableValues={"SET_INITIAL_POSE","CONFIRM_LOCALIZATION","AUTO_LOCALIZE","START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP"},example="SET_INITIAL_POSE") String operation,
+   @Schema(allowableValues={"SET_INITIAL_POSE","CONFIRM_LOCALIZATION","AUTO_LOCALIZE","START_MAPPING","STOP_MAPPING","SAVE_MAP","APPLY_MAP","ROLLBACK_MAP","RESTART_GATEWAY"},example="SET_INITIAL_POSE") String operation,
    @Schema(allowableValues={"SENT","ACCEPTED","REJECTED","EXPIRED"},example="SENT") String status,
    @Schema(description="Mã status của OPERATION_ACK; null khi chưa có ACK",example="INITIAL_POSE_PUBLISHED",nullable=true) String code,
    @Schema(description="Thời điểm Backend gửi (UTC)") Instant sentAt,

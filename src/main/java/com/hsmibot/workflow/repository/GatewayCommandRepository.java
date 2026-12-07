@@ -14,4 +14,7 @@ public interface GatewayCommandRepository extends JpaRepository<GatewayCommand,L
  Optional<GatewayCommand> findByMissionStepMissionStepId(Long id);
  @Query("select c from GatewayCommand c where c.missionStep.missionTask.mission.missionId=:id order by c.commandId")
  List<GatewayCommand> forMission(@Param("id") Long id);
+ /** Read-only graph for a duplicate RESULT_ACK. No mission or media lock. */
+ @Query("select c from GatewayCommand c join fetch c.missionStep s join fetch s.missionTask t join fetch t.mission where c.commandId=:id")
+ Optional<GatewayCommand> findForReplay(@Param("id") Long id);
 }
