@@ -147,6 +147,16 @@ class MissionNavigationIntegrationTest {
   assertThat(missionStatus(id)).isEqualTo("CANCELLED");
   assertThat(cancels.pending(c.getCommandId())).isFalse();
  }
+ @Test void cancelRequestedRearmsCancelAfterInMemoryWindowDrops(){
+  var id=started();var c=command(id);mqtt.prepare(id);
+  execution.cancel(owner,id,"operator stop");
+  assertThat(missionStatus(id)).isEqualTo("CANCEL_REQUESTED");
+  assertThat(cancels.pending(c.getCommandId())).isTrue();
+  cancels.resolved(c.getCommandId());
+  assertThat(cancels.pending(c.getCommandId())).isFalse();
+  assertThat(mqtt.prepare(id)).isNull();
+  assertThat(cancels.pending(c.getCommandId())).isTrue();
+ }
  @Test void cancelBeforeFirstPublicationCompletesLocallyWithoutCancelMessage(){
   var id=started();execution.cancel(owner,id,"changed mind");
   assertThat(missionStatus(id)).isEqualTo("CANCELLED");

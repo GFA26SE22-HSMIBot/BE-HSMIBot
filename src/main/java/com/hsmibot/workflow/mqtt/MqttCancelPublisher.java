@@ -12,15 +12,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Accelerates a committed cancel; it is not the safety mechanism. Renewal has already stopped,
- * so the Robot's two-second lease still stops motion if every CANCEL publication is lost.
- * Volatile by design: a restarted Backend never renews, so nothing needs to be resumed.
+ * Accelerates a committed cancel; it is not the safety mechanism. Outbox re-arms CANCEL while the
+ * Mission stays CANCEL_REQUESTED with an outstanding command, so a brief broker/Gateway gap does
+ * not leave the UI stuck after a short publish window.
+ * Volatile by design: a restarted Backend never renews in-memory pending rows; the outbox re-arm
+ * path recreates them from durable Mission/command state.
  */
 @Component
 public class MqttCancelPublisher {
-    static final long WINDOW_NANOS = TimeUnit.SECONDS.toNanos(10);
-    static final long INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(500);
-    public static final long EXPIRY_SECONDS = 10;
+    static final long WINDOW_NANOS = TimeUnit.SECONDS.toNanos(120);
+    static final long INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1);
+    public static final long EXPIRY_SECONDS = 30;
     private static final Logger log = LoggerFactory.getLogger(MqttCancelPublisher.class);
     private record Pending(String payload, long until, long next) {}
     private final MqttSettings settings;

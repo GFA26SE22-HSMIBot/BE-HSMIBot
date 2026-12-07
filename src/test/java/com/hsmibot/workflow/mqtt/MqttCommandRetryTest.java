@@ -38,7 +38,7 @@ class MqttCommandRetryTest {
     final MqttMediaCoordinator coordinator = mock(MqttMediaCoordinator.class);
     final MqttCommandService mqtt = new MqttCommandService(commands, mock(GatewayMessageRepository.class),
             mock(com.hsmibot.media.repository.MediaRepository.class), execution, settings, new MqttContract(json),
-            coordinator, clock);
+            mock(MqttCancelPublisher.class), coordinator, clock);
     GatewayCommand command;
 
     @BeforeEach void commandDueAtStart() {
