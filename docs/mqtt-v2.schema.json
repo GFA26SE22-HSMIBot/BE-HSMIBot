@@ -2505,7 +2505,8 @@
           "enum": [
             "START_MAPPING",
             "STOP_MAPPING",
-            "ROLLBACK_MAP"
+            "ROLLBACK_MAP",
+            "RESTART_GATEWAY"
           ]
         },
         "sentAt": {
@@ -2673,7 +2674,8 @@
             "STOP_MAPPING",
             "SAVE_MAP",
             "APPLY_MAP",
-            "ROLLBACK_MAP"
+            "ROLLBACK_MAP",
+            "RESTART_GATEWAY"
           ]
         },
         "accepted": {

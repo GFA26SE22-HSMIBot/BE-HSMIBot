@@ -11,6 +11,9 @@ import org.springframework.stereotype.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Component
 @ConditionalOnProperty(name="app.robot.mqtt.enabled",havingValue="true")
@@ -24,6 +27,10 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
     private boolean attempted;
     private long nextConnectNanos;
     private volatile boolean connecting;
+    /** QoS 1 work leaves the Paho callback immediately so a slow result cannot starve keepalive. */
+    private final ExecutorService inboundExecutor=Executors.newSingleThreadExecutor(task->{
+        var thread=new Thread(task,"mqtt-inbound"); thread.setDaemon(true); return thread;
+    });
 
     @org.springframework.beans.factory.annotation.Autowired
     public PahoMqttWire(MqttSettings settings,MqttInbound inbound) throws MqttException {
@@ -125,18 +132,32 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
     public static boolean operationAcksGranted(int[] granted) {
         return granted.length==5 && granted[4]==1;
     }
-    @Override public void messageArrived(String topic,MqttMessage message) throws Exception {
-        try { inbound.accept(topic,message.getPayload(),message.isRetained(),message.getQos(),this); }
+    @Override public void messageArrived(String topic,MqttMessage message) {
+        byte[] payload=message.getPayload()==null?new byte[0]:Arrays.copyOf(message.getPayload(),message.getPayload().length);
+        int id=message.getId(); int qos=message.getQos(); boolean retained=message.isRetained();
+        inboundExecutor.execute(()->deliver(topic,payload,retained,qos,id));
+    }
+    private void deliver(String topic,byte[] payload,boolean retained,int qos,int id) {
+        try { inbound.accept(topic,payload,retained,qos,this); }
         catch (ApiException e) {
             // Poison/unauthorized messages are discarded without an application result ACK.
             log.warn("MQTT message rejected ({})",e.code());
         }
-        // Database failures escape: no PUBACK, reconnect/persistent session can redeliver.
-        client.messageArrivedComplete(message.getId(),message.getQos());
+        catch (RuntimeException e) {
+            // No PUBACK. Drop the connection so the persistent session redelivers.
+            log.warn("MQTT inbound failed ({})",e.getClass().getSimpleName());
+            try { client.disconnectForcibly(0,0,false); } catch (MqttException ignored) { }
+            return;
+        }
+        try { client.messageArrivedComplete(id,qos); }
+        catch (MqttException e) { log.warn("MQTT ack deferred ({})",e.getReasonCode()); }
     }
     @Override public void disconnected(MqttDisconnectResponse response) { subscribed=false; log.info("MQTT disconnected ({})",response.getReturnCode()); }
     @Override public void mqttErrorOccurred(MqttException e) { log.warn("MQTT transport error ({})",e.getReasonCode()); }
     @Override public void deliveryComplete(IMqttToken token) { }
     @Override public void authPacketArrived(int code,MqttProperties properties) { }
-    @PreDestroy public void close() throws MqttException { client.disconnectForcibly(1000,1000,false); client.close(true); }
+    @PreDestroy public void close() throws MqttException {
+        inboundExecutor.shutdownNow();
+        client.disconnectForcibly(1000,1000,false); client.close(true);
+    }
 }
