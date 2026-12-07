@@ -32,7 +32,7 @@ public class PatrolZoneHandler implements RobotStepHandler {
     /** dwellSeconds: how long the Robot stands still at each Endpoint (1..30). A legacy sensors list is accepted and ignored. */
     static final int DEFAULT_DWELL_SECONDS=5, MAX_DWELL_SECONDS=30;
     /** Base patrol speed when no per-step preference is supplied; map speed zones may still lower it. */
-    public static final double DEFAULT_MAX_SPEED_MPS=0.18;
+    public static final double DEFAULT_MAX_SPEED_MPS=0.2;
     static int dwell(Map<String,Object> config){return config.get("dwellSeconds") instanceof Number n?n.intValue():DEFAULT_DWELL_SECONDS;}
     private final JsonMapper json;
     private final ActiveMaps activeMaps;

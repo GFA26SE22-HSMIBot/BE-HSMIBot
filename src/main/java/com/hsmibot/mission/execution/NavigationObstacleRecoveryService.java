@@ -173,7 +173,7 @@ public class NavigationObstacleRecoveryService {
         var config = new LinkedHashMap<String, Object>();
         config.put("schemaVersion", 1);
         config.put("dockEndpointKey", charger.getEndpointKey());
-        config.put("maxSpeed", 0.1);
+        config.put("maxSpeed", 0.2);
         var stepView = new StepView(step.getTaskStepId(), step.getStepName(), "NAVIGATE", "DOCK",
                 step.getDescription(), 1, MoveToPointHandler.DEFAULT_TIMEOUT_SECONDS, 0, 0,
                 DefinitionStatus.ENABLED, config, Map.of(), Map.of());
