@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -27,10 +28,16 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
     private boolean attempted;
     private long nextConnectNanos;
     private volatile boolean connecting;
-    /** QoS 1 work leaves the Paho callback immediately so a slow result cannot starve keepalive. */
+    /** QoS 1 Mission work leaves the Paho callback immediately so a slow result cannot starve keepalive. */
     private final ExecutorService inboundExecutor=Executors.newSingleThreadExecutor(task->{
         var thread=new Thread(task,"mqtt-inbound"); thread.setDaemon(true); return thread;
     });
+    /** Telemetry never mutates Mission state; keep it off the execution inbound thread. */
+    private final ExecutorService telemetryExecutor=Executors.newSingleThreadExecutor(task->{
+        var thread=new Thread(task,"mqtt-telemetry"); thread.setDaemon(true); return thread;
+    });
+    /** One STEP_RESULT per commandId on mqtt-inbound; further copies are PUBACK'd until the in-flight finishes. */
+    private final ConcurrentHashMap.KeySetView<Long,Boolean> inFlightResults=ConcurrentHashMap.newKeySet();
 
     @org.springframework.beans.factory.annotation.Autowired
     public PahoMqttWire(MqttSettings settings,MqttInbound inbound) throws MqttException {
@@ -135,6 +142,34 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
     @Override public void messageArrived(String topic,MqttMessage message) {
         byte[] payload=message.getPayload()==null?new byte[0]:Arrays.copyOf(message.getPayload(),message.getPayload().length);
         int id=message.getId(); int qos=message.getQos(); boolean retained=message.isRetained();
+        if (settings.telemetry().equals(topic)) {
+            telemetryExecutor.execute(()->deliver(topic,payload,retained,qos,id));
+            return;
+        }
+        if (settings.results().equals(topic)) {
+            try {
+                if (inbound.acknowledgeCachedResult(payload,this)) {
+                    complete(id,qos);
+                    return;
+                }
+            } catch (ApiException e) {
+                // Conflict or invalid: fall through to the durable inbound path for the authoritative response.
+                log.warn("MQTT cached result rejected ({})",e.code());
+            } catch (RuntimeException e) {
+                log.warn("MQTT cached result failed ({})",e.getClass().getSimpleName());
+            }
+            Long commandId=inbound.resultCommandId(payload);
+            if (commandId!=null && !inFlightResults.add(commandId)) {
+                // Another copy is already on mqtt-inbound; PUBACK this duplicate without enqueuing.
+                complete(id,qos);
+                return;
+            }
+            inboundExecutor.execute(()->{
+                try { deliver(topic,payload,retained,qos,id); }
+                finally { if (commandId!=null) inFlightResults.remove(commandId); }
+            });
+            return;
+        }
         inboundExecutor.execute(()->deliver(topic,payload,retained,qos,id));
     }
     private void deliver(String topic,byte[] payload,boolean retained,int qos,int id) {
@@ -149,6 +184,9 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
             try { client.disconnectForcibly(0,0,false); } catch (MqttException ignored) { }
             return;
         }
+        complete(id,qos);
+    }
+    private void complete(int id,int qos) {
         try { client.messageArrivedComplete(id,qos); }
         catch (MqttException e) { log.warn("MQTT ack deferred ({})",e.getReasonCode()); }
     }
@@ -158,6 +196,7 @@ public class PahoMqttWire implements MqttWire, MqttCallback, AutoCloseable {
     @Override public void authPacketArrived(int code,MqttProperties properties) { }
     @PreDestroy public void close() throws MqttException {
         inboundExecutor.shutdownNow();
+        telemetryExecutor.shutdownNow();
         client.disconnectForcibly(1000,1000,false); client.close(true);
     }
 }
