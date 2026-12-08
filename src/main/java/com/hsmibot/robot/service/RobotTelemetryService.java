@@ -64,13 +64,13 @@ public class RobotTelemetryService {
                     allowableValues={"LIVE","STALE","UNAVAILABLE"},example="LIVE") String status,
             @Schema(description="Giá trị thô; null khi UNAVAILABLE. Null không bao giờ bị quy thành 0.",example="213",nullable=true) BigDecimal value,
             @Schema(description="Đơn vị thô của giá trị.",allowableValues={"ADC_COUNT","CELSIUS","PERCENT","PPM"},example="ADC_COUNT") String unit,
-            @Schema(description="Metric tương ứng trong sensor_threshold.",allowableValues={"SMOKE","AIR_QUALITY","TEMPERATURE","HUMIDITY","SMOKE_PPM","AIR_QUALITY_PPM"},example="SMOKE") String metric,
+            @Schema(description="Metric tương ứng trong sensor_threshold.",allowableValues={"SMOKE","AIR_QUALITY","TEMPERATURE","HUMIDITY"},example="SMOKE") String metric,
             @Schema(description="Tuổi hiệu dụng (ms) = thời gian Backend giữ mẫu + ageMs robot báo; null khi UNAVAILABLE.",example="1420",nullable=true) Long ageMs) {}
     @Schema(name="RobotGasEstimate") public record GasEstimate(
-            @Schema(description="Khí mục tiêu theo đường cong datasheet (SMOKE, LPG, CO2_EQ, …). CO2_EQ là proxy MQ-135, không phải CO₂ NDIR hay AQI.",example="SMOKE") String gas,
+            @Schema(description="RELATIVE_RESPONSE là phản hồi tương đối. Robot phiên bản cũ có thể gửi tên khí mục tiêu của mô hình.",example="RELATIVE_RESPONSE") String gas,
             @Schema(description="Vòng đời hiệu chuẩn R0. READY (legacy) = CALIBRATED + measurement READY.",
                     allowableValues={"READY","CALIBRATED","UNCALIBRATED","WARMING_UP","INVALID","MISSING_HARDWARE_CONFIG","INVALID_ADC","OUT_OF_RANGE","BELOW_RANGE"},example="UNCALIBRATED") String calibrationStatus,
-            @Schema(description="ppm ước tính (kể cả ngoại suy ngoài dải datasheet). Null chỉ khi không tính được.",example="420.5",nullable=true) BigDecimal ppm,
+            @Schema(description="Trường tương thích với Robot phiên bản cũ. Telemetry phản hồi tương đối trả null.",nullable=true) BigDecimal ppm,
             @Schema(description="Điện trở cảm biến Rs (ohm) nếu Robot gửi.",nullable=true) BigDecimal rsOhm,
             @Schema(description="Tỷ lệ Rs/R0 nếu Robot gửi.",nullable=true) BigDecimal rsOverR0,
             @Schema(description="READY = trong dải; BELOW_RANGE/OUT_OF_RANGE = ngoại suy (độ tin cậy thấp). Null trên Robot cũ.",nullable=true,
@@ -82,8 +82,8 @@ public class RobotTelemetryService {
             @Schema(description="MQ-135, ADC thô.") Reading mq135RawAdc,
             @Schema(description="DHT22 nhiệt độ, °C.") Reading temperatureC,
             @Schema(description="DHT22 độ ẩm, %.") Reading humidityPct,
-            @Schema(description="Ước tính ppm MQ-2; null khi Robot cũ không gửi khối mq2.",nullable=true) GasEstimate mq2,
-            @Schema(description="Ước tính ppm MQ-135; null khi Robot cũ không gửi khối mq135.",nullable=true) GasEstimate mq135) {}
+            @Schema(description="Phản hồi tương đối MQ-2 và trạng thái hiệu chuẩn; null nếu không gửi.",nullable=true) GasEstimate mq2,
+            @Schema(description="Phản hồi tương đối MQ-135 và trạng thái hiệu chuẩn; null nếu không gửi.",nullable=true) GasEstimate mq135) {}
     @Schema(name="RobotStatus") public record Status(
             @Schema(example="5") Long robotId,
             @Schema(description="Nhận telemetry trong cửa sổ online gần nhất.",example="true") boolean online,
@@ -267,38 +267,14 @@ public class RobotTelemetryService {
 
     private void monitor(Long robotId, Environment view) {
         try {
-            var readings = new java.util.ArrayList<com.hsmibot.environment.service.EnvironmentMonitoringService.Reading>();
-            readings.add(reading(view.mq2RawAdc()));
-            readings.add(reading(view.mq135RawAdc()));
-            readings.add(reading(view.temperatureC()));
-            readings.add(reading(view.humidityPct()));
-            ppmReading(view.mq2RawAdc().status(), "SMOKE_PPM", view.mq2()).ifPresent(readings::add);
-            ppmReading(view.mq135RawAdc().status(), "AIR_QUALITY_PPM", view.mq135()).ifPresent(readings::add);
-            monitoring.evaluate(robotId, readings, Instant.now());
+            monitoring.evaluate(robotId, environmentReadings(view), Instant.now());
         } catch (RuntimeException e) {
             log.warn("Environment monitoring deferred ({})", e.getClass().getSimpleName());
         }
     }
-    private static java.util.Optional<com.hsmibot.environment.service.EnvironmentMonitoringService.Reading> ppmReading(
-            String sampleStatus, String metric, GasEstimate estimate) {
-        if (estimate == null || estimate.ppm() == null) {
-            return java.util.Optional.empty();
-        }
-        // Alerts only on in-band estimates — never treat extrapolated ppm as a safety threshold.
-        if (!ppmEstimateUsable(estimate)) {
-            return java.util.Optional.empty();
-        }
-        return java.util.Optional.of(new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(
-                metric, sampleStatus, estimate.ppm()));
-    }
-
-    /** In-band only: legacy READY, or CALIBRATED + measurement READY. Extrapolated is display-only. */
-    public static boolean ppmEstimateUsable(GasEstimate estimate) {
-        String cal = estimate.calibrationStatus();
-        if ("READY".equals(cal)) return true;
-        if (!"CALIBRATED".equals(cal)) return false;
-        String measurement = estimate.measurementStatus();
-        return measurement == null || "READY".equals(measurement);
+    static List<com.hsmibot.environment.service.EnvironmentMonitoringService.Reading> environmentReadings(Environment view) {
+        return List.of(reading(view.mq2RawAdc()), reading(view.mq135RawAdc()),
+                reading(view.temperatureC()), reading(view.humidityPct()));
     }
     private static com.hsmibot.environment.service.EnvironmentMonitoringService.Reading reading(Reading r) {
         return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(r.metric(), r.status(), r.value());

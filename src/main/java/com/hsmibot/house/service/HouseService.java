@@ -145,7 +145,9 @@ public class HouseService {
    access.lock(hid);access.member(id,hid);return Map.copyOf(catalog.getMetrics());
  }
  public List<ThresholdView> thresholds(Long id,Long hid) {
-   access.lock(hid);access.member(id,hid);return thresholds.findByHouseHouseIdOrderByMetric(hid).stream().map(ThresholdView::of).toList();
+   access.lock(hid);access.member(id,hid);return thresholds.findByHouseHouseIdOrderByMetric(hid).stream()
+       .filter(threshold -> catalog.getMetrics().containsKey(threshold.getMetric()))
+       .map(ThresholdView::of).toList();
  }
  public ThresholdView threshold(Long id,Long hid,String metric,ThresholdWrite b) {
    var h=access.lock(hid);access.owner(id,hid);
