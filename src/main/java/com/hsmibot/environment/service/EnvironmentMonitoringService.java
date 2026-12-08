@@ -219,7 +219,8 @@ public class EnvironmentMonitoringService {
                     + " liên tục quá " + settings.getDebounce().toSeconds() + " giây.";
             Long alertId = dispatchSensorAlert(robot, reading, metric, stored, episode, message, now);
             episode.setAlertId(alertId);
-            episode.setLastNotifiedAt(stamp(now));
+            // Never burn the cooldown when no Alert row was created (AlertEngine skip/stale/null).
+            if (alertId != null) episode.setLastNotifiedAt(stamp(now));
         }
         save(episode, now);
     }
@@ -228,7 +229,10 @@ public class EnvironmentMonitoringService {
                                      EnvironmentEpisode episode, String message, Instant now) {
         AlertEngineService eng = engine();
         if (eng != null && eng.enabled()) {
-            return feedEngine(eng, robot, reading, metric, stored, episode, message, now, dedupeKey(episode));
+            Long alertId = feedEngine(eng, robot, reading, metric, stored, episode, message, dedupeKey(episode));
+            if (alertId != null) return alertId;
+            log.warn("AlertEngine produced no alert for {}/{}; falling back to direct distribution",
+                    reading.metric(), metric.anomaly());
         }
         var dispatch = alerts.distributeEnvironmentAlert(robot, metric.anomaly(), episode.getSeverity(),
                 metric.title(), message, dedupeKey(episode), cooldownKey(episode),
@@ -242,19 +246,25 @@ public class EnvironmentMonitoringService {
         String obsKey = dedupeKey(episode) + ":t:" + (now.getEpochSecond() / 10);
         String message = metric.title() + ": " + reading.value() + " " + metric.display()
                 + " vẫn vượt ngưỡng " + stored.getWarningValue() + " " + metric.display() + ".";
-        Long alertId = feedEngine(robot, reading, metric, stored, episode, message, now, obsKey);
+        Long alertId = feedEngine(robot, reading, metric, stored, episode, message, obsKey);
         if (alertId != null) episode.setAlertId(alertId);
     }
 
     private Long feedEngine(Robot robot, Reading reading, Metric metric, SensorThreshold stored,
-                            EnvironmentEpisode episode, String message, Instant now, String observationKey) {
+                            EnvironmentEpisode episode, String message, String observationKey) {
         AlertEngineService eng = engine();
         if (eng == null || !eng.enabled()) return null;
-        return feedEngine(eng, robot, reading, metric, stored, episode, message, now, observationKey);
+        return feedEngine(eng, robot, reading, metric, stored, episode, message, observationKey);
     }
 
+    /**
+     * Alert Engine freshness ({@code sensor-max-age}) is wall-clock. Episode debounce/recovery keep
+     * using the injectable {@code now} from {@link #evaluate}; mixing that frozen instant into
+     * {@link AlertObservation#observedAt()} makes every FIRE_SAFETY sensor sample look stale and
+     * returns a null alertId while the episode still goes ACTIVE.
+     */
     private Long feedEngine(AlertEngineService eng, Robot robot, Reading reading, Metric metric, SensorThreshold stored,
-                            EnvironmentEpisode episode, String message, Instant now, String observationKey) {
+                            EnvironmentEpisode episode, String message, String observationKey) {
         AlertSourceType source = switch (reading.metric()) {
             case "SMOKE", "SMOKE_PPM" -> AlertSourceType.SMOKE_SENSOR;
             case "TEMPERATURE" -> AlertSourceType.TEMPERATURE_SENSOR;
@@ -263,11 +273,12 @@ public class EnvironmentMonitoringService {
         };
         AlertCategory category = (source == AlertSourceType.SMOKE_SENSOR || source == AlertSourceType.TEMPERATURE_SENSOR)
                 ? AlertCategory.FIRE_SAFETY : AlertCategory.ENVIRONMENTAL;
+        Instant observedAt = Instant.now();
         var result = eng.accept(new AlertObservation(
                 category, source, robot.getRobotId(), robot.getHouse().getHouseId(),
-                observationKey, now, metric.anomaly(), metric.title(), message,
+                observationKey, observedAt, metric.anomaly(), metric.title(), message,
                 null, reading.value(), metric.unit(), stored.getWarningValue(),
-                List.of(), cooldownKey(episode), now.plus(settings.getCooldown()),
+                List.of(), cooldownKey(episode), observedAt.plus(settings.getCooldown()),
                 episode.getSeverity()));
         return result.alertId();
     }
