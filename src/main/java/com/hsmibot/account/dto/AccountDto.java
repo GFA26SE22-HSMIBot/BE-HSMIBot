@@ -35,8 +35,14 @@ public final class AccountDto {
         @Size(max = 255, message = "Họ tên không vượt quá 255 ký tự.") String fullName,
         @Schema(description = "Số điện thoại mới; null/bỏ qua để xóa.", example = "0901234567", nullable = true)
         @Size(max = 30, message = "Số điện thoại không vượt quá 30 ký tự.") String phone,
-        @Schema(description = "URL HTTP/HTTPS có sẵn; null/bỏ qua để xóa. Chưa upload ảnh.", example = "https://example.com/avatar.png", nullable = true)
+        @Schema(description = "URL ảnh đại diện HTTP/HTTPS hoặc ảnh đã tải lên (/api/accounts/avatars/...); null/bỏ qua để xóa.", example = "https://example.com/avatar.png", nullable = true)
         @Size(max = 255, message = "URL ảnh không vượt quá 255 ký tự.")
-        @Pattern(regexp = "^$|https?://[^\\s]+", message = "Ảnh đại diện phải là URL HTTP hoặc HTTPS.") String avatarUrl
+        @Pattern(regexp = "^$|/api/accounts/avatars/account-[1-9][0-9]{0,18}-[a-f0-9-]{36}\\.(jpg|png)|https?://[^\\s]+", message = "Ảnh đại diện phải là URL HTTP/HTTPS hoặc ảnh đã tải lên.") String avatarUrl
     ) { public Update { fullName = fullName == null ? null : fullName.strip(); } }
+
+    @Schema(name = "AvatarBase64Request", description = "Tải ảnh đại diện dạng Data URL hoặc Base64 (JPG/PNG, tối đa 5 MB).")
+    public record AvatarBase64Request(
+        @Schema(description = "Chuỗi Data URL hoặc Base64 của ảnh.", requiredMode = Schema.RequiredMode.REQUIRED)
+        @NotBlank(message = "Dữ liệu ảnh không được để trống.") String dataUrl
+    ) {}
 }

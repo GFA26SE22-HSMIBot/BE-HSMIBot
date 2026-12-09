@@ -7,9 +7,11 @@ import com.hsmibot.auth.service.AuthService;
 import com.hsmibot.common.api.ApiResponse;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 import java.util.Map;
 import com.hsmibot.common.api.ApiError;
 import com.hsmibot.common.config.ApiExamples;
@@ -64,6 +66,54 @@ public class AccountController {
     public ApiResponse<AccountDto.Profile> update(@Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt,
         @Valid @RequestBody AccountDto.Update request) {
         return ApiResponse.of(service.update(Long.valueOf(jwt.getSubject()), request));
+    }
+
+    @Operation(operationId = "uploadCurrentAccountAvatar", summary = "Tải ảnh đại diện từ thiết bị")
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Đã cập nhật ảnh đại diện", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json", examples = @ExampleObject(value = ApiExamples.PROFILE))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Ảnh không hợp lệ",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.INVALID_REQUEST))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "JWT thiếu/hết hạn/không hợp lệ hoặc account không tồn tại",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.UNAUTHORIZED))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account chưa xác minh/bị vô hiệu hóa hoặc Origin bị từ chối",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
+                @ExampleObject(name = "inactive", value = ApiExamples.INACTIVE), @ExampleObject(name = "emailNotVerified", value = ApiExamples.NOT_VERIFIED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)})),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "413", description = "Ảnh vượt quá 5 MB",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"FILE_TOO_LARGE\",\"message\":\"Ảnh đại diện tối đa 5 MB.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415", description = "Chỉ hỗ trợ ảnh JPG hoặc PNG",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"UNSUPPORTED_IMAGE_TYPE\",\"message\":\"Chỉ hỗ trợ ảnh JPG hoặc PNG.\",\"fieldErrors\":{}}")))
+    })
+    @PostMapping(value = "/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<AccountDto.Profile> uploadAvatar(@Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt,
+        @RequestPart("file") MultipartFile file) {
+        return ApiResponse.of(service.updateAvatar(Long.valueOf(jwt.getSubject()), file));
+    }
+
+    @Operation(operationId = "uploadCurrentAccountAvatarBase64", summary = "Tải ảnh đại diện dạng JSON Base64 từ thiết bị")
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Đã cập nhật ảnh đại diện", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json", examples = @ExampleObject(value = ApiExamples.PROFILE))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Ảnh không hợp lệ",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.INVALID_REQUEST))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "JWT thiếu/hết hạn/không hợp lệ hoặc account không tồn tại",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.UNAUTHORIZED))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account chưa xác minh/bị vô hiệu hóa hoặc Origin bị từ chối",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
+                @ExampleObject(name = "inactive", value = ApiExamples.INACTIVE), @ExampleObject(name = "emailNotVerified", value = ApiExamples.NOT_VERIFIED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)})),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "413", description = "Ảnh vượt quá 5 MB",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"FILE_TOO_LARGE\",\"message\":\"Ảnh đại diện tối đa 5 MB.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415", description = "Chỉ hỗ trợ ảnh JPG hoặc PNG",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"UNSUPPORTED_IMAGE_TYPE\",\"message\":\"Chỉ hỗ trợ ảnh JPG hoặc PNG.\",\"fieldErrors\":{}}")))
+    })
+    @PostMapping(value = "/avatar", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResponse<AccountDto.Profile> uploadAvatarBase64(@Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt,
+        @Valid @RequestBody AccountDto.AvatarBase64Request request) {
+        return ApiResponse.of(service.updateAvatarBase64(Long.valueOf(jwt.getSubject()), request.dataUrl()));
     }
     @Operation(operationId = "changeCurrentPassword", summary = "Đổi mật khẩu",
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(mediaType = "application/json",

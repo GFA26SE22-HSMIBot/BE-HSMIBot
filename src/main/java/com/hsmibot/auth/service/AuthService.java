@@ -4,6 +4,7 @@ import com.hsmibot.account.dto.AccountDto;
 import com.hsmibot.account.entity.Account;
 import com.hsmibot.account.entity.AccountStatus;
 import com.hsmibot.account.repository.AccountRepository;
+import com.hsmibot.account.service.AccountAvatarStorage;
 import com.hsmibot.auth.config.AuthProperties;
 import com.hsmibot.auth.dto.AuthRequests;
 import com.hsmibot.auth.entity.RefreshToken;
@@ -16,6 +17,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.time.*;
@@ -34,6 +36,7 @@ public class AuthService {
     private final AccountRepository accounts;
     private final RefreshTokenRepository refreshTokens;
     private final HouseMemberRepository houseMembers;
+    private final AccountAvatarStorage avatarStorage;
     private final PasswordEncoder passwords;
     private final JwtService jwt;
     private final AuthProperties properties;
@@ -43,15 +46,21 @@ public class AuthService {
 
     public AuthService(AccountRepository accounts, RefreshTokenRepository refreshTokens,
         PasswordEncoder passwords, JwtService jwt, AuthProperties properties, Clock clock) {
-        this(accounts, refreshTokens, null, passwords, jwt, properties, clock);
+        this(accounts, refreshTokens, null, null, passwords, jwt, properties, clock);
+    }
+
+    public AuthService(AccountRepository accounts, RefreshTokenRepository refreshTokens,
+        HouseMemberRepository houseMembers, PasswordEncoder passwords, JwtService jwt,
+        AuthProperties properties, Clock clock) {
+        this(accounts, refreshTokens, houseMembers, null, passwords, jwt, properties, clock);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public AuthService(AccountRepository accounts, RefreshTokenRepository refreshTokens,
-        HouseMemberRepository houseMembers, PasswordEncoder passwords, JwtService jwt,
+        HouseMemberRepository houseMembers, AccountAvatarStorage avatarStorage, PasswordEncoder passwords, JwtService jwt,
         AuthProperties properties, Clock clock) {
         this.accounts = accounts; this.refreshTokens = refreshTokens; this.houseMembers = houseMembers;
-        this.passwords = passwords; this.jwt = jwt; this.properties = properties; this.clock = clock;
+        this.avatarStorage = avatarStorage; this.passwords = passwords; this.jwt = jwt; this.properties = properties; this.clock = clock;
         this.dummyHash = passwords.encode(UUID.randomUUID().toString());
     }
 
@@ -138,6 +147,47 @@ public class AuthService {
         account.setAvatarUrl(request.avatarUrl());
         account.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
         return AccountDto.Profile.from(accounts.save(account));
+    }
+
+    @Transactional
+    public AccountDto.Profile updateAvatar(Long id, MultipartFile file) {
+        if (avatarStorage == null) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AVATAR_STORAGE_UNAVAILABLE", "Chức năng tải ảnh đại diện chưa sẵn sàng.");
+        }
+        return savePreparedAvatar(id, avatarStorage.prepare(file));
+    }
+
+    @Transactional
+    public AccountDto.Profile updateAvatarBase64(Long id, String dataUrl) {
+        if (avatarStorage == null) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AVATAR_STORAGE_UNAVAILABLE", "Chức năng tải ảnh đại diện chưa sẵn sàng.");
+        }
+        return savePreparedAvatar(id, avatarStorage.prepareBase64(dataUrl));
+    }
+
+    private AccountDto.Profile savePreparedAvatar(Long id, AccountAvatarStorage.Prepared prepared) {
+        var account = lockedAccount(id);
+        requireActive(account);
+        String oldAvatarUrl = account.getAvatarUrl();
+        String key = avatarStorage.write(prepared, account.getAccountId());
+        String nextUrl = AccountAvatarStorage.AVATAR_PATH_PREFIX + key;
+        try {
+            account.setAvatarUrl(nextUrl);
+            account.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+            var profile = AccountDto.Profile.from(accounts.saveAndFlush(account));
+            avatarStorage.deleteIfManaged(oldAvatarUrl);
+            return profile;
+        } catch (RuntimeException ex) {
+            avatarStorage.deleteIfManaged(nextUrl);
+            throw ex;
+        }
+    }
+
+    public AccountAvatarStorage.AvatarResource readAvatar(String fileKey) {
+        if (avatarStorage == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "AVATAR_NOT_FOUND", "Không tìm thấy ảnh đại diện.");
+        }
+        return avatarStorage.read(fileKey);
     }
 
     @Transactional
