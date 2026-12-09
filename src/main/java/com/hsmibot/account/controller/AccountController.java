@@ -80,9 +80,11 @@ public class AccountController {
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
                 @ExampleObject(name = "inactive", value = ApiExamples.INACTIVE), @ExampleObject(name = "emailNotVerified", value = ApiExamples.NOT_VERIFIED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)})),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "413", description = "Ảnh vượt quá 5 MB",
-            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class))),
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"FILE_TOO_LARGE\",\"message\":\"Ảnh đại diện tối đa 5 MB.\",\"fieldErrors\":{}}"))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415", description = "Chỉ hỗ trợ ảnh JPG hoặc PNG",
-            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"UNSUPPORTED_IMAGE_TYPE\",\"message\":\"Chỉ hỗ trợ ảnh JPG hoặc PNG.\",\"fieldErrors\":{}}")))
     })
     @PostMapping(value = "/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<AccountDto.Profile> uploadAvatar(@Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt,
@@ -98,10 +100,15 @@ public class AccountController {
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.INVALID_REQUEST))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "JWT thiếu/hết hạn/không hợp lệ hoặc account không tồn tại",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = @ExampleObject(value = ApiExamples.UNAUTHORIZED))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Account chưa xác minh/bị vô hiệu hóa hoặc Origin bị từ chối",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class), examples = {
+                @ExampleObject(name = "inactive", value = ApiExamples.INACTIVE), @ExampleObject(name = "emailNotVerified", value = ApiExamples.NOT_VERIFIED), @ExampleObject(name = "cors", value = ApiExamples.CORS_ORIGIN)})),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "413", description = "Ảnh vượt quá 5 MB",
-            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class))),
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"FILE_TOO_LARGE\",\"message\":\"Ảnh đại diện tối đa 5 MB.\",\"fieldErrors\":{}}"))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415", description = "Chỉ hỗ trợ ảnh JPG hoặc PNG",
-            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class)))
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"UNSUPPORTED_IMAGE_TYPE\",\"message\":\"Chỉ hỗ trợ ảnh JPG hoặc PNG.\",\"fieldErrors\":{}}")))
     })
     @PostMapping(value = "/avatar", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ApiResponse<AccountDto.Profile> uploadAvatarBase64(@Parameter(hidden = true) @AuthenticationPrincipal Jwt jwt,

@@ -1,8 +1,12 @@
 package com.hsmibot.account.controller;
 
 import com.hsmibot.auth.service.AuthService;
+import com.hsmibot.common.api.ApiError;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.CacheControl;
@@ -27,8 +31,13 @@ public class AccountAvatarController {
 
     @Operation(operationId = "getAccountAvatar", summary = "Tải ảnh đại diện của tài khoản")
     @ApiResponses({
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Ảnh đại diện"),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Không tìm thấy ảnh đại diện")
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Ảnh đại diện", content = {
+                    @Content(mediaType = "image/jpeg", schema = @Schema(type = "string", format = "binary")),
+                    @Content(mediaType = "image/png", schema = @Schema(type = "string", format = "binary"))
+            }),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Không tìm thấy ảnh đại diện",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiError.class),
+                            examples = @ExampleObject(value = "{\"code\":\"AVATAR_NOT_FOUND\",\"message\":\"Không tìm thấy ảnh đại diện.\",\"fieldErrors\":{}}")))
     })
     @GetMapping(value = "/{fileKey}", produces = {MediaType.IMAGE_JPEG_VALUE, MediaType.IMAGE_PNG_VALUE})
     public ResponseEntity<byte[]> getAvatar(
