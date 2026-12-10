@@ -87,6 +87,18 @@ public class MissionService {
     public java.util.Optional<MissionDtos.View> activeVoiceMission(Long accountId, Long houseId, Long robotId) {
       access.owner(accountId, houseId);
       robots.findByRobotIdAndHouseHouseId(robotId, houseId).orElseThrow(() -> error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
+      return activeMission(robotId, houseId);
+    }
+
+    /** Current activity preflight for manual Teleop; membership matches Teleop admission. */
+    @Transactional(readOnly=true)
+    public java.util.Optional<MissionDtos.View> activeTeleopMission(Long accountId, Long houseId, Long robotId) {
+      access.member(accountId, houseId);
+      robots.findByRobotIdAndHouseHouseId(robotId, houseId).orElseThrow(() -> error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
+      return activeMission(robotId, houseId);
+    }
+
+    private java.util.Optional<MissionDtos.View> activeMission(Long robotId, Long houseId) {
       var active=missions.findFirstByRobotRobotIdAndStatusInOrderByCreatedAtAscMissionIdAsc(robotId,
           java.util.List.of("QUEUED","RUNNING","PAUSED","CANCEL_REQUESTED","RECONCILING"));
       return active.filter(m -> houseId.equals(m.getRobot().getHouse().getHouseId())).map(this::view);
