@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static com.hsmibot.house.service.HouseAccess.error;
 
@@ -54,6 +55,30 @@ public class VoiceCommandService {
 
     @Transactional
     public VoiceCommandDtos.Response analyze(Long accountId, Long houseId, VoiceCommandDtos.Request request) {
+        VoiceCommandDtos.Response result = analyzeInternal(accountId, houseId, request);
+        String correlationId = request.correlationId() == null || request.correlationId().isBlank()
+                ? java.util.UUID.randomUUID().toString() : request.correlationId();
+        return new VoiceCommandDtos.Response(result.status(), result.intent(), result.resolvedTarget(), result.message(),
+                result.options(), result.executionState(), result.missionId(), result.missionStatus(), result.speechText(),
+                result.stage(), correlationId, nextAction(result.stage()), result.activeMission());
+    }
+
+    private String nextAction(String stage) {
+        return switch (stage) {
+            case "NEEDS_CLARIFICATION" -> "CHOOSE_OPTION";
+            case "NEEDS_CANCELLATION_CONFIRMATION" -> "CONFIRM_OR_DECLINE_CANCELLATION";
+            case "CANCELLATION_PENDING" -> "WAIT_FOR_CANCELLATION";
+            case "CANCELLATION_DECLINED" -> "KEEP_CURRENT_MISSION";
+            case "AWAITING_CONFIRMATION", "AWAITING_CANCELLATION_CONFIRMATION" -> "CONFIRM_OR_DECLINE";
+            case "LOCALIZING", "CANCELLING", "EXECUTING" -> "WAIT";
+            case "FAILED", "LOCALIZATION_REJECTED", "CANCELLATION_FAILED" -> "REVIEW_AND_RETRY";
+            case "COMPLETED", "CANCELLATION_CONFIRMED" -> "NONE";
+            default -> "CONTINUE";
+        };
+    }
+
+    @Transactional
+    private VoiceCommandDtos.Response analyzeInternal(Long accountId, Long houseId, VoiceCommandDtos.Request request) {
         var account = accounts.findById(accountId).orElseThrow(() -> error(401, "UNAUTHORIZED", "Vui lòng đăng nhập lại."));
         AuthService.requireEligible(account);
         if (account.getSystemRole() != SystemRole.ADMIN) {
@@ -75,17 +100,20 @@ public class VoiceCommandService {
             throw error(400, "VOICE_MISSION_CONTEXT_REQUIRED", "Khi dùng quy trình có sẵn, bạn cần chọn Robot.");
         }
 
-        if ("RETURN_TO_DOCK".equals(intent)) {
-            if (!request.confirmed()) {
-                return response("NEEDS_CONFIRMATION", intent, null,
-                        "Xác nhận yêu cầu đưa Robot về trạm sạc. Lệnh chưa được gửi xuống Robot.", List.of());
-            }
-            return response("ACCEPTED", intent, null,
-                    "Đã xác nhận yêu cầu về trạm sạc. Bước hiện tại chỉ phân tích lệnh, chưa thực thi trên Robot.", List.of());
-        }
-
         RobotMap activeMap = activeMap(houseId);
         List<Target> targets = targets(activeMap.getMapId());
+        if ("RETURN_TO_DOCK".equals(intent) || "RETURN_TO_WAIT".equals(intent)) {
+            String requiredKey = "RETURN_TO_WAIT".equals(intent) ? "EP_WAIT" : "EP_DOCK";
+            Target destination = targets.stream().filter(t -> "ENDPOINT".equals(t.type()) && requiredKey.equalsIgnoreCase(t.key())).findFirst().orElse(null);
+            if (destination == null) return response("REJECTED", intent, null,
+                    "Bản đồ đang dùng chưa có điểm đến " + requiredKey + " đang hoạt động. Chưa gửi lệnh tới Robot.", List.of());
+            Endpoint endpoint = endpoints.findByMapMapIdAndEndpointKey(activeMap.getMapId(), requiredKey)
+                    .filter(e -> "ACTIVE".equals(e.getStatus())).orElse(null);
+            if (endpoint == null || !Set.of("CHARGER", "PARK").contains(endpoint.getEndpointType()))
+                return response("REJECTED", intent, view(destination),
+                        "Điểm " + requiredKey + " phải là endpoint CHARGER hoặc PARK đang hoạt động. Chưa gửi lệnh tới Robot.", List.of());
+            return continueWithTarget(accountId, houseId, request, intent, destination, activeMap, targets);
+        }
         List<String> selectedIds = request.selectedOptionIds();
         if (selectedIds != null && !selectedIds.isEmpty()) {
             if (selectedIds.size() > 12 || selectedIds.stream().distinct().count() != selectedIds.size()) {
@@ -128,7 +156,7 @@ public class VoiceCommandService {
             return continueWithTarget(accountId, houseId, request, intent, matches.get(0), activeMap, targets);
         }
         List<Target> choices = matches.size() > 1 ? matches
-                : !bedroomTargets.isEmpty() ? bedroomTargets : targets;
+                : !bedroomTargets.isEmpty() ? bedroomTargets : similarTargets(normalized, intent, targets);
         boolean ambiguous = choices.size() > 1;
         String message = choices.isEmpty()
                 ? "Chưa có vị trí hoạt động trên bản đồ của nhà này. Hãy cấu hình endpoint hoặc zone trước."
@@ -136,6 +164,54 @@ public class VoiceCommandService {
                     ? "Có nhiều vị trí phù hợp. Hãy chọn một vị trí để tiếp tục."
                     : "Chưa xác định được vị trí. Hãy chọn một vị trí trên bản đồ đang dùng.";
         return response("NEEDS_CLARIFICATION", intent, null, message, options(choices));
+    }
+
+    private List<Target> similarTargets(String normalized, String intent, List<Target> targets) {
+        List<String> queryTokens = java.util.Arrays.stream(normalized.split("\\s+"))
+                .filter(token -> token.length() >= 2)
+                .filter(token -> !List.of("hay", "robot", "tuan", "tra", "kiem", "sat", "di", "den", "toi", "inspect", "check", "go", "to", "patrol").contains(token))
+                .toList();
+        if (queryTokens.isEmpty()) return List.of();
+
+        List<Target> compatible = targets.stream().filter(target -> switch (intent) {
+            case "PATROL_LOCATION" -> "ZONE".equals(target.type()) || "ENDPOINT".equals(target.type());
+            case "INSPECT_LOCATION", "GO_TO_LOCATION" -> "ENDPOINT".equals(target.type());
+            default -> false;
+        }).toList();
+        record Ranked(Target target, int distance) {}
+        List<Ranked> ranked = new ArrayList<>();
+        for (Target target : compatible) {
+            String normalizedTarget = VoiceLocationNormalizer.normalize(target.name() + " " + target.key());
+            List<String> candidateTokens = new ArrayList<>(java.util.Arrays.stream(normalizedTarget.split("\\s+"))
+                    .filter(token -> token.length() >= 2).distinct().toList());
+            candidateTokens.addAll(candidateTokens.stream().filter(token -> token.matches("[a-z]+\\d+"))
+                    .map(token -> token.replaceAll("\\d+$", "")).toList());
+            int best = Integer.MAX_VALUE;
+            for (String query : queryTokens) for (String candidate : candidateTokens) {
+                int distance = candidate.contains(query) || query.contains(candidate) ? 0 : editDistance(query, candidate);
+                if (distance <= Math.max(1, query.length() / 3)) best = Math.min(best, distance);
+            }
+            if (best != Integer.MAX_VALUE) ranked.add(new Ranked(target, best));
+        }
+        if (ranked.isEmpty()) return List.of();
+        int bestDistance = ranked.stream().mapToInt(Ranked::distance).min().orElseThrow();
+        return ranked.stream().filter(candidate -> candidate.distance() == bestDistance)
+                .limit(5).map(Ranked::target).toList();
+    }
+
+    private int editDistance(String left, String right) {
+        int[] previous = new int[right.length() + 1];
+        for (int j = 0; j <= right.length(); j++) previous[j] = j;
+        for (int i = 1; i <= left.length(); i++) {
+            int[] current = new int[right.length() + 1];
+            current[0] = i;
+            for (int j = 1; j <= right.length(); j++) {
+                current[j] = Math.min(Math.min(current[j - 1] + 1, previous[j] + 1),
+                        previous[j - 1] + (left.charAt(i - 1) == right.charAt(j - 1) ? 0 : 1));
+            }
+            previous = current;
+        }
+        return previous[right.length()];
     }
 
     private RobotMap activeMap(Long houseId) {
@@ -206,6 +282,16 @@ public class VoiceCommandService {
             return new VoiceCommandDtos.Response("NEEDS_CONFIRMATION","SPEAK_TEXT",null,
                     "Kiểm tra nội dung bên dưới rồi xác nhận để Robot đọc qua loa.",List.of(),NOT_DISPATCHED,null,null,content);
         }
+        if (request.prepareOnly() && request.robotId() == null) {
+            var robotOptions = missions.voiceRobotOptions(houseId);
+            if (robotOptions.isEmpty()) return response("REJECTED", "SPEAK_TEXT", null, "Nhà này chưa có Robot để thực hiện yêu cầu.", List.of());
+            return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", "SPEAK_TEXT", null,
+                    "Chọn Robot để tiếp tục định vị.", robotOptions.stream()
+                    .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
+                    NOT_DISPATCHED, null, null, content);
+        }
+        VoiceCommandDtos.Response preflight = preflight(accountId, houseId, request, "SPEAK_TEXT", null, null);
+        if (preflight != null) return preflight;
         var mission=missions.createVoiceTts(accountId,houseId,request.robotId(),content);
         return new VoiceCommandDtos.Response("ACCEPTED","SPEAK_TEXT",null,
                 "Backend đã tạo Mission phát tiếng và chuyển cho Robot Executor. Trạng thái không xác nhận Robot đã phát xong.",
@@ -261,11 +347,13 @@ public class VoiceCommandService {
         var robotOptions = missions.voiceRobotOptions(houseId);
         if (request.robotId() == null && robotOptions.isEmpty())
             return response("REJECTED", intent, null, "Nhà này chưa có Robot để thực hiện nhiệm vụ.", List.of());
-        if (request.robotId() == null && robotOptions.size() > 1)
+        if (request.robotId() == null && (robotOptions.size() > 1 || request.prepareOnly()))
             return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", intent, null,
                     "Hãy chọn Robot sẽ thực hiện lộ trình đã chọn.", robotOptions.stream()
                     .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
                     NOT_DISPATCHED, null, null, null);
+        VoiceCommandDtos.Response preflight = preflight(accountId, houseId, request, intent, targets.getFirst().name(), view(targets.getFirst()));
+        if (preflight != null) return preflight;
 
         List<MissionService.VoiceMissionTarget> missionTargets = new ArrayList<>();
         for (Target target : targets) {
@@ -293,11 +381,13 @@ public class VoiceCommandService {
             var robotOptions = missions.voiceRobotOptions(houseId);
             if (request.robotId() == null && robotOptions.isEmpty())
                 return response("REJECTED", intent, view(target), "Nhà này chưa có Robot để thực hiện nhiệm vụ này.", List.of());
-            if (request.robotId() == null && robotOptions.size() > 1)
+            if (request.robotId() == null && (robotOptions.size() > 1 || request.prepareOnly()))
                 return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", intent, view(target),
                         "Hãy chọn Robot sẽ thực hiện yêu cầu này.", robotOptions.stream()
                         .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
                         NOT_DISPATCHED, null, null, null);
+            VoiceCommandDtos.Response preflight = preflight(accountId, houseId, request, intent, target.name(), view(target));
+            if (preflight != null) return preflight;
             String zoneKey = null;
             if ("PATROL_LOCATION".equals(intent)) {
                 if ("ZONE".equals(target.type())) zoneKey = target.key();
@@ -314,6 +404,8 @@ public class VoiceCommandService {
             return response("REJECTED", intent, view(target),
                     "Quy trình đã chọn không có bước đang bật phù hợp với lệnh và vị trí này. Chưa tạo nhiệm vụ.", List.of());
         }
+        VoiceCommandDtos.Response preflight = preflight(accountId, houseId, request, intent, target.name(), view(target));
+        if (preflight != null) return preflight;
         String name = intentLabel(intent) + " " + target.name();
         var created = missions.create(accountId, houseId,
                 new MissionDtos.Create(request.robotId(), name, "MANUAL", null, null, request.workflowId()));
@@ -321,6 +413,68 @@ public class VoiceCommandService {
         return new VoiceCommandDtos.Response("ACCEPTED", intent, view(target),
                 "Đã tạo nhiệm vụ và yêu cầu hệ thống bắt đầu thực thi. Phản hồi này chưa xác nhận Robot đã hoàn tất.",
                 List.of(), started.status(), started.id(), started.status(), null);
+    }
+
+    private VoiceCommandDtos.Response readyForLocalization(String intent, String targetName) {
+        return readyForLocalization(intent, targetName, null);
+    }
+
+    private VoiceCommandDtos.Response preflight(Long accountId, Long houseId, VoiceCommandDtos.Request request,
+            String intent, String targetName, VoiceCommandDtos.ResolvedTarget target) {
+        if (!request.prepareOnly()) return null;
+        if (request.cancelMissionId() != null) {
+            var current = missions.get(accountId, request.cancelMissionId());
+            if (!houseId.equals(current.houseId()) || !java.util.Objects.equals(request.robotId(), current.robotId())) return response("CANCELLATION_FAILED", intent, target,
+                    "Nhiệm vụ cần hủy không thuộc nhà này. Lệnh mới chưa được tiếp tục.", List.of());
+            if (request.cancelDeclined()) return new VoiceCommandDtos.Response("CANCELLATION_DECLINED", intent, target,
+                    "Đã giữ nguyên nhiệm vụ “" + current.name() + "”. Lệnh mới không được thực hiện.", List.of(),
+                    "NOT_DISPATCHED", current.id(), current.status(), null, "CANCELLATION_DECLINED",
+                    request.correlationId(), "KEEP_CURRENT_MISSION",
+                    new VoiceCommandDtos.ActiveMission(current.id(), current.robotId(), current.name(), current.status()));
+            if ("CANCELLED".equals(current.status())) return readyForLocalization(intent, targetName, target);
+            if (!request.cancelConfirmed()) return cancellationConfirmation(intent, target, current);
+            if ("COMPLETED".equals(current.status()) || "FAILED".equals(current.status()))
+                return new VoiceCommandDtos.Response("CANCELLATION_FAILED", intent, target,
+                        "Nhiệm vụ đã kết thúc với trạng thái " + current.status() + ". Lệnh mới chưa được tiếp tục.", List.of(),
+                        "NOT_DISPATCHED", current.id(), current.status(), null, "CANCELLATION_FAILED",
+                        request.correlationId(), "REVIEW_CURRENT_MISSION",
+                        new VoiceCommandDtos.ActiveMission(current.id(), current.robotId(), current.name(), current.status()));
+            MissionDtos.View updated = current;
+            if (!"CANCEL_REQUESTED".equals(current.status())) {
+                updated = missions.transition(accountId, current.id(), MissionStatus.CANCELLED, "Hủy để thực hiện lệnh mới từ hội thoại.");
+            }
+            if ("CANCELLED".equals(updated.status())) return readyForLocalization(intent, targetName, target);
+            if ("CANCEL_REQUESTED".equals(updated.status())) {
+                return new VoiceCommandDtos.Response("CANCELLATION_PENDING", intent, target,
+                        "Đã gửi yêu cầu hủy nhiệm vụ “" + updated.name() + "”. Đang chờ Robot xác nhận đã dừng; lệnh mới chưa được chạy.",
+                        List.of(), "NOT_DISPATCHED", updated.id(), updated.status(), null,
+                        "CANCELLING", request.correlationId(), "WAIT_FOR_CANCELLATION",
+                        new VoiceCommandDtos.ActiveMission(updated.id(), updated.robotId(), updated.name(), updated.status()));
+            }
+            return new VoiceCommandDtos.Response("CANCELLATION_FAILED", intent, target,
+                    "Không thể hủy nhiệm vụ hiện tại (" + updated.status() + "). Lệnh mới chưa được chạy.",
+                    List.of(), "NOT_DISPATCHED", updated.id(), updated.status(), null,
+                    "CANCELLATION_FAILED", request.correlationId(), "REVIEW_CURRENT_MISSION",
+                    new VoiceCommandDtos.ActiveMission(updated.id(), updated.robotId(), updated.name(), updated.status()));
+        }
+        var active = missions.activeVoiceMission(accountId, houseId, request.robotId());
+        if (active.isPresent()) return cancellationConfirmation(intent, target, active.get());
+        return readyForLocalization(intent, targetName, target);
+    }
+
+    private VoiceCommandDtos.Response cancellationConfirmation(String intent, VoiceCommandDtos.ResolvedTarget target,
+            MissionDtos.View active) {
+        return new VoiceCommandDtos.Response("NEEDS_CANCELLATION_CONFIRMATION", intent, target,
+                "Robot đang thực hiện nhiệm vụ “" + active.name() + "”. Bạn có muốn hủy nhiệm vụ này để tiếp tục lệnh mới không?",
+                List.of(), "NOT_DISPATCHED", null, null, null,
+                "AWAITING_CANCELLATION_CONFIRMATION", null, "CONFIRM_OR_DECLINE_CANCELLATION",
+                new VoiceCommandDtos.ActiveMission(active.id(), active.robotId(), active.name(), active.status()));
+    }
+
+    private VoiceCommandDtos.Response readyForLocalization(String intent, String targetName, VoiceCommandDtos.ResolvedTarget target) {
+        return new VoiceCommandDtos.Response("READY_FOR_LOCALIZATION", intent, target,
+                "Đã nhận diện yêu cầu" + (targetName == null ? "" : " đến " + targetName) + ". Bắt đầu tự xác định vị trí Robot trước khi tạo quy trình.",
+                List.of(), NOT_DISPATCHED, null, null, null);
     }
 
     private boolean workflowMatches(String intent, Target target, WorkflowDtos.WorkflowView workflow) {
@@ -337,6 +491,10 @@ public class VoiceCommandService {
             expectedAction = "MOVE_TO_POINT";
             expectedKey = "ENDPOINT".equals(target.type()) ? target.key() : null;
             if (expectedKey == null) return false;
+        } else if ("RETURN_TO_DOCK".equals(intent) || "RETURN_TO_WAIT".equals(intent)) {
+            expectedAction = "DOCK";
+            expectedKey = "ENDPOINT".equals(target.type()) ? target.key() : null;
+            if (expectedKey == null) return false;
         } else return false;
 
         return workflow.tasks() != null && workflow.tasks().stream()
@@ -345,8 +503,8 @@ public class VoiceCommandService {
                 .anyMatch(step -> step.status() == com.hsmibot.workflow.entity.DefinitionStatus.ENABLED
                         && expectedAction.equals(step.action())
                         && step.staticConfig() != null
-                        && expectedKey.equals(step.staticConfig().get(
-                                "PATROL_ZONE".equals(expectedAction) ? "zoneKey" : "endpointKey")));
+                        && expectedKey.equals(step.staticConfig().get("PATROL_ZONE".equals(expectedAction) ? "zoneKey"
+                                : "DOCK".equals(expectedAction) ? "dockEndpointKey" : "endpointKey")));
     }
 
     private String intentLabel(String intent) {
@@ -354,12 +512,15 @@ public class VoiceCommandService {
             case "PATROL_LOCATION" -> "Tuần tra";
             case "INSPECT_LOCATION" -> "Kiểm tra";
             case "GO_TO_LOCATION" -> "Đi đến";
+            case "RETURN_TO_DOCK" -> "Về trạm sạc";
+            case "RETURN_TO_WAIT" -> "Về điểm chờ";
             default -> "Voice Mission";
         };
     }
 
     private String intent(String text) {
         if (isSpeakerCommand(text)) return "SPEAK_TEXT";
+        if (containsAny(text, "ve diem cho", "quay ve diem cho", "di ve diem cho", "ve wait", "return to wait")) return "RETURN_TO_WAIT";
         if (containsAny(text, "ve tram sac", "quay ve tram sac", "di ve tram sac", "ve dock", "return to dock")) return "RETURN_TO_DOCK";
         if (containsAny(text, "tuan tra", "canh gioi", "patrol")) return "PATROL_LOCATION";
         if (containsAny(text, "kiem tra", "kiem sat", "inspect", "check")) return "INSPECT_LOCATION";
