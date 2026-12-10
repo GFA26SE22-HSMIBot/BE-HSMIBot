@@ -31,6 +31,7 @@ public interface MissionRepository extends JpaRepository<Mission, Long>, JpaSpec
     boolean existsByRobotRobotIdAndStatusIn(Long robotId,java.util.Collection<String> statuses);
     Optional<Mission> findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(Long robotId,String status);
     Optional<Mission> findFirstByRobotRobotIdAndWorkflowWorkflowTypeOrderByMissionIdDesc(Long robotId,String workflowType);
+    Optional<Mission> findFirstByRobotRobotIdAndStatusInOrderByCreatedAtAscMissionIdAsc(Long robotId,java.util.Collection<String> statuses);
     @Query("select m.robot.house.houseId from Mission m where m.missionId=:id")
     Optional<Long> houseId(@Param("id") Long id);
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)

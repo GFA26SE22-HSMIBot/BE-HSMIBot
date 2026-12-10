@@ -82,6 +82,16 @@ public class MissionService {
 
     public record VoiceRobotOption(Long id, String label) {}
 
+    /** Current non-terminal activity for an OWNER voice-command preflight. */
+    @Transactional(readOnly=true)
+    public java.util.Optional<MissionDtos.View> activeVoiceMission(Long accountId, Long houseId, Long robotId) {
+      access.owner(accountId, houseId);
+      robots.findByRobotIdAndHouseHouseId(robotId, houseId).orElseThrow(() -> error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
+      var active=missions.findFirstByRobotRobotIdAndStatusInOrderByCreatedAtAscMissionIdAsc(robotId,
+          java.util.List.of("QUEUED","RUNNING","PAUSED","CANCEL_REQUESTED","RECONCILING"));
+      return active.filter(m -> houseId.equals(m.getRobot().getHouse().getHouseId())).map(this::view);
+    }
+
     /** Build a hidden one-command Workflow, create its Mission and dispatch it through the regular executor. */
     @Transactional
     public MissionDtos.View createVoiceMission(Long accountId, Long houseId, Long robotId,
@@ -113,17 +123,24 @@ public class MissionService {
         throw error(409,"ACTIVE_MAP_NOT_SET","C\u1EA7n c\u00F3 b\u1EA3n \u0111\u1ED3 \u0111ang ho\u1EA1t \u0111\u1ED9ng v\u00E0 s\u1EB5n s\u00E0ng \u0111\u1EC3 t\u1EA1o quy tr\u00ECnh t\u1EEB l\u1EC7nh tho\u1EA1i.");
 
       boolean patrol="PATROL_LOCATION".equals(intent);
-      String action=patrol?"PATROL_ZONE":"MOVE_TO_POINT";
+      boolean dock="RETURN_TO_DOCK".equals(intent)||"RETURN_TO_WAIT".equals(intent);
+      String action=patrol?"PATROL_ZONE":dock?"DOCK":"MOVE_TO_POINT";
       var names=new java.util.ArrayList<String>();
       var configs=new java.util.ArrayList<java.util.Map<String,Object>>();
       for (var target : targets) {
-        String stepName=(patrol?"Tu\u1EA7n tra ":"Di chuy\u1EC3n \u0111\u1EBFn ")+target.name();
+        String stepName= dock ? ("RETURN_TO_WAIT".equals(intent)?"V\u1EC1 \u0111i\u1EC3m ch\u1EDD ":"V\u1EC1 tr\u1EA1m s\u1EA1c ")+target.name()
+            : (patrol?"Tu\u1EA7n tra ":"Di chuy\u1EC3n \u0111\u1EBFn ")+target.name();
         var config=new java.util.LinkedHashMap<String,Object>();
         config.put("schemaVersion",1);
         if(patrol){
           if(target.zoneKey()==null||target.zoneKey().isBlank())
             throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","V\u1ECB tr\u00ED tu\u1EA7n tra ph\u1EA3i thu\u1ED9c m\u1ED9t khu v\u1EF1c \u0111ang ho\u1EA1t \u0111\u1ED9ng.");
           config.put("zoneKey",target.zoneKey());
+          config.put("maxSpeed",0.2);
+        }else if(dock){
+          if(target.endpointKey()==null||target.endpointKey().isBlank())
+            throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","DOCK c\u1EA7n m\u1ED9t endpoint \u0111\u00EDch c\u1EE5 th\u1EC3.");
+          config.put("dockEndpointKey",target.endpointKey());
           config.put("maxSpeed",0.2);
         }else{
           if(target.endpointKey()==null||target.endpointKey().isBlank())
