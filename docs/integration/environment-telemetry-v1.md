@@ -79,7 +79,14 @@ có nguồn, để Backend cũ vẫn chấp nhận payload.
 | `mq135RawAdc` | integer | 0..65535 | có | `analogRead(A1)` nguyên bản, không scale |
 | `temperatureC` | number | −50..150 | có | DHT22 `readTemperature()`, °C |
 | `humidityPct` | number | 0..100 | có | DHT22 `readHumidity()`, % |
-| `mq2` / `mq135` | object | — | **tùy chọn** | Ước tính ppm Robot (`gas`, `calibrationStatus`, `ppm`). Chỉ có khi cấu hình MQ; `ppm` khác null **chỉ** khi `calibrationStatus=READY`. Xem `HSMIBot/docs/mq-gas-ppm-conversion.md`. |
+| `mq2` / `mq135` | object | — | **tùy chọn** | Ước tính ppm từ Robot. Cảnh báo theo ppm yêu cầu `gas=LPG` hoặc `CO2_EQ` tương ứng, `calibrationStatus=CALIBRATED`, `measurementStatus=READY`, `ppm` trong dải và tỷ số `rsOverR0`. Token hiệu chuẩn `READY` cũ vẫn được đọc để tương thích. |
+
+OWNER dùng API `PUT /api/houses/{houseId}/sensor-thresholds/{metricType}` để đặt
+`LPG_PPM` và `AIR_QUALITY_PPM` với `unit: "PPM"` và trường tùy chọn `hysteresis`.
+Mỗi kênh xét ADC khi cấu hình ppm tương ứng chưa bật. Sau khi bật, Backend xét
+ngưỡng bằng ppm ước tính còn mới. Mẫu lỗi và mẫu lặp không xác nhận hồi phục.
+Quy trình kiểm chứng và cấu hình trên Pi nằm trong
+[hướng dẫn MQ](../../../HSMIBot/docs/mq-gas-ppm-conversion.md).
 
 `additionalProperties: false`, **đủ 5 key bắt buộc** khi object có mặt; `mq2`/`mq135` là additive. Validation
 strict hiện hành giữ nguyên: duplicate key, trailing token, coercion chuỗi→số đều bị từ chối;

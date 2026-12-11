@@ -37,4 +37,8 @@ public interface AlertRecipientRepository extends JpaRepository<AlertRecipient, 
     @Modifying
     @Query("update AlertRecipient ar set ar.readAt = :readAt where ar.alertRecipientId = :id")
     int updateReadAt(@Param("id") Long id, @Param("readAt") LocalDateTime readAt);
+
+    @Modifying
+    @Query("update AlertRecipient ar set ar.readAt = null where ar.alert.alertId = :alertId and ar.readAt is not null")
+    int reopenForRecipients(@Param("alertId") Long alertId);
 }

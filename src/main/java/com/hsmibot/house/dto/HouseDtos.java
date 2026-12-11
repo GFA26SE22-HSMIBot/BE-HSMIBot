@@ -97,11 +97,17 @@ public final class HouseDtos {
     public record ThresholdWrite(@Schema(description="Ngưỡng warning; không có mặc định") @NotNull(message="Không được để trống.") @Digits(integer=12,fraction=2,message="Tối đa 12 chữ số nguyên và 2 chữ số thập phân.") BigDecimal warningThreshold,
         @Schema(description="Critical phải lớn hơn warning") @NotNull(message="Không được để trống.") @Digits(integer=12,fraction=2,message="Tối đa 12 chữ số nguyên và 2 chữ số thập phân.") BigDecimal criticalThreshold,
         @Schema(description="Đơn vị đúng danh mục cảm biến") @NotBlank(message="Không được để trống.") @Size(max=64,message="Không vượt quá 64 ký tự.") String unit,
-        @Schema(description="Bật/tắt cấu hình") @NotNull(message="Không được để trống.") Boolean enabled) {}
+        @Schema(description="Bật/tắt cấu hình") @NotNull(message="Không được để trống.") Boolean enabled,
+        @Schema(description="Độ chênh dưới ngưỡng cảnh báo để xác nhận hồi phục cho LPG_PPM hoặc AIR_QUALITY_PPM")
+        @PositiveOrZero @Digits(integer=8,fraction=4) BigDecimal hysteresis) {
+        public ThresholdWrite(BigDecimal warningThreshold, BigDecimal criticalThreshold, String unit, Boolean enabled) {
+            this(warningThreshold, criticalThreshold, unit, enabled, null);
+        }
+    }
     @Schema(name="SensorThresholdView")
     public record ThresholdView(@Schema(description="ID cấu hình") Long thresholdId,
         @Schema(description="Chỉ số") String metricType, @Schema(description="Ngưỡng đã lưu") ThresholdWrite configuration) {
         public static ThresholdView of(SensorThreshold t) { return new ThresholdView(t.getThresholdId(),t.getMetric(),
-            new ThresholdWrite(t.getWarningValue(),t.getCriticalValue(),t.getUnit(),t.getEnabled())); }
+            new ThresholdWrite(t.getWarningValue(),t.getCriticalValue(),t.getUnit(),t.getEnabled(),t.getHysteresisValue())); }
     }
 }

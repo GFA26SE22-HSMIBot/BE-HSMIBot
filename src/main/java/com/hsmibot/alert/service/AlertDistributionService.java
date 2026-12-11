@@ -295,7 +295,15 @@ public class AlertDistributionService {
             if ("FIRE_SAFETY".equals(category) || "INTRUSION".equals(category)) return;
             if (a.isHasAiFire() || a.isHasSmoke() || a.isHasTemperature()) return;
             a.setStatus("RESOLVED"); a.setResolvedAt(resolvedAt);
+            if ("GAS".equals(a.getAlertType()) || "AIR_QUALITY".equals(a.getAlertType())
+                    || "ENVIRONMENT_SENSOR_SATURATED".equals(a.getAlertType())) {
+                realtime.alertUpdated(a, a.getHouse().getHouseId(), a.getSeverity(), a.getSeverity(), "RESOLVED");
+            }
         });
+    }
+
+    public void reopenForRecipients(Long alertId) {
+        recipients.reopenForRecipients(alertId);
     }
 
     private String cooldownKey(String type,String severity,Long houseId){return houseId+"|"+String.valueOf(type).toUpperCase()+"|"+String.valueOf(severity).toUpperCase();}
