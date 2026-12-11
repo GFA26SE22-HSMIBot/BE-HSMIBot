@@ -159,12 +159,20 @@ public class HouseService {
    var t=thresholds.findByHouseHouseIdAndMetric(hid,metric).orElseGet(()->{
      var v=new SensorThreshold();v.setHouse(h);v.setMetric(metric);v.setCreatedAt(now());return v;
    });
+   var hysteresis = b.hysteresis() == null ? t.getHysteresisValue() : b.hysteresis();
+   boolean ppm = "LPG_PPM".equals(metric) || "AIR_QUALITY_PPM".equals(metric);
+   if (b.hysteresis() != null && (!ppm || hysteresis.signum() < 0)
+       || ppm && hysteresis != null && hysteresis.compareTo(b.warningThreshold().subtract(c.minimum())) > 0) {
+     throw error(400,"INVALID_SENSOR_THRESHOLD","Độ chênh hồi phục không phù hợp với ngưỡng cảm biến.");
+   }
    boolean changed = !Objects.equals(t.getEnabled(), b.enabled()) || !Objects.equals(t.getUnit(), b.unit())
      || t.getWarningValue() == null || t.getWarningValue().compareTo(b.warningThreshold()) != 0
-     || t.getCriticalValue() == null || t.getCriticalValue().compareTo(b.criticalThreshold()) != 0;
+     || t.getCriticalValue() == null || t.getCriticalValue().compareTo(b.criticalThreshold()) != 0
+     || b.hysteresis() != null && (t.getHysteresisValue() == null || t.getHysteresisValue().compareTo(hysteresis) != 0);
    if (changed) environmentEpisodes.resetPendingForThresholdChange(hid, metric);
    t.setSensorType(c.sensorType());t.setMinValue(c.minimum());t.setMaxValue(c.maximum());t.setUnit(b.unit());
    t.setWarningValue(b.warningThreshold());t.setCriticalValue(b.criticalThreshold());t.setEnabled(b.enabled());t.setUpdatedAt(now());
+   t.setHysteresisValue(hysteresis);
    return ThresholdView.of(thresholds.saveAndFlush(t));
  }
 }

@@ -274,6 +274,32 @@ public class AlertEngineService {
     }
 
     @Transactional
+    public void updateGasAlert(Long alertId, AlertObservation obs) {
+        var alert = alerts.findById(alertId).orElse(null);
+        if (alert == null || !"OPEN".equals(alert.getStatus())
+                || !obs.alertType().equals(alert.getAlertType())
+                || !obs.robotId().equals(alert.getRobotId())
+                || !obs.houseId().equals(alert.getHouse().getHouseId())) return;
+        String previous = alert.getSeverity();
+        String severity = obs.sensorSeverityHint();
+        boolean escalated = FireSeverityMatrix.isEscalation(previous, severity);
+        if (alert.getLastDetectedAt() == null || obs.observedAt().isAfter(alert.getLastDetectedAt())) {
+            alert.setLastDetectedAt(obs.observedAt());
+        }
+        String zone = alert.getZoneNameSnapshot();
+        alert.setMessage((zone == null ? "" : zone + " · ") + obs.message());
+        if (escalated) {
+            alert.setSeverity(severity);
+            var pose = poses.nearest(obs.robotId(), obs.observedAt()).orElse(null);
+            var location = zones.resolve(obs.houseId(), obs.robotId(), obs.observedAt(), pose);
+            persistObservation(alert, obs, location);
+            recordHistory(alert, previous, severity, "Vượt ngưỡng " + obs.thresholdValue() + " ppm", obs);
+            distribution.reopenForRecipients(alertId);
+            realtime.alertUpdated(alert, obs.houseId(), previous, severity, "ESCALATED");
+        }
+    }
+
+    @Transactional
     public AlertDispatchResponse acceptPerson(Robot robot, AlertObservation observation) {
         Long houseId = robot.getHouse().getHouseId();
         var pose = poses.nearest(robot.getRobotId(), observation.observedAt()).orElse(null);

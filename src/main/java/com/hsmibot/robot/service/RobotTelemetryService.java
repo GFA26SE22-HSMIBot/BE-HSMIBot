@@ -231,7 +231,7 @@ public class RobotTelemetryService {
             if (view.environment() != null) {
                 environmentState.put(robotId, tuple(view.environment()));
                 realtime.robot(houseId, view, "robot.environment.updated");
-                monitor(robotId, view.environment());
+                monitor(robotId, view, snapshot, true);
             }
         });
     }
@@ -262,19 +262,53 @@ public class RobotTelemetryService {
             environmentState.put(robotId, tuple);
             realtime.robot(houseId, view, "robot.environment.updated");
         }
-        monitor(robotId, view.environment());
+        monitor(robotId, view, s, false);
     }
 
-    private void monitor(Long robotId, Environment view) {
+    private void monitor(Long robotId, Status view, Snapshot snapshot, boolean newPacket) {
         try {
-            monitoring.evaluate(robotId, environmentReadings(view), Instant.now());
+            Environment sample = view.environment();
+            Instant now = Instant.now();
+            Instant sampledAt = sample.sampleAgeMs() == null ? null : snapshot.sentAt().minusMillis(sample.sampleAgeMs());
+            boolean ppmFresh = sampledAt != null && !sampledAt.isBefore(now.minusSeconds(environment.getStaleSeconds()))
+                    && !sampledAt.isAfter(now.plusSeconds(environment.getStaleSeconds()));
+            monitoring.evaluate(robotId,
+                    environmentReadings(sample, view.online(), newPacket && ppmFresh ? sampledAt : null, ppmFresh), now);
         } catch (RuntimeException e) {
             log.warn("Environment monitoring deferred ({})", e.getClass().getSimpleName());
         }
     }
-    static List<com.hsmibot.environment.service.EnvironmentMonitoringService.Reading> environmentReadings(Environment view) {
-        return List.of(reading(view.mq2RawAdc()), reading(view.mq135RawAdc()),
-                reading(view.temperatureC()), reading(view.humidityPct()));
+    static List<com.hsmibot.environment.service.EnvironmentMonitoringService.Reading> environmentReadings(
+            Environment view, boolean online, Instant sampledAt, boolean ppmFresh) {
+        var mq2 = rawGasReading("SMOKE", view.mq2RawAdc(), online, sampledAt);
+        var mq135 = rawGasReading("AIR_QUALITY", view.mq135RawAdc(), online, sampledAt);
+        return List.of(mq2, mq135, reading(view.temperatureC()), reading(view.humidityPct()),
+                ppmReading("LPG_PPM", "LPG", mq2, view.mq2(), ppmFresh),
+                ppmReading("AIR_QUALITY_PPM", "CO2_EQ", mq135, view.mq135(), ppmFresh));
+    }
+
+    private static com.hsmibot.environment.service.EnvironmentMonitoringService.Reading rawGasReading(
+            String metric, Reading raw, boolean online, Instant sampledAt) {
+        String status = !online && LIVE.equals(raw.status()) ? STALE : raw.status();
+        if (LIVE.equals(status) && (raw.value().signum() <= 0
+                || raw.value().compareTo(BigDecimal.valueOf(1023)) >= 0)) {
+            status = com.hsmibot.environment.service.EnvironmentMonitoringService.SATURATED;
+        }
+        return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(
+                metric, status, raw.value(), sampledAt);
+    }
+
+    private static com.hsmibot.environment.service.EnvironmentMonitoringService.Reading ppmReading(
+            String metric, String model, com.hsmibot.environment.service.EnvironmentMonitoringService.Reading raw,
+            GasEstimate estimate, boolean ppmFresh) {
+        boolean verified = ppmFresh && raw.live() && estimate != null && model.equals(estimate.gas())
+                && "CALIBRATED".equals(estimate.calibrationStatus()) && "READY".equals(estimate.measurementStatus())
+                && estimate.ppm() != null && estimate.rsOverR0() != null
+                && estimate.ppm().compareTo(BigDecimal.valueOf("LPG".equals(model) ? 200 : 10)) >= 0
+                && estimate.ppm().compareTo(BigDecimal.valueOf(10000)) <= 0;
+        String status = verified ? LIVE : (STALE.equals(raw.status()) ? STALE : UNAVAILABLE);
+        return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(
+                metric, status, verified ? estimate.ppm() : null, raw.sampledAt());
     }
     private static com.hsmibot.environment.service.EnvironmentMonitoringService.Reading reading(Reading r) {
         return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(r.metric(), r.status(), r.value());
@@ -286,7 +320,8 @@ public class RobotTelemetryService {
     }
     private static String gasTuple(GasEstimate g) {
         if (g == null) return "-";
-        return g.calibrationStatus() + ":" + (g.ppm() == null ? "-" : g.ppm().toPlainString());
+        return g.gas() + ":" + g.calibrationStatus() + ":" + g.measurementStatus()
+                + ":" + (g.ppm() == null ? "-" : g.ppm().toPlainString());
     }
 
     @Transactional(readOnly=true)

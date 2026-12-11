@@ -2,6 +2,7 @@ package com.hsmibot.environment;
 
 import com.hsmibot.account.entity.*;
 import com.hsmibot.account.repository.AccountRepository;
+import com.hsmibot.alert.engine.PoseHistoryService;
 import com.hsmibot.alert.repository.AlertRecipientRepository;
 import com.hsmibot.alert.repository.AlertRepository;
 import com.hsmibot.environment.entity.EnvironmentEpisode;
@@ -10,17 +11,26 @@ import com.hsmibot.environment.service.EnvironmentMonitoringService;
 import com.hsmibot.environment.service.EnvironmentMonitoringService.Reading;
 import com.hsmibot.house.entity.*;
 import com.hsmibot.house.repository.*;
+import com.hsmibot.mapping.entity.RobotMap;
+import com.hsmibot.mapping.entity.Zone;
+import com.hsmibot.mapping.repository.MapRepository;
+import com.hsmibot.mapping.repository.ZoneRepository;
+import com.hsmibot.realtime.StompDestinations;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
 import com.hsmibot.robot.service.RobotTelemetryService;
 import com.hsmibot.workflow.mqtt.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.messaging.MessageHandler;
+import org.springframework.messaging.SubscribableChannel;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
@@ -28,8 +38,11 @@ import tools.jackson.databind.json.JsonMapper;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.*;
@@ -47,8 +60,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class EnvironmentMonitoringIntegrationTest {
  @Autowired AccountRepository accounts; @Autowired HouseRepository houses; @Autowired HouseMemberRepository members;
  @Autowired RobotRepository robots; @Autowired SensorThresholdRepository thresholds;
+ @Autowired MapRepository maps; @Autowired ZoneRepository zones;
+ @Autowired PoseHistoryService poses;
+ @Autowired @Qualifier("brokerChannel") SubscribableChannel broker;
  @Autowired EnvironmentEpisodeRepository episodes; @Autowired AlertRepository alerts;
  @Autowired AlertRecipientRepository recipients;
+ @Autowired com.hsmibot.alert.repository.AlertObservationRepository observations;
+ @Autowired com.hsmibot.alert.repository.AlertSeverityHistoryRepository severityHistory;
  @Autowired EnvironmentMonitoringService monitoring; @Autowired EnvironmentSettings settings;
  @Autowired RobotTelemetryService status; @Autowired MqttInbound inbound; @Autowired MqttContract contract;
  @Autowired MqttSettings mqtt; @Autowired MockMvc mvc; @Autowired JsonMapper json;
@@ -172,6 +190,156 @@ class EnvironmentMonitoringIntegrationTest {
   assertThat(env.temperatureC().unit()).isEqualTo("CELSIUS");
   assertThat(env.humidityPct().unit()).isEqualTo("PERCENT");
   assertThat(env.mq2RawAdc().ageMs()).isGreaterThanOrEqualTo(420);
+ }
+
+ @Test void verifiedLpgCriticalIsImmediateAndUsesPpmInsteadOfThatChannelsAdc(){
+  houseService.threshold(owner, house, "LPG_PPM", new com.hsmibot.house.dto.HouseDtos.ThresholdWrite(
+          new BigDecimal("1000"), new BigDecimal("2000"), "PPM", true, new BigDecimal("100")));
+  threshold("SMOKE", "ADC_COUNT", "300", "600", null);
+  String env = """
+          {"ageMs":0,"mq2RawAdc":750,"mq135RawAdc":180,"temperatureC":null,"humidityPct":null,
+           "mq2":{"gas":"LPG","calibrationStatus":"CALIBRATED","measurementStatus":"READY","ppm":2000,"rsOverR0":1.2}}
+          """;
+  var latest = telemetry(boot, 1, env).replace("2026-11-08T03:00:00.250Z", Instant.now().toString());
+  inbound.accept(mqtt.telemetry(), latest.getBytes(), false, 0, wire);
+  await(() -> mine("GAS").size() == 1);
+  var alert = mine("GAS").getFirst();
+  assertThat(alert.getSeverity()).isEqualTo("CRITICAL");
+  assertThat(alert.getCategory()).isEqualTo("ENVIRONMENTAL");
+  assertThat(episode()).isNull();
+  assertThat(observations.findByAlertAlertIdOrderByObservedAtAsc(alert.getAlertId())).singleElement()
+          .satisfies(observation -> {
+           assertThat(observation.getUnit()).isEqualTo("PPM");
+           assertThat(observation.getObservedValue()).isEqualByComparingTo("2000");
+           assertThat(observation.getThresholdValue()).isEqualByComparingTo("2000");
+          });
+ }
+
+ @Test void lpgNeedsNewSamplesAndEscalatesSameAlertDespiteCooldown(){
+  threshold("LPG_PPM", "PPM", "1000", "2000", "100");
+  gasReading(t0, t0, "1000");
+  gasReading(t0.plusSeconds(6), t0.plusMillis(1), "1000");
+  assertThat(mine("GAS")).isEmpty();
+  gasReading(t0.plusSeconds(6), t0.plusSeconds(6), "1000");
+  var alert = mine("GAS").getFirst();
+  assertThat(alert.getSeverity()).isEqualTo("WARNING");
+  var recipient = recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(alert.getAlertId(), owner).orElseThrow();
+  new TransactionTemplate(manager).executeWithoutResult(tx ->
+          recipients.updateReadAt(recipient.getAlertRecipientId(), java.time.LocalDateTime.now()));
+  gasReading(t0.plusSeconds(7), t0.plusSeconds(7), "2001");
+  assertThat(mine("GAS")).singleElement().satisfies(updated -> {
+   assertThat(updated.getAlertId()).isEqualTo(alert.getAlertId());
+   assertThat(updated.getSeverity()).isEqualTo("CRITICAL");
+  });
+  assertThat(severityHistory.findByAlertAlertIdOrderByChangedAtAsc(alert.getAlertId())).hasSize(2);
+  assertThat(recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(alert.getAlertId(), owner)
+          .orElseThrow().getReadAt()).isNull();
+  gasReading(t0.plusSeconds(8), t0.plusSeconds(8), "950");
+  gasReading(t0.plusSeconds(10), t0.plusSeconds(10), "899");
+  gasReading(t0.plusSeconds(15), null, null);
+  gasReading(t0.plusSeconds(18), t0.plusSeconds(18), "850");
+  gasReading(t0.plusSeconds(28), t0.plusSeconds(18), "850");
+  assertThat(alerts.findById(alert.getAlertId()).orElseThrow().getStatus()).isEqualTo("OPEN");
+  gasReading(t0.plusSeconds(28), t0.plusSeconds(28), "850");
+  assertThat(alerts.findById(alert.getAlertId()).orElseThrow().getStatus()).isEqualTo("RESOLVED");
+  gasReading(t0.plusSeconds(29), t0.plusSeconds(29), "2500");
+  assertThat(mine("GAS")).hasSize(1);
+ }
+
+ @Test void saturatedSignalAlertsOnceWithoutCreatingGasOrSmokeHazard(){
+  threshold("SMOKE", "ADC_COUNT", "300", "600", null);
+  threshold("LPG_PPM", "PPM", "1000", "2000", null);
+  for (int second = 0; second < 3; second++) {
+   var at = t0.plusSeconds(second);
+   monitoring.evaluate(robot, List.of(new Reading("SMOKE", "SATURATED", BigDecimal.valueOf(1023), at)), at);
+  }
+  assertThat(mine("GAS")).isEmpty();
+  assertThat(mine("SMOKE_DETECTED")).isEmpty();
+  assertThat(mine("ENVIRONMENT_SENSOR_SATURATED")).hasSize(1);
+ }
+
+ @Test void gasAlertPublishesZoneAndSeverityUpdatesToTheHouseTopic() throws Exception {
+  threshold("LPG_PPM", "PPM", "1000", "2000", "100");
+  Long mapId = new TransactionTemplate(manager).execute(tx -> {
+   var home = houses.findById(house).orElseThrow();
+   var map = new RobotMap();
+   map.setHouse(home);
+   map.setMapName("Environment test map");
+   map.setMapVersion("1");
+   map.setRobotMapKey("environment_fixture");
+   map.setFrameId("map");
+   map.setOriginYaw(BigDecimal.ZERO);
+   map.setBundleKey(UUID.randomUUID().toString());
+   map.setStatus("READY");
+   maps.saveAndFlush(map);
+   home.setActiveMapId(map.getMapId());
+   var kitchen = new Zone();
+   kitchen.setMap(map);
+   kitchen.setZoneKey("ZONE_KITCHEN");
+   kitchen.setZoneName("Nhà bếp");
+   kitchen.setZoneType("KEEP_OUT");
+   kitchen.setFrameId("map");
+   kitchen.setStatus("ACTIVE");
+   kitchen.setBoundaryData("""
+           [{"x":0,"y":0},{"x":4,"y":0},{"x":4,"y":4},{"x":0,"y":4}]
+           """);
+   zones.saveAndFlush(kitchen);
+   return map.getMapId();
+  });
+  var start = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+  poses.record(robot, new PoseHistoryService.PoseSample(start.plusSeconds(5), mapId,
+          "environment_fixture", 2, 2, 0, true));
+  var messages = new LinkedBlockingQueue<byte[]>();
+  String topic = StompDestinations.topic(house, StompDestinations.ALERTS);
+  MessageHandler capture = message -> {
+   if (topic.equals(message.getHeaders().get(SimpMessageHeaderAccessor.DESTINATION_HEADER))
+           && message.getPayload() instanceof byte[] payload) messages.add(payload);
+  };
+  assertThat(broker.subscribe(capture)).isTrue();
+  try {
+   gasReading(start, start, "1100");
+   gasReading(start.plusSeconds(5), start.plusSeconds(5), "1100");
+   byte[] createdMessage = messages.poll(3, TimeUnit.SECONDS);
+   assertThat(createdMessage).isNotNull();
+   var created = json.readTree(createdMessage);
+   assertThat(created.path("eventType").asText()).isEqualTo("alert.created");
+   assertThat(created.path("houseId").asLong()).isEqualTo(house);
+   assertThat(created.path("robotId").asLong()).isEqualTo(robot);
+   var createdData = created.path("data");
+   long alertId = createdData.path("alertId").asLong();
+   assertThat(createdData.path("severity").asText()).isEqualTo("WARNING");
+   assertThat(createdData.path("locationStatus").asText()).isEqualTo("RESOLVED");
+   assertThat(createdData.path("zoneNameSnapshot").asText()).isEqualTo("Nhà bếp");
+
+   gasReading(start.plusSeconds(6), start.plusSeconds(6), "2200");
+   byte[] escalatedMessage = messages.poll(3, TimeUnit.SECONDS);
+   assertThat(escalatedMessage).isNotNull();
+   var escalated = json.readTree(escalatedMessage);
+   assertThat(escalated.path("eventType").asText()).isEqualTo("alert.updated");
+   assertThat(escalated.path("data").path("alertId").asLong()).isEqualTo(alertId);
+   assertThat(escalated.path("data").path("reason").asText()).isEqualTo("ESCALATED");
+   assertThat(escalated.path("data").path("severity").asText()).isEqualTo("CRITICAL");
+   assertThat(alerts.findById(alertId).orElseThrow().getZoneNameSnapshot()).isEqualTo("Nhà bếp");
+
+   gasReading(start.plusSeconds(7), start.plusSeconds(7), "850");
+   gasReading(start.plusSeconds(12), start.plusSeconds(12), "850");
+   gasReading(start.plusSeconds(17), start.plusSeconds(17), "850");
+   byte[] resolvedMessage = messages.poll(3, TimeUnit.SECONDS);
+   assertThat(resolvedMessage).isNotNull();
+   var resolved = json.readTree(resolvedMessage);
+   assertThat(resolved.path("eventType").asText()).isEqualTo("alert.updated");
+   assertThat(resolved.path("data").path("alertId").asLong()).isEqualTo(alertId);
+   assertThat(resolved.path("data").path("reason").asText()).isEqualTo("RESOLVED");
+   assertThat(resolved.path("data").path("status").asText()).isEqualTo("RESOLVED");
+   assertThat(resolved.path("data").path("zoneNameSnapshot").asText()).isEqualTo("Nhà bếp");
+  } finally {
+   broker.unsubscribe(capture);
+  }
+ }
+
+ private void gasReading(Instant now, Instant sampledAt, String ppm) {
+  monitoring.evaluate(robot, List.of(new Reading("LPG_PPM", ppm == null ? "UNAVAILABLE" : "LIVE",
+          ppm == null ? null : new BigDecimal(ppm), sampledAt)), now);
  }
 
  @Test void aNullSensorIsUnavailableAndIsNeverReportedAsZero(){
