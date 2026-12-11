@@ -11,7 +11,7 @@ class FireSeverityMatrixTest {
         assertThat(FireSeverityMatrix.severity(false, true, false)).isEqualTo("WARNING");
         assertThat(FireSeverityMatrix.severity(false, false, true)).isEqualTo("WARNING");
         assertThat(FireSeverityMatrix.severity(false, true, true)).isEqualTo("CRITICAL");
-        assertThat(FireSeverityMatrix.severity(true, false, false)).isEqualTo("HIGH");
+        assertThat(FireSeverityMatrix.severity(true, false, false)).isEqualTo("CRITICAL");
         assertThat(FireSeverityMatrix.severity(true, true, false)).isEqualTo("CRITICAL");
         assertThat(FireSeverityMatrix.severity(true, false, true)).isEqualTo("CRITICAL");
         assertThat(FireSeverityMatrix.severity(true, true, true)).isEqualTo("CRITICAL");

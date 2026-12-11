@@ -26,9 +26,22 @@ class PoseHistoryServiceTest {
     }
 
     @Test
-    void rejectsPoseOutsideInterpolationGap() {
+    void usesLastValidPoseWhileRobotIsStationary() {
         AlertEngineSettings settings = new AlertEngineSettings(
                 true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(5),
+                Duration.ofMillis(500), 2.0, 64, Duration.ofMinutes(5));
+        PoseHistoryService history = new PoseHistoryService(settings);
+        Instant now = Instant.now();
+        history.record(1L, new PoseHistoryService.PoseSample(now.minusSeconds(3), 15L, "home", 1, 1, 0, true));
+
+        assertThat(history.nearest(1L, now)).isPresent();
+        assertThat(history.nearest(1L, now.plusSeconds(3))).isEmpty();
+    }
+
+    @Test
+    void rejectsPoseOutsideInterpolationGap() {
+        AlertEngineSettings settings = new AlertEngineSettings(
+                true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(1),
                 Duration.ofMillis(500), 2.0, 64, Duration.ofMinutes(5));
         PoseHistoryService history = new PoseHistoryService(settings);
         Instant t0 = Instant.now().minusSeconds(1);

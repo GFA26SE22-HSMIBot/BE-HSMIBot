@@ -208,8 +208,12 @@ public class LiveRecognitionIngestService {
         var existing = events.findByEventKey(eventKey.trim());
         if (existing.isPresent()) {
             var e = existing.get();
-            if (e.getMediaId()!=null && evidence!=null && !evidence.isEmpty()) retryDurableMedia(robotId,e.getMediaId(),evidence);
+            if (!robotId.equals(e.getRobotId())) {
+                throw error(409, "LIVE_RECOGNITION_EVENT_CONFLICT", "Sự kiện thuộc robot khác.");
+            }
             if(e.getAlertId()==null && "UNKNOWN".equals(e.getStatus())) resumeUnknownAlert(robotId,e);
+            requireUnknownAlert(e.getStatus(), e.getAlertId());
+            if (e.getMediaId()!=null && evidence!=null && !evidence.isEmpty()) retryDurableMedia(robotId,e.getMediaId(),evidence);
             return new IngestResponse(e.getLiveRecognitionEventId(), true, e.getStatus(), e.getAlertId());
         }
         var robot = robots.findById(robotId)
@@ -303,7 +307,17 @@ public class LiveRecognitionIngestService {
         }
 
         // Alert-first: persist event + PENDING media, dispatch alert, then upload async/best-effort.
-        Long alertId = null;
+        Long alertId = episode == null ? null : episode.getAlertId();
+        if (alertId != null) {
+            final Long existingAlertId = alertId;
+            final Long evidenceMediaId = mediaId;
+            if (evidenceMediaId != null) {
+                alertTransaction.executeWithoutResult(tx -> alerts.linkEvidenceToAlert(existingAlertId,
+                        List.of(evidenceMediaId)));
+            }
+            event.setAlertId(alertId);
+            events.save(event);
+        }
         if (alertOnUnknown && "UNKNOWN".equals(status) && (episode == null || newEpisode)) {
             String episodeKey = episode == null ? eventKey.trim() : String.valueOf(episode.getLiveRecognitionEpisodeId());
             String dedupe = "live-unknown-episode:" + robotId + ":" + episodeKey;
@@ -377,10 +391,18 @@ public class LiveRecognitionIngestService {
                 uploadDurably(robotId, mediaId, evidence.getOriginalFilename(), evidenceType, preparedEvidence.bytes());
             } catch (RuntimeException uploadErr) {
                 log.warn("Live recognition evidence upload deferred (mediaId={}): {}", mediaId, uploadErr.toString());
+                throw uploadErr;
             }
         }
 
+        requireUnknownAlert(status, alertId);
         return new IngestResponse(event.getLiveRecognitionEventId(), false, event.getStatus(), alertId);
+    }
+
+    private void requireUnknownAlert(String status, Long alertId) {
+        if (alertOnUnknown && "UNKNOWN".equals(status) && alertId == null) {
+            throw error(503, "UNKNOWN_ALERT_PENDING", "Cảnh báo người lạ đang chờ xử lý.");
+        }
     }
 
     private void retryDurableMedia(long robotId,long mediaId,MultipartFile evidence) {
