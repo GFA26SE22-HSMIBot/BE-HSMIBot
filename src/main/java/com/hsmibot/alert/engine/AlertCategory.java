@@ -4,5 +4,6 @@ package com.hsmibot.alert.engine;
 public enum AlertCategory {
     FIRE_SAFETY,
     INTRUSION,
+    PRESENCE,
     ENVIRONMENTAL
 }

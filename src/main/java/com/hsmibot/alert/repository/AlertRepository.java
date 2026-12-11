@@ -34,7 +34,7 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     @Query("""
             select a from Alert a
             where a.house.houseId = :houseId
-              and a.alertType = 'FIRE_DETECTED'
+              and a.alertType in ('FIRE', 'FIRE_DETECTED')
               and a.status in ('OPEN', 'ACKNOWLEDGED')
               and a.createdAt >= :since
               and (
@@ -51,7 +51,7 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +
             "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
-            "and (:type is null or a.alertType = :type) " +
+            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))) " +
             "and (:severity is null or a.severity = :severity) " +
             "and (:status is null or a.status = :status) " +
             "and (cast(:from as timestamp) is null or a.createdAt >= :from) " +
@@ -65,7 +65,7 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +
             "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
-            "and (:type is null or a.alertType = :type) " +
+            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))) " +
             "and (:severity is null or a.severity = :severity) " +
             "and (:status is null or a.status = :status) " +
             "and (cast(:from as timestamp) is null or a.createdAt >= :from) " +
@@ -80,7 +80,7 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +
             "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
-            "and (:type is null or a.alertType = :type) " +
+            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))) " +
             "and (:severity is null or a.severity = :severity) " +
             "and (:status is null or a.status = :status) " +
             "and (cast(:from as timestamp) is null or a.createdAt >= :from) " +

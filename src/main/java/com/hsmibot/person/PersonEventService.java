@@ -1,6 +1,10 @@
 package com.hsmibot.person;
 
 import com.hsmibot.alert.service.AlertDistributionService;
+import com.hsmibot.alert.engine.AlertCategory;
+import com.hsmibot.alert.engine.AlertEngineService;
+import com.hsmibot.alert.engine.AlertObservation;
+import com.hsmibot.alert.engine.AlertSourceType;
 import com.hsmibot.alert.repository.AlertRepository;
 import com.hsmibot.face.service.PrivateFaceStorage;
 import com.hsmibot.house.service.HouseAccess;
@@ -34,6 +38,7 @@ public class PersonEventService {
     private final JdbcTemplate jdbc;
     private final AlertDistributionService alerts;
     private final AlertRepository alertRepo;
+    private final AlertEngineService alertEngine;
     private final MediaRepository media;
     private final MediaUploadAdmission admission;
     private final DurableMediaUploadService durable;
@@ -43,9 +48,9 @@ public class PersonEventService {
     public PersonEventService(HouseAccess houses, RobotRepository robots, JdbcTemplate jdbc,
             AlertDistributionService alerts, AlertRepository alertRepo, MediaRepository media,
             MediaUploadAdmission admission, DurableMediaUploadService durable,
-            PrivateFaceStorage imageValidator, PlatformTransactionManager manager) {
+            PrivateFaceStorage imageValidator, PlatformTransactionManager manager, AlertEngineService alertEngine) {
         this.houses = houses; this.robots = robots; this.jdbc = jdbc; this.alerts = alerts;
-        this.alertRepo = alertRepo; this.media = media; this.admission = admission;
+        this.alertRepo = alertRepo; this.alertEngine = alertEngine; this.media = media; this.admission = admission;
         this.durable = durable; this.imageValidator = imageValidator;
         this.transactions = new TransactionTemplate(manager);
     }
@@ -102,10 +107,17 @@ public class PersonEventService {
             Long mediaId = media.saveAndFlush(m).getMediaId();
             String dedupeKey = "person-event:" + robotId + ":" + eventKey;
             String cooldownKey = "person-episode:" + robotId;
-            var dispatch = alerts.distributeEnvironmentAlert(robot, "PERSON_DETECTED", "WARNING",
-                    "Phát hiện người", "Camera robot phát hiện người (" + source + ").",
-                    dedupeKey, cooldownKey, LocalDateTime.now(ZoneOffset.UTC),
-                    LocalDateTime.now(ZoneOffset.UTC).plusSeconds(60), List.of(mediaId));
+            String title = "Phát hiện người";
+            String message = "Camera robot phát hiện người (" + source + ").";
+            Instant dispatchedAt = Instant.now();
+            var dispatch = alertEngine.enabled()
+                    ? alertEngine.acceptPerson(robot, new AlertObservation(AlertCategory.PRESENCE,
+                            AlertSourceType.PERSON_DETECTED, robotId, houseId, dedupeKey, detectedAt,
+                            "PERSON_DETECTED", title, message, confidence, null, null, null,
+                            List.of(mediaId), cooldownKey, dispatchedAt.plusSeconds(60), null))
+                    : alerts.distributeEnvironmentAlert(robot, "PERSON_DETECTED", "WARNING", title, message,
+                            dedupeKey, cooldownKey, LocalDateTime.ofInstant(dispatchedAt, ZoneOffset.UTC),
+                            LocalDateTime.ofInstant(dispatchedAt.plusSeconds(60), ZoneOffset.UTC), List.of(mediaId));
             Long alertId = dispatch.alertId();
             m.setAlert(alertRepo.findById(alertId).orElseThrow());
             media.save(m);

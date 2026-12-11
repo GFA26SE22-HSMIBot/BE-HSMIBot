@@ -23,7 +23,7 @@ class AlertDistributionServiceTest {
                 mock(com.hsmibot.house.service.HouseAccess.class),
                 mock(com.hsmibot.house.service.HousePolicyService.class),
                 mock(com.hsmibot.realtime.HouseRealtimePublisher.class),
-                java.time.Duration.ofMinutes(5));
+                null, null, mock(org.springframework.jdbc.core.JdbcTemplate.class), java.time.Duration.ofMinutes(5));
         var house=new House(); house.setHouseId(10L);
         var robot=new Robot(); robot.setRobotId(7L); robot.setHouse(house);
         var mission=new Mission(); mission.setRobot(robot);
@@ -46,7 +46,7 @@ class AlertDistributionServiceTest {
                 mock(com.hsmibot.house.service.HouseAccess.class),
                 mock(com.hsmibot.house.service.HousePolicyService.class),
                 mock(com.hsmibot.realtime.HouseRealtimePublisher.class),
-                java.time.Duration.ofMinutes(5));
+                null, null, mock(org.springframework.jdbc.core.JdbcTemplate.class), java.time.Duration.ofMinutes(5));
         var house=new House(); house.setHouseId(10L);
         var robot=new Robot(); robot.setRobotId(7L); robot.setHouse(house);
         String cooldownKey="live-unknown-person:7:abc";

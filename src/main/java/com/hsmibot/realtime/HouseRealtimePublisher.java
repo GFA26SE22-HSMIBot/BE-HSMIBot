@@ -85,6 +85,10 @@ public class HouseRealtimePublisher {
     }
 
     public void alertCreated(Alert alert, Long houseId) {
+        alertCreated(alert, houseId, null);
+    }
+
+    public void alertCreated(Alert alert, Long houseId, com.hsmibot.media.entity.Media evidence) {
         if (alert == null || houseId == null) return;
         Map<String, Object> data = new LinkedHashMap<>();
         if (alert.getAlertId() != null) data.put("alertId", alert.getAlertId());
@@ -92,10 +96,16 @@ public class HouseRealtimePublisher {
         data.put("severity", String.valueOf(alert.getSeverity()));
         data.put("title", alert.getTitle() == null ? "" : alert.getTitle());
         data.put("status", String.valueOf(alert.getStatus()));
+        data.put("message", alert.getMessage());
+        data.put("createdAt", alert.getCreatedAt() == null ? null : alert.getCreatedAt().toString());
+        if (evidence != null) {
+            data.put("mediaId", evidence.getMediaId());
+            data.put("evidenceStatus", evidence.getUploadStatus());
+        }
         putLocation(data, alert);
         Long missionId = alert.getMissionEvent() == null || alert.getMissionEvent().getMission() == null
                 ? null : alert.getMissionEvent().getMission().getMissionId();
-        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, null, data));
+        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, alert.getRobotId(), data));
     }
 
     /** Severity escalation or evidence-only update for an existing alert (same alertId). */

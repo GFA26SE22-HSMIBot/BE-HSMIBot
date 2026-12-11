@@ -8,6 +8,10 @@ import java.util.Optional;
 
 public interface LiveFireEventRepository extends JpaRepository<LiveFireEvent, Long> {
     Optional<LiveFireEvent> findByEventKey(String eventKey);
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select e from LiveFireEvent e where e.liveFireEventId = :id")
+    Optional<LiveFireEvent> lockById(@org.springframework.data.repository.query.Param("id") Long id);
     List<LiveFireEvent> findByHouseIdOrderByCreatedAtDesc(Long houseId, Pageable pageable);
     Optional<LiveFireEvent> findByLiveFireEventIdAndHouseId(Long id, Long houseId);
     Optional<LiveFireEvent> findFirstByMediaId(Long mediaId);

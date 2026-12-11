@@ -8,9 +8,7 @@ public final class FireSeverityMatrix {
     private FireSeverityMatrix() {}
 
     public static String severity(boolean aiFire, boolean smoke, boolean temperature) {
-        if (aiFire && (smoke || temperature)) return "CRITICAL";
-        if (!aiFire && smoke && temperature) return "CRITICAL";
-        if (aiFire) return "HIGH";
+        if (aiFire || (smoke && temperature)) return "CRITICAL";
         if (smoke || temperature) return "WARNING";
         return "NORMAL";
     }

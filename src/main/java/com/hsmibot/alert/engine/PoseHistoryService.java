@@ -48,14 +48,21 @@ public class PoseHistoryService {
         synchronized (ring) {
             prune(ring, observationAt);
             PoseSample best = null;
+            PoseSample lastAtCapture = null;
             long bestDelta = Long.MAX_VALUE;
             long maxGapMs = settings.getMaxPoseInterpolationGap().toMillis();
             for (PoseSample sample : ring) {
+                if (!sample.at().isAfter(observationAt)) lastAtCapture = sample;
                 long delta = Math.abs(sample.at().toEpochMilli() - observationAt.toEpochMilli());
                 if (delta <= maxGapMs && delta < bestDelta) {
                     best = sample;
                     bestDelta = delta;
                 }
+            }
+            if (best == null && lastAtCapture != null && lastAtCapture.localizationReady()
+                    && !observationAt.isAfter(Instant.now())
+                    && !lastAtCapture.at().plus(settings.getPoseMaxAge()).isBefore(observationAt)) {
+                best = lastAtCapture;
             }
             if (best == null) return Optional.empty();
             long ageVsNow = Math.abs(Instant.now().toEpochMilli() - best.at().toEpochMilli());

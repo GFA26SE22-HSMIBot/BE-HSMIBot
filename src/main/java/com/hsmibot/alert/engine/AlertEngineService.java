@@ -39,6 +39,8 @@ public class AlertEngineService {
     private final ZoneResolverService zones;
     private final RobotRepository robots;
     private final HouseRealtimePublisher realtime;
+    @org.springframework.beans.factory.annotation.Value("${app.fire.live.incident-correlation-window:PT10M}")
+    private java.time.Duration liveFireWindow = java.time.Duration.ofMinutes(10);
 
     public AlertEngineService(AlertEngineSettings settings, AlertRepository alerts,
                               AlertObservationRepository observations, AlertSeverityHistoryRepository history,
@@ -90,19 +92,26 @@ public class AlertEngineService {
 
         return switch (obs.category()) {
             case FIRE_SAFETY -> acceptFire(robot, houseId, obs, location);
+            case PRESENCE -> throw new IllegalArgumentException("Use acceptPerson for validated presence observations");
             case INTRUSION -> acceptIntrusion(robot, houseId, obs, location);
             case ENVIRONMENTAL -> acceptEnvironmental(robot, houseId, obs, location);
         };
     }
 
     private AlertEngineResult acceptFire(Robot robot, Long houseId, AlertObservation obs, LocationResolution location) {
-        boolean ai = obs.sourceType() == AlertSourceType.AI_FIRE || flagFromOpen(houseId, location, true, false, false);
-        boolean smoke = obs.sourceType() == AlertSourceType.SMOKE_SENSOR || flagFromOpen(houseId, location, false, true, false);
-        boolean temp = obs.sourceType() == AlertSourceType.TEMPERATURE_SENSOR || flagFromOpen(houseId, location, false, false, true);
-        if (obs.sourceType() == AlertSourceType.AI_FIRE) ai = true;
-        if (obs.sourceType() == AlertSourceType.SMOKE_SENSOR) smoke = true;
-        if (obs.sourceType() == AlertSourceType.TEMPERATURE_SENSOR) temp = true;
-
+        Instant since = Instant.now().minus(settings.getCorrelationWindow());
+        var correlated = location.correlationKey() == null ? List.<Alert>of()
+                : alerts.findOpenCorrelated(houseId, AlertCategory.FIRE_SAFETY.name(), location.correlationKey(), since);
+        Alert target = correlated.isEmpty() ? null : correlated.getFirst();
+        if (target == null && obs.sourceType() == AlertSourceType.AI_FIRE) {
+            var byRobot = alerts.findOpenFireForRobot(houseId, Long.toString(obs.robotId()),
+                    LocalDateTime.ofInstant(Instant.now().minus(liveFireWindow), ZoneOffset.UTC));
+            if (!byRobot.isEmpty()) target = byRobot.getFirst();
+        }
+        boolean trustedLocation = target != null && !"UNKNOWN".equals(location.locationStatus());
+        boolean ai = obs.sourceType() == AlertSourceType.AI_FIRE || (trustedLocation && target.isHasAiFire());
+        boolean smoke = obs.sourceType() == AlertSourceType.SMOKE_SENSOR || (trustedLocation && target.isHasSmoke());
+        boolean temp = obs.sourceType() == AlertSourceType.TEMPERATURE_SENSOR || (trustedLocation && target.isHasTemperature());
         String matrixSeverity = FireSeverityMatrix.severity(ai, smoke, temp);
         if (obs.sensorSeverityHint() != null
                 && FireSeverityMatrix.rank(obs.sensorSeverityHint()) > FireSeverityMatrix.rank(matrixSeverity)) {
@@ -112,38 +121,16 @@ public class AlertEngineService {
             return new AlertEngineResult(null, "NORMAL", false, false, false, true,
                     location.locationStatus(), location.zoneNameSnapshot());
         }
-
-        Instant since = Instant.now().minus(settings.getCorrelationWindow());
-        List<Alert> open = location.correlationKey() == null ? List.of()
-                : alerts.findOpenCorrelated(houseId, AlertCategory.FIRE_SAFETY.name(), location.correlationKey(), since);
-
-        Alert target = open.isEmpty() ? null : open.getFirst();
-        // AI fire: also merge across episodeId changes when the same robot still has an OPEN fire.
-        if (target == null && obs.sourceType() == AlertSourceType.AI_FIRE) {
-            var byRobot = alerts.findOpenFireForRobot(houseId, Long.toString(obs.robotId()),
-                    LocalDateTime.ofInstant(since, ZoneOffset.UTC));
-            if (!byRobot.isEmpty()) target = byRobot.getFirst();
-        }
-
         if (target == null) {
             return createFireAlert(robot, houseId, obs, location, ai, smoke, temp, matrixSeverity);
         }
         return updateFireAlert(robot, houseId, target, obs, location, ai, smoke, temp, matrixSeverity);
     }
 
-    private boolean flagFromOpen(Long houseId, LocationResolution location, boolean ai, boolean smoke, boolean temp) {
-        if (location.correlationKey() == null || "UNKNOWN".equals(location.locationStatus())) return false;
-        Instant since = Instant.now().minus(settings.getCorrelationWindow());
-        return alerts.findOpenCorrelated(houseId, AlertCategory.FIRE_SAFETY.name(), location.correlationKey(), since)
-                .stream().findFirst()
-                .map(a -> (ai && a.isHasAiFire()) || (smoke && a.isHasSmoke()) || (temp && a.isHasTemperature()))
-                .orElse(false);
-    }
-
     private AlertEngineResult createFireAlert(Robot robot, Long houseId, AlertObservation obs,
                                               LocationResolution location, boolean ai, boolean smoke, boolean temp,
                                               String severity) {
-        String type = ai ? "FIRE_DETECTED"
+        String type = ai ? "FIRE"
                 : (smoke && temp ? "FIRE_DETECTED"
                 : smoke ? (obs.alertType() != null ? obs.alertType() : "SMOKE_DETECTED")
                 : (obs.alertType() != null ? obs.alertType() : "TEMPERATURE_HIGH"));
@@ -156,24 +143,17 @@ public class AlertEngineService {
                 ? LocalDateTime.ofInstant(Instant.now().plusSeconds(120), ZoneOffset.UTC)
                 : LocalDateTime.ofInstant(obs.notificationCooldownUntil(), ZoneOffset.UTC);
 
-        // Prefer correlating into an OPEN fire alert even when notification cooldown would suppress a new create.
-        Instant since = Instant.now().minus(settings.getCorrelationWindow());
-        List<Alert> open = location.correlationKey() == null ? List.of()
-                : alerts.findOpenCorrelated(houseId, AlertCategory.FIRE_SAFETY.name(), location.correlationKey(), since);
-        if (open.isEmpty() && ai) {
-            open = alerts.findOpenFireForRobot(houseId, Long.toString(robot.getRobotId()),
-                    LocalDateTime.ofInstant(since, ZoneOffset.UTC));
-        }
-        if (!open.isEmpty()) {
-            return updateFireAlert(robot, houseId, open.getFirst(), obs, location, ai, smoke, temp, severity);
-        }
-
         AlertDispatchResponse dispatch = distribution.distributeEnvironmentAlert(
                 robot, type, severity, title, message, dedupe,
                 obs.notificationCooldownKey(),
                 LocalDateTime.ofInstant(obs.observedAt(), ZoneOffset.UTC),
                 cooldownUntil,
-                obs.mediaIds());
+                obs.mediaIds(), alert -> {
+                    initializeAlert(alert, robot, obs, location);
+                    alert.setHasAiFire(ai);
+                    alert.setHasSmoke(smoke);
+                    alert.setHasTemperature(temp);
+                });
         if (dispatch == null || dispatch.alertId() == null) {
             return new AlertEngineResult(null, severity, false, false, false, true,
                     location.locationStatus(), location.zoneNameSnapshot());
@@ -184,22 +164,9 @@ public class AlertEngineService {
                 && AlertCategory.FIRE_SAFETY.name().equals(alert.getCategory())) {
             return updateFireAlert(robot, houseId, alert, obs, location, ai, smoke, temp, severity);
         }
-        applyLocation(alert, location, obs);
-        alert.setCategory(AlertCategory.FIRE_SAFETY.name());
-        alert.setRobotId(robot.getRobotId());
-        alert.setHasAiFire(ai);
-        alert.setHasSmoke(smoke);
-        alert.setHasTemperature(temp);
-        alert.setAlertType(type);
-        alert.setSeverity(severity);
-        alert.setTitle(title);
-        alert.setMessage(message);
-        alerts.save(alert);
         persistObservation(alert, obs, location);
-        if (!dispatch.deduplicated()) {
+        if (!dispatch.deduplicated() && !dispatch.cooldownSuppressed()) {
             recordHistory(alert, null, severity, "Tạo sự cố FIRE_SAFETY từ " + obs.sourceType(), obs);
-            // Re-publish created with location fields after snapshot applied.
-            realtime.alertUpdated(alert, houseId, null, severity, "CREATED");
         }
         return new AlertEngineResult(alert.getAlertId(), severity, !dispatch.deduplicated() && !dispatch.cooldownSuppressed(),
                 false, dispatch.deduplicated(), dispatch.cooldownSuppressed(),
@@ -214,9 +181,11 @@ public class AlertEngineService {
         alert.setHasAiFire(alert.isHasAiFire() || ai);
         alert.setHasSmoke(alert.isHasSmoke() || smoke);
         alert.setHasTemperature(alert.isHasTemperature() || temp);
-        alert.setLastDetectedAt(obs.observedAt());
-        if (alert.isHasAiFire() && !"FIRE_DETECTED".equals(alert.getAlertType())) {
-            alert.setAlertType("FIRE_DETECTED");
+        if (alert.getLastDetectedAt() == null || obs.observedAt().isAfter(alert.getLastDetectedAt())) {
+            alert.setLastDetectedAt(obs.observedAt());
+        }
+        if (alert.isHasAiFire() && !"FIRE".equals(alert.getAlertType())) {
+            alert.setAlertType("FIRE");
             alert.setTitle("Phát hiện dấu hiệu cháy");
         }
         if (escalated) {
@@ -258,17 +227,12 @@ public class AlertEngineService {
                 robot, "UNKNOWN_PERSON", severity, title, message, dedupe,
                 obs.notificationCooldownKey(),
                 LocalDateTime.ofInstant(obs.observedAt(), ZoneOffset.UTC),
-                cooldownUntil, obs.mediaIds());
+                cooldownUntil, obs.mediaIds(), alert -> initializeAlert(alert, robot, obs, location));
         if (dispatch == null || dispatch.alertId() == null) {
             return new AlertEngineResult(null, severity, false, false, false, true,
                     location.locationStatus(), location.zoneNameSnapshot());
         }
         Alert alert = alerts.findById(dispatch.alertId()).orElseThrow();
-        applyLocation(alert, location, obs);
-        alert.setCategory(AlertCategory.INTRUSION.name());
-        alert.setRobotId(robot.getRobotId());
-        alert.setSeverity(severity);
-        alerts.save(alert);
         persistObservation(alert, obs, location);
         if (!dispatch.deduplicated() && !dispatch.cooldownSuppressed()) {
             recordHistory(alert, null, severity, "Tạo sự cố INTRUSION từ UNKNOWN", obs);
@@ -293,16 +257,12 @@ public class AlertEngineService {
                 robot, obs.alertType() != null ? obs.alertType() : "ENVIRONMENTAL",
                 severity, title, message, dedupe, obs.notificationCooldownKey(),
                 LocalDateTime.ofInstant(obs.observedAt(), ZoneOffset.UTC),
-                cooldownUntil, obs.mediaIds());
+                cooldownUntil, obs.mediaIds(), alert -> initializeAlert(alert, robot, obs, location));
         if (dispatch == null || dispatch.alertId() == null) {
             return new AlertEngineResult(null, severity, false, false, false, true,
                     location.locationStatus(), location.zoneNameSnapshot());
         }
         Alert alert = alerts.findById(dispatch.alertId()).orElseThrow();
-        applyLocation(alert, location, obs);
-        alert.setCategory(AlertCategory.ENVIRONMENTAL.name());
-        alert.setRobotId(robot.getRobotId());
-        alerts.save(alert);
         persistObservation(alert, obs, location);
         if (!dispatch.deduplicated() && !dispatch.cooldownSuppressed()) {
             recordHistory(alert, null, severity, "Tạo sự cố ENVIRONMENTAL từ " + obs.sourceType(), obs);
@@ -311,6 +271,29 @@ public class AlertEngineService {
                 !dispatch.deduplicated() && !dispatch.cooldownSuppressed(), false,
                 dispatch.deduplicated(), dispatch.cooldownSuppressed(),
                 location.locationStatus(), location.zoneNameSnapshot());
+    }
+
+    @Transactional
+    public AlertDispatchResponse acceptPerson(Robot robot, AlertObservation observation) {
+        Long houseId = robot.getHouse().getHouseId();
+        var pose = poses.nearest(robot.getRobotId(), observation.observedAt()).orElse(null);
+        var location = zones.resolve(houseId, robot.getRobotId(), observation.observedAt(), pose);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        var dispatch = distribution.distributeEnvironmentAlert(robot, "PERSON_DETECTED", "WARNING",
+                observation.title(), zonePrefix(location) + observation.message(), observation.observationKey(),
+                observation.notificationCooldownKey(), now, now.plusMinutes(1), observation.mediaIds(),
+                alert -> initializeAlert(alert, robot, observation, location));
+        if (!dispatch.deduplicated() && !dispatch.cooldownSuppressed()) {
+            recordHistory(alerts.getReferenceById(dispatch.alertId()), null, "WARNING",
+                    "Phát hiện có người", observation);
+        }
+        return dispatch;
+    }
+
+    private void initializeAlert(Alert alert, Robot robot, AlertObservation observation, LocationResolution location) {
+        applyLocation(alert, location, observation);
+        alert.setCategory(observation.category().name());
+        alert.setRobotId(robot.getRobotId());
     }
 
     private void applyLocation(Alert alert, LocationResolution location, AlertObservation obs) {
