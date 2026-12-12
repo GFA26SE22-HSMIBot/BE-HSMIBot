@@ -131,7 +131,8 @@ class MappingStudioIntegrationTest {
  @Test void telemetryModeIsExposedAndGatesMissionDirectGoalAndLocalization() throws Exception{
   mode(MAPPING);
   var view=data(as(owner,get("/api/robots/"+robot+"/status")).andExpect(status().isOk())).path("mode");
-  assertThat(view.propertyNames()).containsExactlyInAnyOrder("mode","state","activeMap","activeMapSha256","previousMap","maps","lastRequestId","lastResult","ageMs","live");
+  assertThat(view.propertyNames()).containsExactlyInAnyOrder("mode","state","activeMap","activeMapSha256","previousMap","maps","lastRequestId","lastResult","driveMode","ageMs","live");
+  assertThat(view.path("driveMode").isNull()).isTrue();
   assertThat(view.path("mode").asText()).isEqualTo("MAPPING");assertThat(view.path("live").asBoolean()).isTrue();
   assertThat(view.path("maps").get(0).asText()).isEqualTo("map_apartment_20261104");
   assertThat(data(as(owner,get("/api/houses/"+house+"/robots/status"))).get(0).path("mode").path("state").asText()).isEqualTo("ACTIVE");
@@ -169,8 +170,14 @@ class MappingStudioIntegrationTest {
   assertThat(n.propertyNames()).containsExactlyInAnyOrder("schemaVersion","type","robotId","requestId","operation","sentAt","expiresAt","params");
   assertThat(n.path("type").asText()).isEqualTo("OPERATION");assertThat(n.path("operation").asText()).isEqualTo("START_MAPPING");
   assertThat(n.path("requestId").asText()).isEqualTo(view.path("requestId").asText());
-  assertThat(n.path("params").isObject()&&n.path("params").isEmpty()).isTrue();
+  assertThat(n.path("params").path("driveMode").asText()).isEqualTo("MANUAL");
   verify(wire,never()).publish(eq(settings.commands()),anyString(),anyLong());
+
+  var auto=data(post(owner,"/mapping/start","{\"driveMode\":\"AUTO\"}").andExpect(status().isAccepted()));
+  assertThat(lastOperation().path("params").path("driveMode").asText()).isEqualTo("AUTO");
+  assertThat(auto.path("operation").asText()).isEqualTo("START_MAPPING");
+  post(owner,"/mapping/start","{\"driveMode\":\"FAST\"}").andExpect(status().isBadRequest())
+      .andExpect(jsonPath("$.code").value("DRIVE_MODE_INVALID"));
 
   post(member,"/mapping/start",null).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HOUSE_OWNER_REQUIRED"));
   var queued=missions.create(owner,house,new MissionDtos.Create(robot,"Nav","MANUAL",null,null,workflow)).id();

@@ -378,6 +378,7 @@ public class MqttContract {
             // Display and admission hint only: the Robot Mode Manager stays the authority for its mode.
             if (!mode.isNull() && (!mode.isObject() || !modeFields(mode.propertyNames())
                     || mode.has("activeMapSha256") && !nullableMatch(mode.path("activeMapSha256"), SHA256)
+                    || mode.has("driveMode") && !nullableText(mode.path("driveMode"), Set.of("AUTO","MANUAL"))
                     || !text(mode.path("mode"), Set.of("NAVIGATION","MAPPING"))
                     || !text(mode.path("state"), Set.of("ACTIVE","SWITCHING","FAILED"))
                     || !nullableMatch(mode.path("activeMap"), MAP_STEM) || !nullableMatch(mode.path("previousMap"), MAP_STEM)
@@ -434,10 +435,14 @@ public class MqttContract {
     private static boolean text(JsonNode v, Set<String> allowed) {
         return v.isTextual() && allowed.contains(v.asText());
     }
-    /** activeMapSha256 is optional so an older Robot's mode stays valid. */
+    private static boolean nullableText(JsonNode v, Set<String> allowed) {
+        return v.isNull() || text(v, allowed);
+    }
+    /** activeMapSha256 / driveMode are optional so an older Robot's mode stays valid. */
     private static boolean modeFields(java.util.Collection<String> names) {
         var rest = new java.util.HashSet<>(names);
         rest.remove("activeMapSha256");
+        rest.remove("driveMode");
         return rest.equals(MODE);
     }
     /** Exactly the required envelope, plus any subset of the optional keys a newer Robot may add. */
