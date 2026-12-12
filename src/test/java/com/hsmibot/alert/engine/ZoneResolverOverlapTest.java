@@ -36,6 +36,7 @@ class ZoneResolverOverlapTest {
         RobotMap map = new RobotMap();
         map.setMapId(15L);
         map.setMapVersion("v1");
+        map.setRobotMapKey("home");
         when(activeMaps.find(10L)).thenReturn(Optional.of(map));
 
         Zone large = zone(1L, "Phòng khách",

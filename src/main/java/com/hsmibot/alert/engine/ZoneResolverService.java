@@ -62,50 +62,63 @@ public class ZoneResolverService {
         }
 
         RobotMap map = activeMaps.find(houseId).orElse(null);
-        Long mapId = map != null ? map.getMapId() : pose.mapId();
-        String mapVersion = map != null ? map.getMapVersion() : null;
-        if (mapId == null) {
-            return new LocationResolution(null, null, null, null,
-                    bd(pose.x()), bd(pose.y()), bd(pose.yaw()), pose.at(),
-                    "UNKNOWN", "MAP_UNKNOWN", fallbackKey);
+        if (map == null || (pose.mapId() != null && !pose.mapId().equals(map.getMapId()))
+                || (pose.mapKey() != null && !pose.mapKey().equals(map.getRobotMapKey()))) {
+            return LocationResolution.unknown(fallbackKey);
         }
+        return resolveOnMap(map, houseId, robotId, pose.x(), pose.y(), pose.yaw(), pose.at(), null);
+    }
 
-        Zone hit = findZone(mapId, pose.x(), pose.y());
+    LocationResolution resolveOnMap(RobotMap map, Long houseId, Long robotId, double x, double y, double yaw, Instant at,
+                                    String source) {
+        Long mapId = map.getMapId();
+        String mapVersion = map.getMapVersion();
+
+        Zone hit = findZone(mapId, x, y);
         if (hit != null) {
             String key = "fire:" + houseId + ":" + robotId + ":zone:" + hit.getZoneId();
             return new LocationResolution(mapId, mapVersion, hit, hit.getZoneName(),
-                    bd(pose.x()), bd(pose.y()), bd(pose.yaw()), pose.at(),
-                    "RESOLVED", "POSE_ZONE", key);
+                    bd(x), bd(y), bd(yaw), at,
+                    "RESOLVED", source == null ? "POSE_ZONE" : source, key);
         }
 
         // Outside all zones: keep coordinates; correlate by spatial bucket.
         double bucket = Math.max(0.5, settings.getCorrelationDistanceM());
-        long bx = Math.round(pose.x() / bucket);
-        long by = Math.round(pose.y() / bucket);
+        long bx = Math.round(x / bucket);
+        long by = Math.round(y / bucket);
         String key = "fire:" + houseId + ":" + robotId + ":pose:" + mapId + ":" + bx + ":" + by;
         return new LocationResolution(mapId, mapVersion, null, null,
-                bd(pose.x()), bd(pose.y()), bd(pose.yaw()), pose.at(),
-                "UNNAMED", "POSE_OUTSIDE_ZONE", key);
+                bd(x), bd(y), bd(yaw), at,
+                "UNNAMED", source == null ? "POSE_OUTSIDE_ZONE" : source, key);
     }
 
     private Zone findZone(Long mapId, double x, double y) {
+        return containingZone(mapId, factory.createPoint(new Coordinate(x, y)));
+    }
+
+    Zone routeZone(Long mapId, List<com.hsmibot.robot.service.RobotTelemetryService.PlanPoint> points) {
+        if (points.size() < 2) return null;
+        return containingZone(mapId, factory.createLineString(points.stream()
+                .map(p -> new Coordinate(p.x(), p.y())).toArray(Coordinate[]::new)));
+    }
+
+    private Zone containingZone(Long mapId, org.locationtech.jts.geom.Geometry path) {
         List<Zone> candidates = zones.findByMapMapIdOrderByZoneId(mapId).stream()
                 .filter(z -> z.getStatus() == null || "ACTIVE".equalsIgnoreCase(z.getStatus()))
                 .toList();
-        org.locationtech.jts.geom.Point point = factory.createPoint(new Coordinate(x, y));
         return candidates.stream()
-                .map(z -> new ZoneArea(z, areaContaining(z, point)))
+                .map(z -> new ZoneArea(z, areaContaining(z, path)))
                 .filter(z -> z.area() > 0)
                 .min(Comparator.comparingDouble(ZoneArea::area).thenComparingLong(z -> z.zone().getZoneId()))
                 .map(ZoneArea::zone)
                 .orElse(null);
     }
 
-    private double areaContaining(Zone zone, org.locationtech.jts.geom.Point point) {
+    private double areaContaining(Zone zone, org.locationtech.jts.geom.Geometry path) {
         try {
             List<Point> points = Arrays.asList(json.readValue(zone.getBoundaryData(), Point[].class));
             var polygon = geometry.polygon(points);
-            if (polygon.covers(point)) return polygon.getArea();
+            if (polygon.covers(path)) return polygon.getArea();
         } catch (Exception e) {
             log.debug("Zone {} polygon skipped: {}", zone.getZoneId(), e.toString());
         }

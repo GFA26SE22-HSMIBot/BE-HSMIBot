@@ -421,7 +421,9 @@ public class MqttContract {
     /** OPERATION_ACK from {prefix}/operation-acks; the caller matches requestId and operation to its own request. */
     public JsonNode operationAck(byte[] payload) {
         var n = strict(payload);
-        if (!n.isObject() || !n.propertyNames().equals(OPERATION_ACK)
+        var fields = new java.util.HashSet<>(n.propertyNames());
+        fields.remove("result");
+        if (!n.isObject() || !fields.equals(OPERATION_ACK)
                 || !n.path("schemaVersion").isIntegralNumber() || !n.path("schemaVersion").canConvertToInt() || n.path("schemaVersion").asInt() != 2
                 || !"OPERATION_ACK".equals(n.path("type").asText()) || !n.path("type").isTextual()
                 || !ROBOT.equals(n.path("robotId").asText()) || !n.path("robotId").isTextual()
@@ -430,6 +432,22 @@ public class MqttContract {
                 || !n.path("status").isTextual() || !n.path("status").asText().matches("[A-Z0-9_]{1,80}")
                 || !n.path("observedAt").isTextual()) throw invalid();
         try { java.time.Instant.parse(n.path("observedAt").asText()); } catch (Exception e) { throw invalid(); }
+        boolean alertResult = "ALERT_LOCATION_RESOLVED".equals(n.path("status").asText());
+        if (alertResult != n.has("result")) throw invalid();
+        if (alertResult) {
+            var result = n.path("result");
+            if (!"AUTO_LOCALIZE".equals(n.path("operation").asText()) || !n.path("accepted").asBoolean()
+                    || !result.isObject()
+                    || !result.propertyNames().equals(Set.of("mapKey","mapSha256","x","y","yaw","source","localizedAt"))
+                    || !result.path("mapKey").isTextual() || !result.path("mapKey").asText().matches(MAP_STEM)
+                    || !result.path("mapSha256").isTextual() || !result.path("mapSha256").asText().matches(SHA256)
+                    || !number(result.path("x"), -1000, 1000, false)
+                    || !number(result.path("y"), -1000, 1000, false)
+                    || !number(result.path("yaw"), -Math.PI, Math.PI, false)
+                    || !text(result.path("source"), Set.of("AMCL","SCAN_MATCHING"))
+                    || !result.path("localizedAt").isTextual()) throw invalid();
+            try { java.time.Instant.parse(result.path("localizedAt").asText()); } catch (Exception e) { throw invalid(); }
+        }
         return n;
     }
     private static boolean text(JsonNode v, Set<String> allowed) {

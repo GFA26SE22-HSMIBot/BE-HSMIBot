@@ -19,10 +19,11 @@ class PoseHistoryServiceTest {
         history.record(1L, new PoseHistoryService.PoseSample(t0, 15L, "home", 2.4, 3.7, 1.2, true));
         history.record(1L, new PoseHistoryService.PoseSample(t1, 15L, "home", 5.0, 1.0, 0.0, true));
 
-        var pose = history.nearest(1L, t0.plusMillis(200));
+        var pose = history.nearest(1L, t1.minusMillis(200));
         assertThat(pose).isPresent();
         assertThat(pose.get().x()).isEqualTo(2.4);
         assertThat(pose.get().y()).isEqualTo(3.7);
+        assertThat(history.nearest(1L, t0.minusMillis(100))).isEmpty();
     }
 
     @Test

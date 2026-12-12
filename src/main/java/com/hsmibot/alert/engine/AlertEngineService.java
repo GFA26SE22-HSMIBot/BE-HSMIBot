@@ -39,6 +39,9 @@ public class AlertEngineService {
     private final ZoneResolverService zones;
     private final RobotRepository robots;
     private final HouseRealtimePublisher realtime;
+    private final com.hsmibot.workflow.mqtt.MqttSettings mqtt;
+    private final com.hsmibot.mission.repository.MissionRepository missions;
+    private final MissionAlertLocation missionLocation;
     @org.springframework.beans.factory.annotation.Value("${app.fire.live.incident-correlation-window:PT10M}")
     private java.time.Duration liveFireWindow = java.time.Duration.ofMinutes(10);
 
@@ -46,7 +49,8 @@ public class AlertEngineService {
                               AlertObservationRepository observations, AlertSeverityHistoryRepository history,
                               AlertDistributionService distribution, PoseHistoryService poses,
                               ZoneResolverService zones, RobotRepository robots,
-                              HouseRealtimePublisher realtime) {
+                              HouseRealtimePublisher realtime, com.hsmibot.workflow.mqtt.MqttSettings mqtt,
+                              com.hsmibot.mission.repository.MissionRepository missions, MissionAlertLocation missionLocation) {
         this.settings = settings;
         this.alerts = alerts;
         this.observations = observations;
@@ -56,6 +60,9 @@ public class AlertEngineService {
         this.zones = zones;
         this.robots = robots;
         this.realtime = realtime;
+        this.mqtt = mqtt;
+        this.missions = missions;
+        this.missionLocation = missionLocation;
     }
 
     public boolean enabled() {
@@ -320,6 +327,32 @@ public class AlertEngineService {
         applyLocation(alert, location, observation);
         alert.setCategory(observation.category().name());
         alert.setRobotId(robot.getRobotId());
+        if (!"UNKNOWN".equals(location.locationStatus())) return;
+        var mission = missions.findFirstByRobotRobotIdAndStatusInOrderByCreatedAtAscMissionIdAsc(robot.getRobotId(),
+                com.hsmibot.mission.execution.MissionExecutionService.EXECUTING).orElse(null);
+        if (mission != null) {
+            var zone = missionLocation.estimate(mission, robot.getHouse().getHouseId(), observation.observedAt());
+            if (zone != null) {
+                alert.setZone(zone);
+                alert.setZoneNameSnapshot(zone.getZoneName());
+                alert.setMapId(zone.getMap().getMapId());
+                alert.setMapVersion(zone.getMap().getMapVersion());
+                alert.setLocationStatus("ESTIMATED");
+                alert.setLocationSource("MISSION_ESTIMATE");
+                alert.setPositionX(null);
+                alert.setPositionY(null);
+                alert.setRobotYaw(null);
+                alert.setPoseTimestamp(null);
+            }
+        } else if (mqtt.isEnabled()
+                && java.util.Objects.equals(mqtt.getRobotDatabaseId(), robot.getRobotId())
+                && !observation.observedAt().isBefore(Instant.now().minus(AlertLocationCoordinator.EVENT_WINDOW))) {
+            alert.setLocationStatus("PENDING");
+            alert.setPositionX(null);
+            alert.setPositionY(null);
+            alert.setRobotYaw(null);
+            alert.setPoseTimestamp(null);
+        }
     }
 
     private void applyLocation(Alert alert, LocationResolution location, AlertObservation obs) {

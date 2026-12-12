@@ -88,6 +88,24 @@ class LocalizationServiceTest {
   verify(realtime).operationAck(HOUSE,ROBOT,a,"CONFIRM_LOCALIZATION",true,"LOCALIZATION_CONFIRMED",Instant.parse("2026-11-10T12:00:00.300Z"));
   verify(realtime).operationAck(eq(HOUSE),eq(ROBOT),eq(b),eq("CONFIRM_LOCALIZATION"),eq(false),eq("LOCALIZATION_UNCERTAIN"),any());
  }
+ @Test void alertLocalizationRequiresAResultAndKeepsItOnTheMatchingRequest(){
+  var alert=service.locateAlert(HOUSE,ROBOT,now.minusSeconds(1));
+  var manual=service.autoLocalize(ACCOUNT,HOUSE,ROBOT);
+  service.acceptAck(ack(alert.requestId(),"AUTO_LOCALIZE",true,"AUTO_LOCALIZE_PUBLISHED"),false,1);
+  assertThat(status(alert.requestId())).isEqualTo("SENT");
+  for (var request : List.of(alert, manual)) {
+   var payload=(tools.jackson.databind.node.ObjectNode) json.readTree(
+     ack(request.requestId(),"AUTO_LOCALIZE",true,"ALERT_LOCATION_RESOLVED"));
+   payload.putObject("result").put("mapKey","home").put("mapSha256","a".repeat(64))
+     .put("x",1.5).put("y",2.0).put("yaw",0.2).put("source","SCAN_MATCHING")
+     .put("localizedAt","2026-11-10T12:00:00.200Z");
+   service.acceptAck(payload.toString().getBytes(),false,1);
+  }
+  assertThat(status(alert.requestId())).isEqualTo("ACCEPTED");
+  assertThat(service.alertLocationResult(alert.requestId())).hasValueSatisfying(
+    result -> assertThat(result.path("source").asText()).isEqualTo("SCAN_MATCHING"));
+  assertThat(status(manual.requestId())).isEqualTo("SENT");
+ }
  @Test void unknownMismatchedMalformedRetainedAndRepeatedAcksChangeNothing(){
   var id=confirm();
   service.acceptAck(ack(UUID.randomUUID().toString(),"CONFIRM_LOCALIZATION",true,"LOCALIZATION_CONFIRMED"),false,1);
