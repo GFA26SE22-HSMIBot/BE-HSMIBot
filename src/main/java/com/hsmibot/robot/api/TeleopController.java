@@ -96,7 +96,7 @@ public class TeleopController {
         // Apply the same OWNER/Robot scope check as the preflight before exposing a Mission
         // or accepting even a declined cancellation decision.
         missionService.activeTeleopMission(accountId, houseId, robotId);
-        var current = missionService.get(accountId, request.missionId());
+        var current = missionService.getForControl(accountId, request.missionId());
         if (!houseId.equals(current.houseId()) || !robotId.equals(current.robotId())) {
             return ApiResponse.of(new ControlPreflight("CANCELLATION_FAILED", current,
                     "Nhiệm vụ không thuộc Robot đã chọn; chưa chuyển sang điều khiển tay."));

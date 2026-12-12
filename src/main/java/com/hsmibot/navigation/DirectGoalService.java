@@ -3,6 +3,7 @@ package com.hsmibot.navigation;
 import com.hsmibot.account.entity.Account;
 import com.hsmibot.house.entity.House;
 import com.hsmibot.house.service.HouseAccess;
+import com.hsmibot.house.service.HousePolicyService;
 import com.hsmibot.mission.entity.Mission;
 import com.hsmibot.mission.execution.MissionExecutionService;
 import com.hsmibot.mission.repository.*;
@@ -34,15 +35,15 @@ public class DirectGoalService {
  public static final String TRIGGER="DIRECT_GOAL";
  private static final List<String> BUSY=java.util.stream.Stream.concat(java.util.stream.Stream.of("QUEUED"),MissionExecutionService.EXECUTING.stream()).toList();
  private static final java.util.regex.Pattern CODE=java.util.regex.Pattern.compile("[A-Z0-9_]{1,80}");
- private final HouseAccess access; private final MissionRepository missions; private final MissionStepRepository missionSteps;
+ private final HouseAccess access; private final HousePolicyService policies; private final MissionRepository missions; private final MissionStepRepository missionSteps;
  private final RobotRepository robots; private final WorkflowRepository workflows; private final WorkflowTaskRepository tasks;
  private final TaskStepRepository steps; private final MissionExecutionService execution; private final TeleopService teleop;
  private final MapGoalValidator goals; private final MqttSettings mqtt; private final JsonMapper json; private final Clock clock;
  private final TransactionTemplate reads; private final RobotModeGuard modes;
- public DirectGoalService(HouseAccess access,MissionRepository missions,MissionStepRepository missionSteps,RobotRepository robots,
+ public DirectGoalService(HouseAccess access,HousePolicyService policies,MissionRepository missions,MissionStepRepository missionSteps,RobotRepository robots,
    WorkflowRepository workflows,WorkflowTaskRepository tasks,TaskStepRepository steps,MissionExecutionService execution,
    TeleopService teleop,MapGoalValidator goals,MqttSettings mqtt,JsonMapper json,Clock clock,PlatformTransactionManager tm,RobotModeGuard modes){
-  this.access=access;this.modes=modes;this.missions=missions;this.missionSteps=missionSteps;this.robots=robots;this.workflows=workflows;this.tasks=tasks;
+  this.access=access;this.policies=policies;this.modes=modes;this.missions=missions;this.missionSteps=missionSteps;this.robots=robots;this.workflows=workflows;this.tasks=tasks;
   this.steps=steps;this.execution=execution;this.teleop=teleop;this.goals=goals;this.mqtt=mqtt;this.json=json;this.clock=clock;
   reads=new TransactionTemplate(tm);reads.setReadOnly(true);
  }
@@ -50,6 +51,7 @@ public class DirectGoalService {
  /** Lock order House -> Robot -> Mission (start) -> Command, the same as Mission creation and start. */
  @Transactional public DirectGoalView create(Long accountId,Long houseId,Long robotId,DirectGoalRequest req,String requestKey){
   access.lock(houseId);var member=access.member(accountId,houseId);
+  policies.require(accountId,houseId,HousePolicyService.Permission.MISSION_RUN);
   var robot=robots.findByRobotIdAndHouseHouseId(robotId,houseId).orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
   robots.lock(robotId).orElseThrow();
   if(requestKey!=null&&!requestKey.matches("[A-Za-z0-9_.:-]{1,128}"))throw error(400,"INVALID_REQUEST","Idempotency-Key không hợp lệ.");
@@ -93,7 +95,7 @@ public class DirectGoalService {
  }
  /** Same rules as Mission cancel: MEMBER only its own goal; a dispatched goal waits for the Robot's terminal result. */
  public DirectGoalView cancel(Long accountId,Long houseId,Long robotId,Long missionId,String reason){
-  reads.executeWithoutResult(s->{access.member(accountId,houseId);robot(houseId,robotId);find(houseId,robotId,missionId);});
+  reads.executeWithoutResult(s->{access.member(accountId,houseId);policies.require(accountId,houseId,HousePolicyService.Permission.MISSION_RUN);robot(houseId,robotId);find(houseId,robotId,missionId);});
   execution.cancel(accountId,missionId,reason);
   return reads.execute(s->view(find(houseId,robotId,missionId)));
  }

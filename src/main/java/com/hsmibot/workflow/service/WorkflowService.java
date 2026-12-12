@@ -25,7 +25,7 @@ public class WorkflowService {
  private static final Set<String> SCOPES=Set.of("GLOBAL","TASK_LOCAL");
  private final StepCapabilityRegistry capabilities;
  private final com.hsmibot.mission.execution.StepHandlerRegistry handlers;
- private final HouseAccess access; private final WorkflowRepository workflows; private final WorkflowTaskRepository tasks;
+ private final HouseAccess access; private final com.hsmibot.house.service.HousePolicyService policies; private final WorkflowRepository workflows; private final WorkflowTaskRepository tasks;
  private final TaskStepRepository steps; private final MapRepository maps; private final EndpointRepository endpoints;
  private final ZoneRepository zones; private final JsonMapper json; private final Clock clock; private final JdbcTemplate jdbc;
  private final com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints;
@@ -34,16 +34,30 @@ public class WorkflowService {
  public WorkflowService(HouseAccess access,WorkflowRepository workflows,WorkflowTaskRepository tasks,
    TaskStepRepository steps,MapRepository maps,EndpointRepository endpoints,ZoneRepository zones,
    JsonMapper json,Clock clock,JdbcTemplate jdbc,StepCapabilityRegistry capabilities,com.hsmibot.mission.execution.StepHandlerRegistry handlers,
-   com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints,com.hsmibot.mapping.service.KeepOutLookup keepOut,com.hsmibot.mapping.service.ActiveMaps activeMaps){this.activeMaps=activeMaps;this.zoneEndpoints=zoneEndpoints;this.keepOut=keepOut;this.capabilities=capabilities;this.handlers=handlers;this.access=access;this.workflows=workflows;this.tasks=tasks;this.steps=steps;
+   com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints,com.hsmibot.mapping.service.KeepOutLookup keepOut,com.hsmibot.mapping.service.ActiveMaps activeMaps){
+   this(access,null,workflows,tasks,steps,maps,endpoints,zones,json,clock,jdbc,capabilities,handlers,zoneEndpoints,keepOut,activeMaps);
+ }
+ @org.springframework.beans.factory.annotation.Autowired
+ public WorkflowService(HouseAccess access,com.hsmibot.house.service.HousePolicyService policies,WorkflowRepository workflows,WorkflowTaskRepository tasks,
+   TaskStepRepository steps,MapRepository maps,EndpointRepository endpoints,ZoneRepository zones,
+   JsonMapper json,Clock clock,JdbcTemplate jdbc,StepCapabilityRegistry capabilities,com.hsmibot.mission.execution.StepHandlerRegistry handlers,
+   com.hsmibot.mapping.service.ZoneEndpointResolver zoneEndpoints,com.hsmibot.mapping.service.KeepOutLookup keepOut,com.hsmibot.mapping.service.ActiveMaps activeMaps){this.policies=policies;this.activeMaps=activeMaps;this.zoneEndpoints=zoneEndpoints;this.keepOut=keepOut;this.capabilities=capabilities;this.handlers=handlers;this.access=access;this.workflows=workflows;this.tasks=tasks;this.steps=steps;
    this.maps=maps;this.endpoints=endpoints;this.zones=zones;this.json=json;this.clock=clock;this.jdbc=jdbc;}
 
+ private HouseMember requireWorkflowManager(Long accountId,Long houseId){
+   if(policies==null)return access.owner(accountId,houseId);
+   var member=access.member(accountId,houseId);
+   policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.WORKFLOW_MANAGE);
+   return member;
+ }
+
  @Transactional public WorkflowView create(Long accountId,Long houseId,WorkflowWrite body){
-   var owner=access.owner(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
+   var owner=requireWorkflowManager(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
    w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setStatus(WorkflowStatus.DRAFT);w.setCreatedBy(owner.getAccount());
    w.setCreatedAt(now);write(w,body);bindMap(w,body.mapId());return view(workflows.saveAndFlush(w),true);
  }
  @Transactional public WorkflowView createComposite(Long accountId,Long houseId,WorkflowCompositeWrite body){
-   var owner=access.owner(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
+   var owner=requireWorkflowManager(accountId,houseId);var now=now();var w=new Workflow();w.setHouse(owner.getHouse());
    w.setWorkflowKey(UUID.randomUUID());w.setVersionNo(1);w.setStatus(WorkflowStatus.DRAFT);w.setCreatedBy(owner.getAccount());
    w.setCreatedAt(now);w.setWorkflowName(body.name());w.setDescription(body.description());
    w.setTemplate(Boolean.TRUE.equals(body.template()));
@@ -77,7 +91,7 @@ public class WorkflowService {
    return view(w,true);
  }
  @Transactional public WorkflowView updateComposite(Long accountId,Long houseId,Long workflowId,WorkflowCompositeWrite body){
-   access.owner(accountId,houseId);var now=now();var w=editable(houseId,workflowId);
+   requireWorkflowManager(accountId,houseId);var now=now();var w=editable(houseId,workflowId);
    w.setWorkflowName(body.name());w.setDescription(body.description());
    if(body.variableContract()!=null) w.setVariableContract(normalize(read(body.variableContract()),32768,"variableContract"));
    w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now);w=workflows.saveAndFlush(w);
@@ -117,52 +131,54 @@ public class WorkflowService {
  }
  @Transactional(readOnly=true) public PageView<WorkflowView> list(Long accountId,Long houseId,WorkflowStatus status,int page,int size){
    var member=access.member(accountId,houseId);var pageable=HouseAccess.page(page,size);
-   if(member.getRole()!=MemberRole.OWNER){ if(status!=null&&status!=WorkflowStatus.ACTIVE) throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");status=WorkflowStatus.ACTIVE; }
-   Page<Workflow> result=member.getRole()==MemberRole.MEMBER?workflows.memberVisible(houseId,pageable):status==null?workflows.userVisible(houseId,pageable):workflows.userVisible(houseId,status,pageable);
+   boolean canManage=member.getRole()==MemberRole.OWNER||(policies!=null&&policies.hasPermission(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.WORKFLOW_MANAGE));
+   if(!canManage){ if(status!=null&&status!=WorkflowStatus.ACTIVE) throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");status=WorkflowStatus.ACTIVE; }
+   Page<Workflow> result=!canManage?workflows.memberVisible(houseId,pageable):status==null?workflows.userVisible(houseId,pageable):workflows.userVisible(houseId,status,pageable);
    var items=result.getContent().stream().map(w->view(w,false)).toList();return new PageView<>(items,page,size,result.getTotalElements(),result.getTotalPages());
  }
  @Transactional(readOnly=true) public WorkflowView get(Long accountId,Long houseId,Long workflowId){
    var member=access.member(accountId,houseId);var w=find(houseId,workflowId);
-   if(member.getRole()!=MemberRole.OWNER&&(w.getStatus()!=WorkflowStatus.ACTIVE||!workflows.memberCanRead(houseId,workflowId)))throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");
+   boolean canManage=member.getRole()==MemberRole.OWNER||(policies!=null&&policies.hasPermission(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.WORKFLOW_MANAGE));
+   if(!canManage&&(w.getStatus()!=WorkflowStatus.ACTIVE||!workflows.memberCanRead(houseId,workflowId)))throw error(403,"WORKFLOW_ACCESS_DENIED","Thành viên chỉ được xem workflow đang hoạt động.");
    return view(w,true);
  }
  @Transactional public WorkflowView update(Long accountId,Long houseId,Long workflowId,WorkflowWrite body){
-   access.owner(accountId,houseId);var w=editable(houseId,workflowId);write(w,body);bindMap(w,body.mapId());w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);
+   requireWorkflowManager(accountId,houseId);var w=editable(houseId,workflowId);write(w,body);bindMap(w,body.mapId());w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);
  }
  @Transactional public Deleted delete(Long accountId,Long houseId,Long workflowId){
-   access.owner(accountId,houseId);var w=editable(houseId,workflowId);
+   requireWorkflowManager(accountId,houseId);var w=editable(houseId,workflowId);
    long uses=jdbc.queryForObject("select count(*) from mission where workflow_id=?",Long.class,workflowId);
    if(uses>0||workflows.existsByPreviousWorkflowWorkflowId(workflowId))throw error(409,"WORKFLOW_IN_USE","Workflow đã được sử dụng hoặc có version kế tiếp.");
    workflows.delete(w);return new Deleted(workflowId);
  }
  @Transactional public TaskView addTask(Long accountId,Long houseId,Long workflowId,TaskWrite body){
-   access.owner(accountId,houseId);var w=editable(houseId,workflowId);var t=new WorkflowTask();t.setWorkflow(w);
+   requireWorkflowManager(accountId,houseId);var w=editable(houseId,workflowId);var t=new WorkflowTask();t.setWorkflow(w);
    t.setSequenceNo((int)tasks.countByWorkflowWorkflowId(workflowId)+1);t.setCreatedAt(now());write(t,body);return task(tasks.saveAndFlush(t),true);
  }
  @Transactional public TaskView updateTask(Long accountId,Long houseId,Long workflowId,Long taskId,TaskWrite body){
-   access.owner(accountId,houseId);editable(houseId,workflowId);var t=task(workflowId,taskId);write(t,body);t.setUpdatedAt(now());return task(tasks.saveAndFlush(t),true);
+   requireWorkflowManager(accountId,houseId);editable(houseId,workflowId);var t=task(workflowId,taskId);write(t,body);t.setUpdatedAt(now());return task(tasks.saveAndFlush(t),true);
  }
  @Transactional public Deleted deleteTask(Long accountId,Long houseId,Long workflowId,Long taskId){
-   access.owner(accountId,houseId);editable(houseId,workflowId);var t=task(workflowId,taskId);tasks.delete(t);compactTasks(workflowId);return new Deleted(taskId);
+   requireWorkflowManager(accountId,houseId);editable(houseId,workflowId);var t=task(workflowId,taskId);tasks.delete(t);compactTasks(workflowId);return new Deleted(taskId);
  }
  @Transactional public StepView addStep(Long accountId,Long houseId,Long workflowId,Long taskId,StepWrite body){
-   access.owner(accountId,houseId);editable(houseId,workflowId);var t=task(workflowId,taskId);var s=new TaskStep();s.setWorkflowTask(t);
+   requireWorkflowManager(accountId,houseId);editable(houseId,workflowId);var t=task(workflowId,taskId);var s=new TaskStep();s.setWorkflowTask(t);
    s.setSequenceNo((int)steps.countByWorkflowTaskWorkflowTaskId(taskId)+1);s.setCreatedAt(now());write(s,body);return step(steps.saveAndFlush(s));
  }
  @Transactional public StepView updateStep(Long accountId,Long houseId,Long workflowId,Long taskId,Long stepId,StepWrite body){
-   access.owner(accountId,houseId);editable(houseId,workflowId);task(workflowId,taskId);var s=step(taskId,stepId);write(s,body);s.setUpdatedAt(now());return step(steps.saveAndFlush(s));
+   requireWorkflowManager(accountId,houseId);editable(houseId,workflowId);task(workflowId,taskId);var s=step(taskId,stepId);write(s,body);s.setUpdatedAt(now());return step(steps.saveAndFlush(s));
  }
  @Transactional public Deleted deleteStep(Long accountId,Long houseId,Long workflowId,Long taskId,Long stepId){
-   access.owner(accountId,houseId);editable(houseId,workflowId);task(workflowId,taskId);steps.delete(step(taskId,stepId));compactSteps(taskId);return new Deleted(stepId);
+   requireWorkflowManager(accountId,houseId);editable(houseId,workflowId);task(workflowId,taskId);steps.delete(step(taskId,stepId));compactSteps(taskId);return new Deleted(stepId);
  }
  @Transactional public WorkflowView reorderTasks(Long accountId,Long houseId,Long workflowId,OrderWrite order){
-   access.owner(accountId,houseId);editable(houseId,workflowId);var list=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(workflowId);reorder(order.ids(),list,WorkflowTask::getWorkflowTaskId,WorkflowTask::setSequenceNo,tasks::saveAllAndFlush);return view(find(houseId,workflowId),true);
+   requireWorkflowManager(accountId,houseId);editable(houseId,workflowId);var list=tasks.findByWorkflowWorkflowIdOrderBySequenceNo(workflowId);reorder(order.ids(),list,WorkflowTask::getWorkflowTaskId,WorkflowTask::setSequenceNo,tasks::saveAllAndFlush);return view(find(houseId,workflowId),true);
  }
  @Transactional public WorkflowView reorderSteps(Long accountId,Long houseId,Long workflowId,Long taskId,OrderWrite order){
-   access.owner(accountId,houseId);editable(houseId,workflowId);task(workflowId,taskId);var list=steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(taskId);reorder(order.ids(),list,TaskStep::getTaskStepId,TaskStep::setSequenceNo,steps::saveAllAndFlush);return view(find(houseId,workflowId),true);
+   requireWorkflowManager(accountId,houseId);editable(houseId,workflowId);task(workflowId,taskId);var list=steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(taskId);reorder(order.ids(),list,TaskStep::getTaskStepId,TaskStep::setSequenceNo,steps::saveAllAndFlush);return view(find(houseId,workflowId),true);
  }
  @Transactional public WorkflowView newVersion(Long accountId,Long houseId,Long workflowId){
-   var owner=access.owner(accountId,houseId);var source=find(houseId,workflowId);
+   var owner=requireWorkflowManager(accountId,houseId);var source=find(houseId,workflowId);
    if(source.getStatus()==WorkflowStatus.DRAFT||source.getStatus()==WorkflowStatus.ARCHIVED)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ tạo version từ ACTIVE hoặc INACTIVE.");
    var lineage=workflows.lockLineage(houseId,source.getWorkflowKey());int next=lineage.stream().mapToInt(Workflow::getVersionNo).max().orElse(0)+1;
    var copy=new Workflow();copy.setHouse(source.getHouse());copy.setWorkflowKey(source.getWorkflowKey());copy.setVersionNo(next);copy.setPreviousWorkflow(source);
@@ -174,17 +190,17 @@ public class WorkflowService {
    for(var nt:tasks.findByWorkflowWorkflowIdOrderBySequenceNo(copy.getWorkflowId()))for(var ns:steps.findByWorkflowTaskWorkflowTaskIdOrderBySequenceNo(nt.getWorkflowTaskId())){ns.setInputContract(remap(ns.getInputContract(),idMap));steps.save(ns);}steps.flush();
    return view(copy,true);
  }
- @Transactional(readOnly=true) public ValidationView validate(Long accountId,Long houseId,Long workflowId){access.owner(accountId,houseId);return validation(find(houseId,workflowId));}
+ @Transactional(readOnly=true) public ValidationView validate(Long accountId,Long houseId,Long workflowId){requireWorkflowManager(accountId,houseId);return validation(find(houseId,workflowId));}
  @Transactional public WorkflowView activate(Long accountId,Long houseId,Long workflowId){
-   access.owner(accountId,houseId);var target=find(houseId,workflowId);var lineage=workflows.lockLineage(houseId,target.getWorkflowKey());
+   requireWorkflowManager(accountId,houseId);var target=find(houseId,workflowId);var lineage=workflows.lockLineage(houseId,target.getWorkflowKey());
    target=lineage.stream().filter(w->w.getWorkflowId().equals(workflowId)).findFirst().orElseThrow();
    if(target.getStatus()!=WorkflowStatus.DRAFT)throw error(409,"WORKFLOW_NOT_EDITABLE","Chỉ DRAFT được kích hoạt.");bindMap(target,null);var result=validation(target);
    if(!result.valid())throw error(409,"WORKFLOW_VALIDATION_FAILED",result.issues().getFirst().message());
    for(var w:lineage)if(w.getStatus()==WorkflowStatus.ACTIVE){w.setStatus(WorkflowStatus.INACTIVE);w.setUpdatedAt(now());w.setUpdatedBy(access.account(accountId));workflows.saveAndFlush(w);}
    target.setStatus(WorkflowStatus.ACTIVE);target.setUpdatedAt(now());target.setUpdatedBy(access.account(accountId));return view(workflows.saveAndFlush(target),true);
  }
- @Transactional public WorkflowView deactivate(Long accountId,Long houseId,Long workflowId){access.owner(accountId,houseId);var w=locked(houseId,workflowId);if(w.getStatus()!=WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ ACTIVE được vô hiệu hóa.");w.setStatus(WorkflowStatus.INACTIVE);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
- @Transactional public WorkflowView archive(Long accountId,Long houseId,Long workflowId){access.owner(accountId,houseId);var w=locked(houseId,workflowId);if(w.getStatus()!=WorkflowStatus.INACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ INACTIVE được lưu trữ.");w.setStatus(WorkflowStatus.ARCHIVED);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
+ @Transactional public WorkflowView deactivate(Long accountId,Long houseId,Long workflowId){requireWorkflowManager(accountId,houseId);var w=locked(houseId,workflowId);if(w.getStatus()!=WorkflowStatus.ACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ ACTIVE được vô hiệu hóa.");w.setStatus(WorkflowStatus.INACTIVE);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
+ @Transactional public WorkflowView archive(Long accountId,Long houseId,Long workflowId){requireWorkflowManager(accountId,houseId);var w=locked(houseId,workflowId);if(w.getStatus()!=WorkflowStatus.INACTIVE)throw error(409,"WORKFLOW_VERSION_CONFLICT","Chỉ INACTIVE được lưu trữ.");w.setStatus(WorkflowStatus.ARCHIVED);w.setUpdatedBy(access.account(accountId));w.setUpdatedAt(now());return view(workflows.saveAndFlush(w),true);}
  public Capabilities capabilities(){return new Capabilities(Map.of("stepType","NAVIGATE","actions",List.of("MOVE_TO_POINT","PATROL_ZONE","DOCK"),"maxSpeedMps",0.20),List.copyOf(TYPES),List.copyOf(SOURCES),List.copyOf(SCOPES),"1",capabilities.catalog());}
 
  private ValidationView validation(Workflow w){var issues=new ArrayList<ValidationIssue>();RobotMap map=w.getMap()!=null?w.getMap():activeMaps.find(w.getHouse().getHouseId()).orElse(null);if(map==null||!"READY".equals(map.getStatus()))issues.add(issue("map","WORKFLOW_MAP_NOT_FOUND","Workflow cần Map READY (Map gắn với Workflow hoặc Map đang dùng của House)."));

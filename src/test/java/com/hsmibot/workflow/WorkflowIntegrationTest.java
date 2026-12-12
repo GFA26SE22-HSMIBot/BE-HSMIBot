@@ -83,7 +83,7 @@ class WorkflowIntegrationTest {
         assertThat(created.createdByAccountId()).isEqualTo(ownerId);
         assertThat(created.versionNo()).isEqualTo(1);
         assertThat(created.status()).isEqualTo(WorkflowStatus.DRAFT);
-        fails(() -> service.create(memberId, houseId, workflow("Không được phép")), "HOUSE_OWNER_REQUIRED");
+        fails(() -> service.create(memberId, houseId, workflow("Không được phép")), "HOUSE_POLICY_DENIED");
         fails(() -> service.get(memberId, houseId, created.workflowId()), "WORKFLOW_ACCESS_DENIED");
     }
 

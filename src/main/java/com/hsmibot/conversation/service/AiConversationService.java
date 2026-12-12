@@ -11,6 +11,8 @@ import com.hsmibot.conversation.repository.AiConversationMessageRepository;
 import com.hsmibot.conversation.repository.AiConversationRepository;
 import com.hsmibot.house.repository.HouseRepository;
 import com.hsmibot.house.service.HouseAccess;
+import com.hsmibot.house.service.HousePolicyService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +29,7 @@ public class AiConversationService {
     private final AccountRepository accounts;
     private final HouseRepository houses;
     private final HouseAccess access;
+    private final HousePolicyService policies;
     private final JsonMapper json;
 
     public AiConversationService(AiConversationRepository conversations,
@@ -35,11 +38,23 @@ public class AiConversationService {
                                 HouseRepository houses,
                                 HouseAccess access,
                                 JsonMapper json) {
+        this(conversations, messages, accounts, houses, access, null, json);
+    }
+
+    @Autowired
+    public AiConversationService(AiConversationRepository conversations,
+                                AiConversationMessageRepository messages,
+                                AccountRepository accounts,
+                                HouseRepository houses,
+                                HouseAccess access,
+                                HousePolicyService policies,
+                                JsonMapper json) {
         this.conversations = conversations;
         this.messages = messages;
         this.accounts = accounts;
         this.houses = houses;
         this.access = access;
+        this.policies = policies;
         this.json = json;
     }
 
@@ -162,7 +177,11 @@ public class AiConversationService {
             }
             return;
         }
-        access.owner(accountId, houseId);
+        if (policies != null) {
+            policies.require(accountId, houseId, HousePolicyService.Permission.ROBOT_COMMAND);
+        } else {
+            access.owner(accountId, houseId);
+        }
     }
 
     private AiConversation find(Long accountId, Long houseId, Long conversationId) {

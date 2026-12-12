@@ -7,6 +7,7 @@ import com.hsmibot.common.api.ApiException;
 import com.hsmibot.house.entity.House;
 import com.hsmibot.house.repository.HouseRepository;
 import com.hsmibot.house.service.HouseAccess;
+import com.hsmibot.house.service.HousePolicyService;
 import com.hsmibot.mapping.entity.Endpoint;
 import com.hsmibot.mapping.entity.RobotMap;
 import com.hsmibot.mapping.entity.Zone;
@@ -19,6 +20,7 @@ import com.hsmibot.mission.service.MissionService;
 import com.hsmibot.voice.api.VoiceCommandDtos;
 import com.hsmibot.workflow.dto.WorkflowDtos;
 import com.hsmibot.workflow.service.WorkflowService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,10 +41,18 @@ public class VoiceCommandService {
     private final ZoneRepository zones;
     private final MissionService missions;
     private final WorkflowService workflows;
+    private final HousePolicyService policies;
 
     public VoiceCommandService(HouseAccess access, AccountRepository accounts, HouseRepository houses, MapRepository maps,
                                EndpointRepository endpoints, ZoneRepository zones, MissionService missions,
                                WorkflowService workflows) {
+        this(access, accounts, houses, maps, endpoints, zones, missions, workflows, null);
+    }
+
+    @Autowired
+    public VoiceCommandService(HouseAccess access, AccountRepository accounts, HouseRepository houses, MapRepository maps,
+                               EndpointRepository endpoints, ZoneRepository zones, MissionService missions,
+                               WorkflowService workflows, HousePolicyService policies) {
         this.access = access;
         this.accounts = accounts;
         this.houses = houses;
@@ -51,6 +61,7 @@ public class VoiceCommandService {
         this.zones = zones;
         this.missions = missions;
         this.workflows = workflows;
+        this.policies = policies;
     }
 
     @Transactional
@@ -82,7 +93,11 @@ public class VoiceCommandService {
         var account = accounts.findById(accountId).orElseThrow(() -> error(401, "UNAUTHORIZED", "Vui lòng đăng nhập lại."));
         AuthService.requireEligible(account);
         if (account.getSystemRole() != SystemRole.ADMIN) {
-            access.owner(accountId, houseId);
+            if (policies != null) {
+                policies.require(accountId, houseId, HousePolicyService.Permission.ROBOT_COMMAND);
+            } else {
+                access.owner(accountId, houseId);
+            }
         } else {
             House house = houses.findById(houseId).orElseThrow(() -> error(404, "HOUSE_NOT_FOUND", "Không tìm thấy nhà."));
             if (!"ACTIVE".equals(house.getStatus())) throw error(403, "HOUSE_ACCESS_DENIED", "Nhà không hoạt động.");
@@ -423,7 +438,7 @@ public class VoiceCommandService {
             String intent, String targetName, VoiceCommandDtos.ResolvedTarget target) {
         if (!request.prepareOnly()) return null;
         if (request.cancelMissionId() != null) {
-            var current = missions.get(accountId, request.cancelMissionId());
+            var current = missions.getForControl(accountId, request.cancelMissionId());
             if (!houseId.equals(current.houseId()) || !java.util.Objects.equals(request.robotId(), current.robotId())) return response("CANCELLATION_FAILED", intent, target,
                     "Nhiệm vụ cần hủy không thuộc nhà này. Lệnh mới chưa được tiếp tục.", List.of());
             if (request.cancelDeclined()) return new VoiceCommandDtos.Response("CANCELLATION_DECLINED", intent, target,

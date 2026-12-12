@@ -46,6 +46,7 @@ public class MissionService {
     @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req){return create(accountId,houseId,req,null);}
     @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req,String requestKey){
       access.lock(houseId);var member=access.member(accountId,houseId);
+      policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.MISSION_RUN);
       var robot=robots.findByRobotIdAndHouseHouseId(req.robotId(),houseId).orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
       robots.lock(req.robotId()).orElseThrow();
       if(req.workflowId()==null)throw error(400,"WORKFLOW_REQUIRED","Mỗi Mission cần workflowId thuộc House.");
@@ -82,10 +83,10 @@ public class MissionService {
 
     public record VoiceRobotOption(Long id, String label) {}
 
-    /** Current non-terminal activity for an OWNER voice-command preflight. */
+    /** Current non-terminal activity for a voice-command preflight. */
     @Transactional(readOnly=true)
     public java.util.Optional<MissionDtos.View> activeVoiceMission(Long accountId, Long houseId, Long robotId) {
-      access.owner(accountId, houseId);
+      policies.require(accountId, houseId, com.hsmibot.house.service.HousePolicyService.Permission.ROBOT_COMMAND);
       robots.findByRobotIdAndHouseHouseId(robotId, houseId).orElseThrow(() -> error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
       return activeMission(robotId, houseId);
     }
@@ -93,7 +94,7 @@ public class MissionService {
     /** Current activity preflight for manual Teleop; membership matches Teleop admission. */
     @Transactional(readOnly=true)
     public java.util.Optional<MissionDtos.View> activeTeleopMission(Long accountId, Long houseId, Long robotId) {
-      access.member(accountId, houseId);
+      policies.require(accountId, houseId, com.hsmibot.house.service.HousePolicyService.Permission.TELEOP);
       robots.findByRobotIdAndHouseHouseId(robotId, houseId).orElseThrow(() -> error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
       return activeMission(robotId, houseId);
     }
@@ -122,7 +123,8 @@ public class MissionService {
       if (targets == null || targets.isEmpty() || targets.size() > 12)
         throw error(400, "VOICE_TARGETS_INVALID", "C\u1EA7n ch\u1ECDn t\u1EEB 1 \u0111\u1EBFn 12 v\u1ECB tr\u00ED.");
       access.lock(houseId);
-      var owner=access.owner(accountId,houseId);
+      var owner=access.member(accountId,houseId);
+      policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.ROBOT_COMMAND);
       Robot robot;
       if(robotId==null){
         var candidates=robots.findByHouseHouseIdOrderByRobotId(houseId);
@@ -215,7 +217,8 @@ public class MissionService {
       if(content==null||content.isBlank()||content.strip().length()>200)
         throw error(400,"VOICE_TTS_CONTENT_INVALID","Nội dung phát phải có từ 1 đến 200 ký tự.");
       access.lock(houseId);
-      var owner=access.owner(accountId,houseId);
+      var owner=access.member(accountId,houseId);
+      policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.ROBOT_COMMAND);
       Robot robot;
       if(robotId==null){
         var candidates=robots.findByHouseHouseIdOrderByRobotId(houseId);
@@ -274,6 +277,8 @@ public class MissionService {
     private Mission getAccessible(Long accountId, Long id) { var m=missions.findWithHouse(id).orElseThrow(()->notFound()); access.member(accountId,m.getRobot().getHouse().getHouseId()); return m; }
     @Transactional(readOnly=true)
     public MissionDtos.View get(Long accountId, Long id) { var m=getAccessible(accountId,id);policies.require(accountId,m.getRobot().getHouse().getHouseId(),com.hsmibot.house.service.HousePolicyService.Permission.HISTORY);return view(m); }
+    @Transactional(readOnly=true)
+    public MissionDtos.View getForControl(Long accountId, Long id) { return view(getAccessible(accountId,id)); }
     public MissionDtos.View transition(Long accountId, Long id, MissionStatus target, String reason) {
         switch(target){
             case RUNNING -> execution.start(accountId,id);

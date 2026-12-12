@@ -2,6 +2,7 @@ package com.hsmibot.schedule.service;
 
 import com.hsmibot.common.api.ApiException;
 import com.hsmibot.house.service.HouseAccess;
+import com.hsmibot.house.service.HousePolicyService;
 import com.hsmibot.mission.repository.MissionRepository;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
@@ -46,6 +47,7 @@ public class ScheduleService {
     private static final Set<String> UNAVAILABLE = Set.of("ROBOT_OFFLINE", "ROBOT_ERROR", "ROBOT_STATUS_UNKNOWN", "ROBOT_MODE_MAPPING");
 
     private final HouseAccess access;
+    private final HousePolicyService policies;
     private final ScheduleRepository schedules;
     private final ScheduleExecutionRepository executions;
     private final MissionRepository missions;
@@ -59,7 +61,7 @@ public class ScheduleService {
     @Transactional
     public View create(Long accountId, Long houseId, Write request) {
         var house = access.lock(houseId);
-        access.owner(accountId, houseId);
+        policies.require(accountId, houseId, HousePolicyService.Permission.WORKFLOW_MANAGE);
         var schedule = new Schedule();
         schedule.setHouse(house);
         schedule.setCreatedByAccountId(accountId);
@@ -208,11 +210,11 @@ public class ScheduleService {
     }
 
     private Schedule lockForOwner(Long accountId, Long houseId, Long id) {
-        access.owner(accountId, houseId);
+        policies.require(accountId, houseId, HousePolicyService.Permission.WORKFLOW_MANAGE);
         // The worker holds the Schedule row while its separate Mission transaction locks the House.
         var schedule = schedules.lockInHouse(houseId, id).orElseThrow(ScheduleService::notFound);
         access.lock(houseId);
-        access.owner(accountId, houseId);
+        policies.require(accountId, houseId, HousePolicyService.Permission.WORKFLOW_MANAGE);
         return schedule;
     }
 

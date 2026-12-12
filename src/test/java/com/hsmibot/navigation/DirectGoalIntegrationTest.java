@@ -5,6 +5,7 @@ import com.hsmibot.account.repository.AccountRepository;
 import com.hsmibot.common.api.ApiException;
 import com.hsmibot.house.entity.*;
 import com.hsmibot.house.repository.*;
+import com.hsmibot.house.service.HousePolicyService;
 import com.hsmibot.mapping.entity.*;
 import com.hsmibot.mapping.repository.*;
 import com.hsmibot.mission.api.MissionDtos;
@@ -45,6 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc @ActiveProfiles("test")
 class DirectGoalIntegrationTest {
  @Autowired AccountRepository accounts; @Autowired HouseRepository houses; @Autowired HouseMemberRepository members;
+ @Autowired HousePolicyService policies;
  @Autowired RobotRepository robots; @Autowired MapRepository maps; @Autowired EndpointRepository endpoints; @Autowired ZoneRepository zones;
  @Autowired WorkflowRepository workflows; @Autowired WorkflowTaskRepository tasks; @Autowired TaskStepRepository definitions;
  @Autowired GatewayCommandRepository commands; @Autowired MissionRepository missionRows;
@@ -179,7 +181,14 @@ class DirectGoalIntegrationTest {
   inbound.accept(settings.results(),result(id,c,false,"NAVIGATION_EXECUTION_TIMEOUT"),false,1,wire);
   var v=view(id);assertThat(v.goalStatus()).isEqualTo("FAILED");assertThat(v.errorCode()).isEqualTo("NAVIGATION_EXECUTION_TIMEOUT");
  }
+ void grantMissionRun(Long accountId){
+  Long mid=members.findByHouseHouseIdAndAccountAccountId(house,accountId).orElseThrow().getHouseMemberId();
+  policies.updateMemberPermissions(owner,house,mid,new HousePolicyService.MemberPermissionUpdate(false,false,false,false,true,false,false,0L));
+ }
+
  @Test void cancelWaitsForTheRobotAndEndsCanceledNeverSucceeded(){
+  assertThatThrownBy(()->goals.create(member,house,robot,goal(1,1,0),null)).satisfies(e->assertThat(code(e)).isEqualTo("HOUSE_POLICY_DENIED"));
+  grantMissionRun(member); grantMissionRun(otherMember);
   var id=goals.create(member,house,robot,goal(1,1,0),null).missionId();var c=command(id);mqtt.prepare(id);
   assertThatThrownBy(()->goals.cancel(otherMember,house,robot,id,null)).satisfies(e->assertThat(code(e)).isEqualTo("MISSION_CONTROL_DENIED"));
   var canceling=goals.cancel(member,house,robot,id,"operator stop");
@@ -191,6 +200,7 @@ class DirectGoalIntegrationTest {
   assertThatThrownBy(()->goals.cancel(owner,house,robot,id,null)).satisfies(e->assertThat(code(e)).isEqualTo("MISSION_INVALID_TRANSITION"));
  }
  @Test void ownerCancelsBeforePublicationLocally() throws Exception{
+  grantMissionRun(member);
   var id=goals.create(member,house,robot,goal(1,1,0),null).missionId();
   mvc.perform(post("/api/houses/"+house+"/robots/"+robot+"/navigation/goals/"+id+"/cancel").with(jwt().jwt(j->j.subject(owner.toString()))))
    .andExpect(status().isOk()).andExpect(jsonPath("$.data.goalStatus").value("CANCELED"));

@@ -26,7 +26,10 @@ public interface AlertRecipientRepository extends JpaRepository<AlertRecipient, 
              "and ar.houseMember.status = com.hsmibot.house.entity.MemberStatus.ACTIVE " +
             "and ar.houseMember.house.status = 'ACTIVE' " +
             "and ar.houseMember.account.systemRole = com.hsmibot.account.entity.SystemRole.USER " +
-            "and (ar.houseMember.role = com.hsmibot.house.entity.MemberRole.OWNER or exists (select p.houseId from HouseAccessPolicy p where p.houseId=ar.houseMember.house.houseId and p.memberHistoryEnabled=true)) " +
+            "and (ar.houseMember.role = com.hsmibot.house.entity.MemberRole.OWNER " +
+            "or exists (select mp.houseMemberId from HouseMemberPermission mp where mp.houseMemberId = ar.houseMember.houseMemberId and mp.historyEnabled = true) " +
+            "or (not exists (select mp2.houseMemberId from HouseMemberPermission mp2 where mp2.houseMemberId = ar.houseMember.houseMemberId) " +
+            "and exists (select p.houseId from HouseAccessPolicy p where p.houseId = ar.houseMember.house.houseId and p.memberHistoryEnabled = true))) " +
             "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
             "and (:status is null or ar.deliveryStatus = :status) " +
             "and (cast(:from as timestamp) is null or coalesce(ar.sentAt, ar.alert.createdAt) >= :from) " +
