@@ -112,10 +112,11 @@ public class RobotTelemetryService {
             @Schema(description="Danh mục map trên Robot (tối đa 32).",example="[\"map_apartment_20261104\",\"home_20261110\"]") List<String> maps,
             @Schema(description="requestId OPERATION gần nhất Mode Manager đã xử lý.",example="3f0c2a8e-6b1d-4c1e-9a55-0d7f1d7f6a01",nullable=true) String lastRequestId,
             @Schema(description="Kết quả cuối: MODE_ACTIVE, MAP_SAVED, MAP_APPLIED, MAP_ROLLED_BACK, START_SAVED hoặc mã lỗi.",example="MAP_SAVED",nullable=true) String lastResult,
+            @Schema(description="Cách lái khi MAPPING: AUTO = Robot tự quét frontier (Teleop tay bị khóa); MANUAL = điều khiển tay. null khi NAVIGATION hoặc Robot cũ.",allowableValues={"AUTO","MANUAL"},example="MANUAL",nullable=true) String driveMode,
             @Schema(description="Tuổi status.json khi robot gửi (ms).",example="800",nullable=true) Integer ageMs,
             @Schema(description="Còn mới: thời gian Backend giữ mẫu + ageMs không vượt cửa sổ online telemetry.",example="true") boolean live) {}
     private record ModeSample(String mode, String state, String activeMap, String activeMapSha256, String previousMap, List<String> maps,
-                              String lastRequestId, String lastResult, int ageMs) {}
+                              String lastRequestId, String lastResult, String driveMode, int ageMs) {}
     @Schema(name="RobotLocalizationCovariance") public record Covariance(
             @Schema(description="Độ lệch chuẩn x (m).",example="0.21") double x,
             @Schema(description="Độ lệch chuẩn y (m).",example="0.18") double y,
@@ -470,10 +471,10 @@ public class RobotTelemetryService {
     private Mode mode(Snapshot s) {
         if (!s.modeReported()) return null;
         var m = s.mode();
-        if (m == null) return new Mode(null, null, null, null, null, List.of(), null, null, null, false);
+        if (m == null) return new Mode(null, null, null, null, null, List.of(), null, null, null, null, false);
         long held = Math.max(0, java.time.Duration.between(s.receivedAt(), Instant.now()).toMillis());
         boolean live = held + m.ageMs() <= settings.getTelemetryOnlineSeconds() * 1000L;
-        return new Mode(m.mode(), m.state(), m.activeMap(), m.activeMapSha256(), m.previousMap(), m.maps(), m.lastRequestId(), m.lastResult(), m.ageMs(), live);
+        return new Mode(m.mode(), m.state(), m.activeMap(), m.activeMapSha256(), m.previousMap(), m.maps(), m.lastRequestId(), m.lastResult(), m.driveMode(), m.ageMs(), live);
     }
 
     /** Freshness uses the Backend receive time plus the robot-reported age, never the robot clock alone. */
@@ -537,7 +538,7 @@ public class RobotTelemetryService {
         var maps = new java.util.ArrayList<String>(m.path("maps").size());
         for (var map : m.path("maps")) maps.add(map.asText());
         return new ModeSample(m.path("mode").asText(), m.path("state").asText(), text(m.path("activeMap")), text(m.path("activeMapSha256")), text(m.path("previousMap")),
-                List.copyOf(maps), text(m.path("lastRequestId")), text(m.path("lastResult")), m.path("ageMs").asInt());
+                List.copyOf(maps), text(m.path("lastRequestId")), text(m.path("lastResult")), text(m.path("driveMode")), m.path("ageMs").asInt());
     }
     private static String text(JsonNode v) { return v.isNull() || v.isMissingNode() ? null : v.asText(); }
 

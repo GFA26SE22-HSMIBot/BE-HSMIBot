@@ -11,6 +11,10 @@ public final class MappingStudioDtos {
     @Schema(name="MapNameRequest",description="Tên map trên Robot: ^[a-z][a-z0-9_]{2,47}$")
     public record MapNameRequest(
             @NotNull @Schema(description="3..48 ký tự, chữ thường/số/gạch dưới, bắt đầu bằng chữ",example="home_20261110",requiredMode=Schema.RequiredMode.REQUIRED) String name) {}
+    @Schema(name="StartMappingRequest",description="Tuỳ chọn cách lái khi bắt đầu Mapping; body rỗng hoặc thiếu = MANUAL")
+    public record StartMappingRequest(
+            @Schema(description="AUTO = Robot tự quét frontier (khóa Teleop tay); MANUAL = điều khiển tay như cũ",
+                    allowableValues={"AUTO","MANUAL"},example="AUTO",nullable=true) String driveMode) {}
     @Schema(name="MappingPreviewMeta",description="Metadata ảnh xem trước gần nhất (chỉ trong bộ nhớ)")
     public record PreviewMeta(
             @Schema(description="sequence do Gateway gửi, tăng dần",example="42") long sequence,
