@@ -23,7 +23,7 @@ public interface MissionRepository extends JpaRepository<Mission, Long>, JpaSpec
         """)
     List<Timing> recentTimings(@Param("robotId") Long robotId, @Param("workflowId") Long workflowId, Pageable page);
 
-    @Query("select m from Mission m join fetch m.robot r join fetch r.house h where m.missionId=:id")
+    @Query("select m from Mission m join fetch m.robot r join fetch r.house h left join fetch m.requestedBy where m.missionId=:id")
     Optional<Mission> findWithHouse(@Param("id") Long id);
     @Query("select new com.hsmibot.mission.repository.MissionExecutionHeader(m.missionId, r.house.houseId, m.status, m.contextJson) from Mission m join m.robot r where m.missionId=:id")
     Optional<MissionExecutionHeader> findExecutionHeader(@Param("id") Long id);

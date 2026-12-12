@@ -29,6 +29,7 @@ public class MissionRepositoryImpl implements MissionRepositoryCustom {
         CriteriaQuery<MissionDtos.View> cq = cb.createQuery(MissionDtos.View.class);
         Root<Mission> root = cq.from(Mission.class);
         Join<Object, Object> robot = root.join("robot");
+        Join<Object, Object> requester = root.join("requestedBy", JoinType.LEFT);
         Path<Long> robotHouseId = robot.get("house").get("houseId");
 
         var predicates = buildPredicates(cb, root, robot, robotHouseId, houseId, status, robotId, from, to);
@@ -44,7 +45,9 @@ public class MissionRepositoryImpl implements MissionRepositoryCustom {
             root.get("startedAt"),
             root.get("completedAt"),
             root.get("cancelledAt"),
-            root.get("errorMessage")
+            root.get("errorMessage"),
+            requester.get("accountId"),
+            requester.get("fullName")
         ));
         cq.where(predicates.toArray(Predicate[]::new));
         var orders = toOrders(page == null ? Sort.unsorted() : page.getSort(), cb, root);
