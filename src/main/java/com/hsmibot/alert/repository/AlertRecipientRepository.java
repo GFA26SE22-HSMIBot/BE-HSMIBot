@@ -19,6 +19,7 @@ public interface AlertRecipientRepository extends JpaRepository<AlertRecipient, 
     long countUnreadForAccount(@Param("accountId") Long accountId);
     int countByAlertAlertId(Long alertId);
     Optional<AlertRecipient> findByAlertAlertIdAndHouseMemberAccountAccountId(Long alertId, Long accountId);
+    List<AlertRecipient> findByAlertAlertId(Long alertId);
     List<AlertRecipient> findByAlertAlertIdInAndHouseMemberAccountAccountId(Collection<Long> alertIds, Long accountId);
 
     @EntityGraph(attributePaths = {"alert.zone.map.house", "alert.missionEvent.mission.robot"})

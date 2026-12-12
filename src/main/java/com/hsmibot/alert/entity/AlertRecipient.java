@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 @Setter
 @NoArgsConstructor
 @Entity
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "alert_recipient")
 public class AlertRecipient {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)

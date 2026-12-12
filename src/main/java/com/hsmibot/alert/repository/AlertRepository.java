@@ -9,6 +9,7 @@ import org.springframework.data.repository.query.Param;
 import java.time.LocalDateTime;
 
 public interface AlertRepository extends JpaRepository<Alert, Long> {
+    java.util.List<Alert> findByLocationStatusOrderByObservationTimestampAscAlertIdAsc(String status, Pageable pageable);
     java.util.Optional<Alert> findByDedupeKey(String dedupeKey);
     java.util.Optional<Alert> findTopByHouseHouseIdAndCooldownKeyAndCreatedAtAfterOrderByCreatedAtDesc(Long houseId, String cooldownKey, LocalDateTime after);
     java.util.Optional<Alert> findByMissionEventMissionEventId(Long missionEventId);

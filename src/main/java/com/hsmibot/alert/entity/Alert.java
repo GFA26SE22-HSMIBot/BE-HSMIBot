@@ -16,6 +16,7 @@ import java.time.LocalDateTime;
 @Setter
 @NoArgsConstructor
 @Entity
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "alert")
 public class Alert extends AuditableEntity {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
