@@ -86,7 +86,11 @@ public class MappingStudioService {
     @Transactional(readOnly=true)
     public LocalizationRequestView stop(Long accountId, Long houseId, Long robotId) {
         access.owner(accountId, houseId); robot(houseId, robotId);
-        idle(robotId); modes.requireMapping(robotId);
+        // Do not require Mission-idle: Mapping already refuses Mission dispatch, and a leftover
+        // QUEUED/RUNNING Mission must not trap the Robot in MAPPING (blocks STOP forever).
+        // Human Teleop still blocks; AUTO frontier motion is Robot-side and is not a BE Teleop session.
+        if (teleop.controlActive(robotId)) throw error(409, "TELEOP_ACTIVE", "Robot đang được điều khiển Teleop.");
+        modes.requireMapping(robotId);
         return operations.publish(houseId, robotId, "STOP_MAPPING", json.createObjectNode());
     }
     /** Teleop may be driving while mapping, so SAVE_MAP only needs the MAPPING mode. */

@@ -188,6 +188,12 @@ class MappingStudioIntegrationTest {
   post(owner,"/mapping/stop",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TELEOP_ACTIVE"));
   doReturn(false).when(teleop).controlActive(robot);
   mode(MAPPING);
+  var stuck=missions.create(owner,house,new MissionDtos.Create(robot,"Stuck","MANUAL",null,null,workflow)).id();
+  // leftover QUEUED Mission must not trap STOP while already Mapping
+  post(owner,"/mapping/stop",null).andExpect(status().isAccepted());
+  assertThat(lastOperation().path("operation").asText()).isEqualTo("STOP_MAPPING");
+  execution.cancel(owner,stuck,null);
+  mode(MAPPING);
   post(owner,"/mapping/start",null).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROBOT_MODE_MAPPING"));
   mode(NAVIGATION);
   when(wire.ready()).thenReturn(false);
