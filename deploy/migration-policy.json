@@ -291,5 +291,13 @@
    "84"
   ],
   "reason": "Allows the PERSON media retention class already emitted by the Person event path while preserving every V50 class. Older V84 images can still read and write their existing media classes."
+ },
+ "V86__house_member_permissions.sql": {
+  "sha256": "52cd0ae639d2cf988f24425673b7c2f799c1577521e719a72cd255d1a67e9044",
+  "backward_compatible": true,
+  "compatible_from": [
+   "85"
+  ],
+  "reason": "Adds only the house_member_permission table and index with backfill from house_access_policy. Older V85 images ignore the new table and continue using house_access_policy unchanged."
  }
 }
