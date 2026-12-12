@@ -49,6 +49,7 @@ public class TeleopService {
     /** Ingress-to-publish samples, reported as p50/p95 instead of one line per velocity frame. */
     private static final int LATENCY_WINDOW = 64;
     private final HouseAccess access;
+    private final com.hsmibot.house.service.HousePolicyService policies;
     private final RobotRepository robots;
     private final MissionRepository missions;
     private final MqttSettings mqttSettings;
@@ -77,20 +78,35 @@ public class TeleopService {
 
     public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires) {
-        this(access, robots, missions, mqttSettings, mqttWires, null, System::nanoTime);
+        this(access, null, robots, missions, mqttSettings, mqttWires, null, System::nanoTime);
     }
 
-    @Autowired
     public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
                          ObjectProvider<HouseRealtimePublisher> realtimePublishers) {
-        this(access, robots, missions, mqttSettings, mqttWires, realtimePublishers, System::nanoTime);
+        this(access, null, robots, missions, mqttSettings, mqttWires, realtimePublishers, System::nanoTime);
     }
 
     TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                   MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
                   ObjectProvider<HouseRealtimePublisher> realtimePublishers, LongSupplier nanos) {
+        this(access, null, robots, missions, mqttSettings, mqttWires, realtimePublishers, nanos);
+    }
+
+    @Autowired
+    public TeleopService(HouseAccess access, com.hsmibot.house.service.HousePolicyService policies,
+                         RobotRepository robots, MissionRepository missions,
+                         MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
+                         ObjectProvider<HouseRealtimePublisher> realtimePublishers) {
+        this(access, policies, robots, missions, mqttSettings, mqttWires, realtimePublishers, System::nanoTime);
+    }
+
+    TeleopService(HouseAccess access, com.hsmibot.house.service.HousePolicyService policies,
+                  RobotRepository robots, MissionRepository missions,
+                  MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
+                  ObjectProvider<HouseRealtimePublisher> realtimePublishers, LongSupplier nanos) {
         this.access = access;
+        this.policies = policies;
         this.robots = robots;
         this.missions = missions;
         this.mqttSettings = mqttSettings;
@@ -295,7 +311,11 @@ public class TeleopService {
         Long robotId;
         boolean missionChecked = false;
         try {
-            access.member(accountId, houseId);
+            if (policies != null) {
+                policies.require(accountId, houseId, com.hsmibot.house.service.HousePolicyService.Permission.TELEOP);
+            } else {
+                access.member(accountId, houseId);
+            }
             var robot = req.robotId() == null
                     ? robots.findByHouseHouseIdOrderByRobotId(houseId).stream().findFirst().orElseThrow(() ->
                         new ApiException(HttpStatus.NOT_FOUND, "ROBOT_NOT_FOUND", "House chưa có Robot."))
@@ -405,7 +425,11 @@ public class TeleopService {
 
     @Transactional(readOnly = true)
     public TeleopStatus status(Long accountId, Long houseId, String sessionId) {
-        access.member(accountId, houseId);
+        if (policies != null) {
+            policies.require(accountId, houseId, com.hsmibot.house.service.HousePolicyService.Permission.TELEOP);
+        } else {
+            access.member(accountId, houseId);
+        }
         var session = sessionHouses.get(sessionId);
         if (session == null || !houseId.equals(session.houseId())) {
             throw new ApiException(HttpStatus.NOT_FOUND, "TELEOP_SESSION_NOT_FOUND", "Không tìm thấy phiên Teleop.");

@@ -103,9 +103,21 @@ public class MissionExecutionService {
   return mission;
  }
  private void control(Long accountId,Mission m){
-  var member=access.member(accountId,m.getRobot().getHouse().getHouseId());
-  if(member.getRole()!=MemberRole.OWNER&&(m.getRequestedBy()==null||!accountId.equals(m.getRequestedBy().getAccountId())))
+  control(accountId,m,false);
+ }
+ private void control(Long accountId,Mission m,boolean allowTeleopCancel){
+  Long houseId=m.getRobot().getHouse().getHouseId();
+  var member=access.member(accountId,houseId);
+  if(member.getRole()==MemberRole.OWNER) return;
+  if(m.getRequestedBy()==null||!accountId.equals(m.getRequestedBy().getAccountId()))
    throw error(403,"MISSION_CONTROL_DENIED","MEMBER chỉ điều khiển Mission do mình tạo.");
+  boolean isVoice="VOICE_COMMAND".equals(m.getTriggerType())||"VOICE_TTS".equals(m.getTriggerType());
+  boolean permitted=isVoice
+   ?(policies.hasPermission(accountId,houseId,HousePolicyService.Permission.ROBOT_COMMAND)
+     ||policies.hasPermission(accountId,houseId,HousePolicyService.Permission.MISSION_RUN))
+   :(policies.hasPermission(accountId,houseId,HousePolicyService.Permission.MISSION_RUN)
+     ||(allowTeleopCancel&&policies.hasPermission(accountId,houseId,HousePolicyService.Permission.TELEOP)));
+  if(!permitted) throw error(403,"HOUSE_POLICY_DENIED","Chính sách House không cho phép thao tác này.");
  }
  /** Validates every enabled step before anything runs, then executes them in order (Task, then Step sequence). */
  public void start(Long accountId,Long id){
@@ -297,7 +309,7 @@ public class MissionExecutionService {
   coordinator.forMission(id,()->{coordinator.requireNoUnresolvedOperations(id);cancelLocked(accountId,id,reason);return null;});
  }
  private void cancelLocked(Long accountId,Long id,String reason){
-  var m=lock(id);control(accountId,m);
+  var m=lock(id);control(accountId,m,true);
   if(reason!=null&&reason.length()>500)throw error(400,"INVALID_REQUEST","Lý do tối đa 500 ký tự.");
   if(TERMINAL.contains(m.getStatus()))throw error(409,"MISSION_INVALID_TRANSITION","Mission đã kết thúc.");
   m.setCancelRequestedAt(now());m.setErrorMessage(reason);

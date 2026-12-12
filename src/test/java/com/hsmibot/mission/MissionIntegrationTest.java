@@ -6,6 +6,7 @@ import com.hsmibot.auth.service.JwtService;
 import com.hsmibot.house.dto.HouseDtos.HouseWrite;
 import com.hsmibot.house.entity.*;
 import com.hsmibot.house.repository.*;
+import com.hsmibot.house.service.HousePolicyService;
 import com.hsmibot.house.service.HouseService;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
@@ -32,6 +33,7 @@ class MissionIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired AccountRepository accounts;
     @Autowired HouseService houses;
+    @Autowired HousePolicyService policies;
     @Autowired HouseRepository houseRepository;
     @Autowired HouseMemberRepository members;
     @Autowired RobotRepository robots;
@@ -118,6 +120,12 @@ class MissionIntegrationTest {
             .andExpect(status().isForbidden());
     }
     @Test void memberNeedsWorkflowAndRobotMustBelongToHouseAndRemovedMembershipLosesAccess() throws Exception {
+        mvc.perform(post("/api/houses/{id}/missions",houseId).header("Authorization","Bearer "+jwt.issue(member))
+            .contentType(MediaType.APPLICATION_JSON).content("{\"robotId\":"+robotId+",\"name\":\"Manual\",\"type\":\"PATROL\"}"))
+            .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HOUSE_POLICY_DENIED"));
+        Long memberMembershipId = members.findByHouseHouseIdAndAccountAccountId(houseId, member).orElseThrow().getHouseMemberId();
+        policies.updateMemberPermissions(owner, houseId, memberMembershipId,
+            new HousePolicyService.MemberPermissionUpdate(false, false, false, false, true, false, false, 0L));
         mvc.perform(post("/api/houses/{id}/missions",houseId).header("Authorization","Bearer "+jwt.issue(member))
             .contentType(MediaType.APPLICATION_JSON).content("{\"robotId\":"+robotId+",\"name\":\"Manual\",\"type\":\"PATROL\"}"))
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("WORKFLOW_REQUIRED"));

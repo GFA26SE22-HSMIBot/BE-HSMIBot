@@ -42,6 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest @AutoConfigureMockMvc @ActiveProfiles("test")
 class HouseIntegrationTest {
  @Autowired HouseService houses; @Autowired InvitationService invitations; @Autowired FaceService faces;
+ @Autowired HousePolicyService policies;
  @Autowired AccountRepository accounts; @Autowired HouseRepository houseRepo; @MockitoSpyBean HouseMemberRepository members;
  @Autowired HouseInvitationRepository inviteRepo; @Autowired FaceProfileRepository profiles; @MockitoSpyBean FaceImageRepository images;
  @MockitoSpyBean PrivateFaceStorage storage; @Autowired SensorCatalog catalog;
@@ -105,6 +106,35 @@ class HouseIntegrationTest {
    assertThat(faces.get(member,hid,mid).faceProfileId()).isEqualTo(face.faceProfileId());
    assertThat(faces.get(member,hid,mid).images().getFirst().imageId()).isEqualTo(image.imageId());
    forbidden(()->invitations.accept(member,invite.invitationId()),"INVITATION_NOT_PENDING");
+ }
+ @Test void acceptingInvitationConfirmsRolePerHouseAndKeepsOwnerControlledViewPermissions() throws Exception {
+   var owned = houses.create(member,new HouseWrite("Nhà của thành viên",null,null));
+   var invite = invitations.create(owner,hid,inviteBody(null));
+   String memberToken = "Bearer "+jwt.issue(member);
+
+   mvc.perform(post("/api/houses/invitations/"+invite.invitationId()+"/accept").header("Authorization",memberToken))
+     .andExpect(status().isOk())
+     .andExpect(jsonPath("$.data.invitation.status").value("ACCEPTED"))
+     .andExpect(jsonPath("$.data.membership.role").value("MEMBER"))
+     .andExpect(jsonPath("$.data.membership.status").value("ACTIVE"));
+   mvc.perform(get("/api/houses/"+hid).header("Authorization",memberToken))
+     .andExpect(status().isOk()).andExpect(jsonPath("$.data.membership.role").value("MEMBER"));
+   assertThat(houses.get(member,owned.house().houseId()).membership().role()).isEqualTo(MemberRole.OWNER);
+
+   mvc.perform(get("/api/houses/"+hid+"/access-policy").header("Authorization",memberToken))
+     .andExpect(status().isOk())
+     .andExpect(jsonPath("$.data.memberLiveViewEnabled").value(false))
+     .andExpect(jsonPath("$.data.memberHistoryEnabled").value(false))
+     .andExpect(jsonPath("$.data.memberMediaEnabled").value(false));
+   for (var permission : HousePolicyService.Permission.values()) {
+     forbidden(()->policies.require(member,hid,permission),"HOUSE_POLICY_DENIED");
+     policies.require(owner,hid,permission);
+   }
+
+   policies.update(owner,hid,new HousePolicyService.Policy(false,true,false,policies.get(owner,hid).revision()));
+   policies.require(member,hid,HousePolicyService.Permission.HISTORY);
+   forbidden(()->policies.require(member,hid,HousePolicyService.Permission.LIVE_VIEW),"HOUSE_POLICY_DENIED");
+   forbidden(()->policies.require(member,hid,HousePolicyService.Permission.MEDIA),"HOUSE_POLICY_DENIED");
  }
  @Test void invitationsRejectWrongEmailDuplicateExpiryAndRevoke() {
    var invite=invitations.create(owner,hid,inviteBody(null));

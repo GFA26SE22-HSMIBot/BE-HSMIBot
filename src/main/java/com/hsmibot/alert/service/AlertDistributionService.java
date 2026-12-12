@@ -93,7 +93,7 @@ public class AlertDistributionService {
         int order = 0;
         for (var member : members.findByHouseHouseIdAndStatusAndAccountIsNotNull(house.getHouseId(), MemberStatus.ACTIVE)) {
             if(member.getAccount().getStatus()!=com.hsmibot.account.entity.AccountStatus.ACTIVE||member.getAccount().getEmailVerifiedAt()==null)continue;
-            if(member.getRole()==com.hsmibot.house.entity.MemberRole.MEMBER && !policies.get(member.getAccount().getAccountId(),house.getHouseId()).memberHistoryEnabled()) continue;
+            if(member.getRole()==com.hsmibot.house.entity.MemberRole.MEMBER && !policies.hasPermission(member.getAccount().getAccountId(), house.getHouseId(), com.hsmibot.house.service.HousePolicyService.Permission.HISTORY)) continue;
             var recipient = new AlertRecipient(); recipient.setAlert(alert); recipient.setHouseMember(member);
             recipient.setDeliveryChannel("IN_APP"); recipient.setDeliveryOrder(order++); recipient.setDeliveryStatus("PENDING");
             recipient.setLocationSnapshot(AlertLocationSnapshot.from(alert));
@@ -230,10 +230,19 @@ public class AlertDistributionService {
                 JOIN account a ON a.account_id = hm.account_id
                 WHERE h.house_id = ? AND h.status = 'ACTIVE' AND hm.status = 'ACTIVE'
                   AND a.system_role = 'USER' AND a.status = 'ACTIVE' AND a.email_verified_at IS NOT NULL
-                  AND (hm.role = 'OWNER' OR EXISTS (
-                      SELECT 1 FROM house_access_policy policy
-                      WHERE policy.house_id = h.house_id AND policy.member_history_enabled = TRUE
-                  ))
+                  AND (hm.role = 'OWNER'
+                       OR EXISTS (
+                           SELECT 1 FROM house_member_permission mp
+                           WHERE mp.house_member_id = hm.house_member_id AND mp.history_enabled = TRUE
+                       )
+                       OR (NOT EXISTS (
+                               SELECT 1 FROM house_member_permission mp2
+                               WHERE mp2.house_member_id = hm.house_member_id
+                           )
+                           AND EXISTS (
+                               SELECT 1 FROM house_access_policy policy
+                               WHERE policy.house_id = h.house_id AND policy.member_history_enabled = TRUE
+                           )))
                 """, alert.getAlertId(),
                 snapshot == null ? null : snapshot.getHouseId(),
                 snapshot == null ? null : snapshot.getHouseName(),
