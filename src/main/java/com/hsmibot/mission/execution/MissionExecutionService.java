@@ -62,6 +62,7 @@ public class MissionExecutionService {
  private final com.hsmibot.mission.route.MissionRoutePlanner routes;
  private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry;
  private final org.springframework.context.ApplicationEventPublisher events;
+ private final com.hsmibot.mission.service.MissionActorResolver actors;
  /** Robot limits for one WORKFLOW message (full_protocol): 32 commands, 32768 bytes; headroom for the envelope. */
  /** The broker drops any message above 4096 bytes (message_size_limit, ops/mqtt/broker/mosquitto.conf) and disconnects
   * the publisher, so one WORKFLOW message (wrapper included) must stay under it; the rest goes in the next batch. */
@@ -413,7 +414,7 @@ public class MissionExecutionService {
  }
  @Transactional(readOnly=true) public com.hsmibot.mission.api.MissionDtos.View currentView(Long accountId,Long id){
   var m=missions.findWithHouse(id).orElseThrow(()->error(404,"MISSION_NOT_FOUND","Không tìm thấy Mission."));control(accountId,m);
-  return new com.hsmibot.mission.api.MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),m.getRobot().getRobotId(),m.getMissionName(),m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage());
+  return actors.toView(m);
  }
  @Schema(description="Step của Mission; input là definition snapshot, output là kết quả robot")
  public record StepDetail(Long id,Long taskId,Integer sequenceNo,String type,String action,String status,String inputData,String outputData,String errorMessage,LocalDateTime startedAt,LocalDateTime completedAt){}

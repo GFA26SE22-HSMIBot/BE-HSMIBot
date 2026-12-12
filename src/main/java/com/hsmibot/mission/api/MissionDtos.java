@@ -26,7 +26,15 @@ public final class MissionDtos {
     @Schema(description="Mission và trạng thái hiện tại")
     public record View(Long id, Long houseId, Long robotId, String name,
                        String status, String triggerType, LocalDateTime createdAt, LocalDateTime startedAt,
-                       LocalDateTime completedAt, LocalDateTime cancelledAt, String errorMessage) {}
+                       LocalDateTime completedAt, LocalDateTime cancelledAt, String errorMessage,
+                       @Schema(description="ID tài khoản tạo/yêu cầu Mission; null với Mission chạy theo lịch tự động", example="19") Long requestedByAccountId,
+                       @Schema(description="Tên hiển thị người yêu cầu/thực thi Mission trong nhà; null với Mission chạy theo lịch tự động", example="Nguyễn Công Hậu") String requestedByName) {
+        public View(Long id, Long houseId, Long robotId, String name,
+                    String status, String triggerType, LocalDateTime createdAt, LocalDateTime startedAt,
+                    LocalDateTime completedAt, LocalDateTime cancelledAt, String errorMessage) {
+            this(id, houseId, robotId, name, status, triggerType, createdAt, startedAt, completedAt, cancelledAt, errorMessage, null, null);
+        }
+    }
     @Schema(description="Sự kiện đã lưu; tọa độ và Zone có thể thiếu")
     public record EventView(Long id, Long missionId, Long stepId, String eventType, String severity,
                             String source, String title, String description, BigDecimal positionX,
