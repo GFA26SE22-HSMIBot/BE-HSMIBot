@@ -80,8 +80,7 @@ public class AlertLocationCoordinator {
         var request = requests.get(robotId);
         if (!mqtt.isEnabled() || !telemetry.recentlyOnline(robotId) || map == null || !"READY".equals(map.getStatus())
                 || maps.imageSha256(map) == null
-                || map.getRobotMapKey() == null
-                || missions.existsByRobotRobotIdAndStatusIn(robotId, MissionExecutionService.EXECUTING)) {
+                || map.getRobotMapKey() == null) {
             pending.forEach(alert -> update(alert, null));
             return;
         }
@@ -111,6 +110,12 @@ public class AlertLocationCoordinator {
             }
             return;
         }
+        var preparingMission = telemetry.localizingMissionId(robotId);
+        boolean preparing = preparingMission != null && preparingMission > 0;
+        if (!preparing && missions.existsByRobotRobotIdAndStatusIn(robotId, MissionExecutionService.EXECUTING)) {
+            pending.forEach(alert -> update(alert, null));
+            return;
+        }
         Instant now = clock.instant();
         for (Alert alert : pending) {
             Instant eventAt = alert.getObservationTimestamp();
@@ -120,7 +125,8 @@ public class AlertLocationCoordinator {
                 continue;
             }
             try {
-                var operation = operations.locateAlert(houseId, robotId, eventAt);
+                var operation = preparing ? operations.locateAlertDuringPreparation(houseId, robotId, eventAt)
+                        : operations.locateAlert(houseId, robotId, eventAt);
                 requests.put(robotId, new Request(operation.requestId(), houseId, map.getMapId(),
                         map.getRobotMapKey(), map.getImageSha256(), eventAt, operation.sentAt()));
             } catch (ApiException e) {

@@ -311,10 +311,19 @@ public class MqttContract {
     public String workflow(com.hsmibot.mission.entity.Mission m, java.util.List<GatewayCommand> commands) {
         var n = json.createObjectNode().put("schemaVersion", 2).put("type", "WORKFLOW").put("robotId", ROBOT)
                 .put("missionId", m.getMissionId());
+        var missionMap = missionMap(m);
+        if (missionMap != null) n.set("missionMap", missionMap);
         var list = n.putArray("commands");
         for (var c : commands) list.add(json.readTree(command(c)));
         return n.toString();
     }
+    public JsonNode missionMap(com.hsmibot.mission.entity.Mission m) {
+        String context = m.getContextJson();
+        if (context == null || context.isBlank()) return null;
+        var map = json.readTree(context).path("missionMap");
+        return map.isObject() ? map : null;
+    }
+
     /** Exactly the common identity: a CANCEL can only stop the identified execution. */
     public String cancel(GatewayCommand c) {
         return identity(c, "CANCEL").toString();
@@ -364,7 +373,8 @@ public class MqttContract {
         if (n.has("localization")) {
             var loc = n.path("localization"); var cov = loc.path("covariance");
             // Display only: null is a configured source with no fresh status; it never grants execution authority.
-            if (!loc.isNull() && (!loc.isObject() || !loc.propertyNames().equals(LOCALIZATION)
+            if (!loc.isNull() && (!loc.isObject() || !localizationFields(loc.propertyNames())
+                    || loc.has("missionId") && (!positiveLong(loc.path("missionId")) || !"UNVERIFIED".equals(loc.path("status").asText()))
                     || !text(loc.path("status"), Set.of("READY","UNVERIFIED"))
                     || !text(loc.path("startPose"), Set.of("CONFIGURED","UNCONFIGURED","INVALID"))
                     || !text(loc.path("amcl"), Set.of("ACTIVE","INACTIVE"))
@@ -453,6 +463,16 @@ public class MqttContract {
     private static boolean text(JsonNode v, Set<String> allowed) {
         return v.isTextual() && allowed.contains(v.asText());
     }
+    private static boolean positiveLong(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToLong() && value.asLong() > 0;
+    }
+
+    private static boolean localizationFields(java.util.Collection<String> names) {
+        var fields = new java.util.HashSet<>(names);
+        fields.remove("missionId");
+        return fields.equals(LOCALIZATION);
+    }
+
     private static boolean nullableText(JsonNode v, Set<String> allowed) {
         return v.isNull() || text(v, allowed);
     }

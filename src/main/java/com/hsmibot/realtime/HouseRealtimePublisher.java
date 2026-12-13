@@ -31,6 +31,11 @@ public class HouseRealtimePublisher {
                         "errorMessage", mission.getErrorMessage() == null ? "" : mission.getErrorMessage())));
     }
 
+    public void missionPreparation(Long houseId, Long robotId, Long missionId, boolean localizing) {
+        send(houseId, StompDestinations.MISSIONS, "mission.preparation.changed",
+                missionId, robotId, Map.of("localizing", localizing));
+    }
+
     public void step(Mission mission, MissionStep step, String eventType) {
         Long houseId = houseId(mission);
         if (houseId == null || step == null) return;

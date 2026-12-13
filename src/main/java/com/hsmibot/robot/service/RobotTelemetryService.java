@@ -128,7 +128,7 @@ public class RobotTelemetryService {
             @Schema(description="Tuổi trạng thái khi robot gửi (ms).",example="400",nullable=true) Integer ageMs,
             @Schema(description="Độ lệch chuẩn từ /amcl_pose gần nhất; null nếu chưa có.",nullable=true) Covariance covariance,
             @Schema(description="Còn mới: thời gian Backend giữ mẫu + ageMs không vượt cửa sổ online telemetry.",example="true") boolean live) {}
-    private record LocalizationSample(String status, String startPose, String amcl, int ageMs, Covariance covariance) {}
+    private record LocalizationSample(String status, String startPose, String amcl, int ageMs, Covariance covariance, Long missionId) {}
     /** One Arduino line as it arrived on the wire: every sensor shares ageMs, a null value is that sensor reporting nothing. */
     private record Sample(int ageMs, Integer mq2RawAdc, Integer mq135RawAdc, BigDecimal temperatureC, BigDecimal humidityPct,
                           GasEstimate mq2, GasEstimate mq135) {}
@@ -222,6 +222,12 @@ public class RobotTelemetryService {
             if (houseId == null) return;
             Status view = view(robotId, snapshot, true);
             realtime.robot(houseId, view, "robot.telemetry.updated");
+            var previousMission = preparingMission(prior);
+            var currentMission = preparingMission(snapshot);
+            if (!Objects.equals(previousMission, currentMission)) {
+                if (previousMission != null) realtime.missionPreparation(houseId, robotId, previousMission, false);
+                if (currentMission != null) realtime.missionPreparation(houseId, robotId, currentMission, true);
+            }
             if (snapshot.pose() != null) realtime.robot(houseId, view, "robot.position.updated");
             boolean statusChanged = prior == null
                     || navChanged(prior.navigation(), snapshot.navigation())
@@ -444,6 +450,27 @@ public class RobotTelemetryService {
     }
 
     public boolean recentlyOnline(Long robotId) { var s=latest.get(robotId);return s!=null&&online(s); }
+    public boolean navigationFaulted(Long robotId) {
+        var snapshot = latest.get(robotId);
+        return snapshot != null && online(snapshot) && snapshot.navigation() != null && snapshot.navigation().faulted();
+    }
+
+    private static Long preparingMission(Snapshot snapshot) {
+        return snapshot == null || snapshot.localization() == null ? null : snapshot.localization().missionId();
+    }
+
+    public Long localizingMissionId(Long robotId) {
+        var snapshot = latest.get(robotId);
+        var mission = preparingMission(snapshot);
+        if (mission == null) return null;
+        long elapsed = Math.max(0, java.time.Duration.between(snapshot.receivedAt(), Instant.now()).toMillis());
+        return elapsed + snapshot.localization().ageMs() <= 3000 ? mission : null;
+    }
+
+    public boolean localizingMission(Long robotId, Long missionId) {
+        return missionId != null && missionId.equals(localizingMissionId(robotId));
+    }
+
     /** In-memory status for callers that already checked House access; null without telemetry or while offline. */
     public Status liveStatus(Long robotId) {
         var s = robotId == null ? null : latest.get(robotId);
@@ -546,7 +573,8 @@ public class RobotTelemetryService {
         if (l.isMissingNode() || l.isNull()) return null;
         var c = l.path("covariance");
         return new LocalizationSample(l.path("status").asText(), l.path("startPose").asText(), l.path("amcl").asText(), l.path("ageMs").asInt(),
-                c.isNull() ? null : new Covariance(c.path("x").asDouble(), c.path("y").asDouble(), c.path("yaw").asDouble()));
+                c.isNull() ? null : new Covariance(c.path("x").asDouble(), c.path("y").asDouble(), c.path("yaw").asDouble()),
+                l.has("missionId") ? l.path("missionId").asLong() : null);
     }
 
     private static Sample sample(JsonNode e) {

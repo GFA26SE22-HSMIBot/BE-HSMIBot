@@ -165,13 +165,14 @@ public class MissionExecutionService {
    if(h instanceof RobotStepHandler)robotSteps.add(v);
   }
   // Map identity before anything is sent: a workflow bound to another Map never runs on the Active Map.
-  activeMaps.requireMission(m,robotSteps.stream().anyMatch(v->robot(v).navigation()));
+  boolean navigation=robotSteps.stream().anyMatch(v->robot(v).navigation());
+  activeMaps.requireMission(m,navigation);
   if(!robotSteps.isEmpty()&&(!mqtt.isEnabled()||!Objects.equals(mqtt.getRobotDatabaseId(),m.getRobot().getRobotId())))
    throw error(503,"ROBOT_EXECUTION_UNAVAILABLE","Chưa cấu hình MQTT cho Robot này.");
   if(!robotSteps.isEmpty())configurations.requireIdleConfiguration(m.getRobot().getRobotId());
   if(timing!=null){timing.validated=System.nanoTime();timing.routeStarted=timing.validated;}
   // The Mission Route Plan: every navigation target in order with the Zone rules, validated and frozen before anything moves.
-  if(robotSteps.stream().anyMatch(v->robot(v).navigation())){
+  if(navigation){
    var planned=routes.plan(activeMaps.forMission(m),id,m.getWorkflow()==null?null:m.getWorkflow().getWorkflowId(),
      enabled.stream().map(s->new com.hsmibot.mission.route.MissionRoutePlanner.PlanStep(s.getMissionStepId(),view(s))).toList(),
      startPose(m),com.hsmibot.mission.route.MissionRoutePlanner.FROZEN);
@@ -184,12 +185,31 @@ public class MissionExecutionService {
   if(timing!=null)timing.routeFinished=System.nanoTime();
   // Resolve every robot target now: a missing endpoint must fail before the robot moves at all.
   for(var v:robotSteps)robot(v).command(m,v);
+  prepareMissionMap(m,robotSteps,navigation);
   teleop.missionStarting(m.getRobot().getRobotId());
   m.setStatus("RUNNING");m.setStartedAt(now());
   realtime.missionStatus(m);
   advance(m);
   if(timing!=null)timing.prepared=System.nanoTime();
  }
+ private void prepareMissionMap(Mission m,List<StepView> robotSteps,boolean navigation){
+  if(robotSteps.isEmpty()||com.hsmibot.workflow.entity.Workflow.hidden(m.getWorkflow()))return;
+  if(!navigation&&activeMaps.find(m.getRobot().getHouse().getHouseId()).isEmpty())return;
+  var map=activeMaps.forMission(m);
+  if(!navigation)activeMaps.requireRobotOn(m.getRobot().getRobotId(),map);
+  var hash=activeMaps.imageSha256(map);
+  if(hash==null){
+   if(!navigation)return;
+   throw error(409,"LOCALIZATION_MAP_MISMATCH","Không xác minh được bản đồ để Robot tự định vị.");
+  }
+  if(telemetry.getObject().navigationFaulted(m.getRobot().getRobotId()))
+   throw error(409,"NAVIGATION_NOT_READY","Robot đang dừng an toàn. Kiểm tra Robot trước khi bắt đầu nhiệm vụ.");
+  var context=json.readTree(m.getContextJson()==null||m.getContextJson().isBlank()?"{}":m.getContextJson());
+  if(!(context instanceof tools.jackson.databind.node.ObjectNode object))throw new IllegalStateException("Invalid Mission context");
+  object.putObject("missionMap").put("key",map.getRobotMapKey()).put("sha256",hash);
+  m.setContextJson(object.toString());
+ }
+
  private StepView view(MissionStep s){return json.readValue(s.getInputData(),StepView.class);}
  private com.hsmibot.mission.route.MissionRoutePlanner.StartPose startPose(Mission m){
   var status=telemetry.getObject().liveStatus(m.getRobot().getRobotId());
@@ -345,8 +365,10 @@ public class MissionExecutionService {
    output=DockHandler.output(json,String.valueOf(StepChecks.config(view(s)).get("dockEndpointKey")));
   // Keep the Robot wire error on the step (Direct Goal errorCode); Mission reason stays the operator text.
   boolean cont=settle(m,s,status,output,errorMessage);
-  if(!canceled) safety.afterStep(s);
-  if(!cont){finish(m,status,canceled?m.getErrorMessage():errorMessage);return;}
+  boolean preparationFailed="FAILED".equals(status)&&("NAVIGATION_NOT_READY".equals(errorMessage)
+      ||errorMessage!=null&&errorMessage.startsWith("LOCALIZATION_"));
+  if(!canceled&&!preparationFailed) safety.afterStep(s);
+  if(!cont||preparationFailed){finish(m,status,canceled?m.getErrorMessage():errorMessage);return;}
   if("RUNNING".equals(m.getStatus())){advance(m);return;}
   // A final-step success still wins a cancel race; otherwise nothing further is dispatched.
   if(steps.ordered(m.getMissionId()).stream().allMatch(x->STEP_DONE.contains(x.getStatus())))finish(m,"COMPLETED",null);
