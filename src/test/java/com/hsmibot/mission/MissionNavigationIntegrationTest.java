@@ -117,6 +117,8 @@ class MissionNavigationIntegrationTest {
   assertThat(first.expirySeconds()).isEqualTo(1);
   var message=json.readTree(first.payload());
   assertThat(message.path("type").asText()).isEqualTo("WORKFLOW");assertThat(message.path("commands").size()).isEqualTo(1);
+  assertThat(message.path("missionMap").path("key").asText()).isEqualTo("map_classroom");
+  assertThat(message.path("missionMap").path("sha256").asText()).matches("[0-9a-f]{64}");
   var body=message.path("commands").get(0);
   assertThat(body.path("schemaVersion").asInt()).isEqualTo(2);assertThat(body.path("missionId").asLong()).isEqualTo(id);
   assertThat(body.path("stepType").asText()).isEqualTo("NAVIGATE");assertThat(body.path("action").asText()).isEqualTo("MOVE_TO_POINT");
@@ -270,6 +272,25 @@ class MissionNavigationIntegrationTest {
  String telemetryJson(String bootId,long sequence,String pose,String battery,String nav){
   return "{\"schemaVersion\":2,\"type\":\"TELEMETRY\",\"robotId\":\"hsmibot\",\"bootId\":\""+bootId+"\",\"sequence\":"+sequence
    +",\"sentAt\":\"2026-10-29T05:00:00.250Z\",\"pose\":"+pose+",\"batteryMillivolts\":"+battery+",\"navigation\":"+nav+"}";
+ }
+ @Test void preparationPhaseIsScopedToTheMissionAndClearsAtCompletion(){
+  var id=started();
+  mqtt.prepare(id);
+  var localization=json.createObjectNode().put("status","UNVERIFIED").put("startPose","CONFIGURED")
+   .put("amcl","ACTIVE").put("ageMs",0).putNull("covariance").put("missionId",id);
+  var sample=(tools.jackson.databind.node.ObjectNode)json.readTree(telemetryJson(boot,1,"null","7500","null"));
+  sample.set("localization",localization);
+  inbound.accept(settings.telemetry(),sample.toString().getBytes(),false,0,wire);
+  assertThat(service.get(owner,id).executionPhase()).isEqualTo("LOCALIZING");
+  sample.put("sequence",2);
+  localization.put("missionId",id+1);
+  inbound.accept(settings.telemetry(),sample.toString().getBytes(),false,0,wire);
+  assertThat(service.get(owner,id).executionPhase()).isNull();
+
+  var gateway=command(id);
+  inbound.accept(settings.results(),result(id,gateway,false,"LOCALIZATION_AMBIGUOUS"),false,1,wire);
+  assertThat(service.get(owner,id).status()).isEqualTo("FAILED");
+  assertThat(service.get(owner,id).errorMessage()).isEqualTo("LOCALIZATION_AMBIGUOUS");
  }
  @Test void telemetryUpdatesStatusRobotRowAndHistoryAndIgnoresReplays() throws Exception{
   var pose="{\"frameId\":\"map\",\"x\":1.234,\"y\":-0.5,\"yaw\":1.5708,\"ageMs\":120}";var nav="{\"armed\":false,\"faulted\":false,\"graphReady\":true}";

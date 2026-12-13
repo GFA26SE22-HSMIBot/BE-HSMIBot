@@ -638,6 +638,24 @@
               }
             ]
           }
+        },
+        "missionMap": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key",
+            "sha256"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
         }
       }
     },
@@ -1869,6 +1887,23 @@
                       }
                     }
                   ]
+                },
+                "missionId": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9223372036854775807
+                }
+              },
+              "if": {
+                "required": [
+                  "missionId"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "status": {
+                    "const": "UNVERIFIED"
+                  }
                 }
               }
             }
@@ -1948,6 +1983,17 @@
                     "null"
                   ],
                   "pattern": "^[A-Z0-9_]{1,80}$"
+                },
+                "driveMode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "AUTO",
+                    "MANUAL",
+                    null
+                  ]
                 },
                 "ageMs": {
                   "type": "integer",
@@ -2467,9 +2513,130 @@
           "format": "date-time"
         },
         "params": {
-          "type": "object",
-          "additionalProperties": false,
-          "maxProperties": 0
+          "type": "object"
+        }
+      },
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "AUTO_LOCALIZE"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "maxProperties": 0
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "purpose"
+                ],
+                "properties": {
+                  "purpose": {
+                    "const": "MANUAL"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "purpose",
+                  "eventAt"
+                ],
+                "properties": {
+                  "purpose": {
+                    "const": "ALERT"
+                  },
+                  "eventAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "maxProperties": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "type",
+        "robotId",
+        "requestId",
+        "operation",
+        "sentAt",
+        "expiresAt",
+        "params"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "const": 2
+        },
+        "type": {
+          "const": "OPERATION"
+        },
+        "robotId": {
+          "const": "hsmibot"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "operation": {
+          "const": "START_MAPPING"
+        },
+        "sentAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "params": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "maxProperties": 0
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "driveMode"
+              ],
+              "properties": {
+                "driveMode": {
+                  "enum": [
+                    "AUTO",
+                    "MANUAL"
+                  ]
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -2503,7 +2670,6 @@
         },
         "operation": {
           "enum": [
-            "START_MAPPING",
             "STOP_MAPPING",
             "ROLLBACK_MAP",
             "RESTART_GATEWAY"
@@ -2688,6 +2854,81 @@
         "observedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mapKey",
+            "mapSha256",
+            "x",
+            "y",
+            "yaw",
+            "source",
+            "localizedAt"
+          ],
+          "properties": {
+            "mapKey": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+            },
+            "mapSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "x": {
+              "type": "number",
+              "minimum": -1000,
+              "maximum": 1000
+            },
+            "y": {
+              "type": "number",
+              "minimum": -1000,
+              "maximum": 1000
+            },
+            "yaw": {
+              "type": "number",
+              "minimum": -3.141592653589793,
+              "maximum": 3.141592653589793
+            },
+            "source": {
+              "enum": [
+                "AMCL",
+                "SCAN_MATCHING"
+              ]
+            },
+            "localizedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ALERT_LOCATION_RESOLVED"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "result"
+        ],
+        "properties": {
+          "accepted": {
+            "const": true
+          },
+          "operation": {
+            "const": "AUTO_LOCALIZE"
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "result"
+          ]
         }
       }
     }

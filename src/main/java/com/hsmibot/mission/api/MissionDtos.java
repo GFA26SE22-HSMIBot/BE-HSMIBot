@@ -27,12 +27,27 @@ public final class MissionDtos {
     public record View(Long id, Long houseId, Long robotId, String name,
                        String status, String triggerType, LocalDateTime createdAt, LocalDateTime startedAt,
                        LocalDateTime completedAt, LocalDateTime cancelledAt, String errorMessage,
+                       @Schema(description="Giai đoạn thực thi hiện tại (ví dụ LOCALIZING khi robot đang định vị đầu mission)", example="LOCALIZING") String executionPhase,
                        @Schema(description="ID tài khoản tạo/yêu cầu Mission; null với Mission chạy theo lịch tự động", example="19") Long requestedByAccountId,
                        @Schema(description="Tên hiển thị người yêu cầu/thực thi Mission trong nhà; null với Mission chạy theo lịch tự động", example="Nguyễn Công Hậu") String requestedByName) {
-        public View(Long id, Long houseId, Long robotId, String name,
-                    String status, String triggerType, LocalDateTime createdAt, LocalDateTime startedAt,
-                    LocalDateTime completedAt, LocalDateTime cancelledAt, String errorMessage) {
-            this(id, houseId, robotId, name, status, triggerType, createdAt, startedAt, completedAt, cancelledAt, errorMessage, null, null);
+        public View(Long id, Long houseId, Long robotId, String name, String status, String triggerType,
+                    LocalDateTime createdAt, LocalDateTime startedAt, LocalDateTime completedAt,
+                    LocalDateTime cancelledAt, String errorMessage) {
+            this(id, houseId, robotId, name, status, triggerType, createdAt, startedAt, completedAt,
+                    cancelledAt, errorMessage, null, null, null);
+        }
+        public View(Long id, Long houseId, Long robotId, String name, String status, String triggerType,
+                    LocalDateTime createdAt, LocalDateTime startedAt, LocalDateTime completedAt,
+                    LocalDateTime cancelledAt, String errorMessage, String executionPhase) {
+            this(id, houseId, robotId, name, status, triggerType, createdAt, startedAt, completedAt,
+                    cancelledAt, errorMessage, executionPhase, null, null);
+        }
+        public View(Long id, Long houseId, Long robotId, String name, String status, String triggerType,
+                    LocalDateTime createdAt, LocalDateTime startedAt, LocalDateTime completedAt,
+                    LocalDateTime cancelledAt, String errorMessage,
+                    Long requestedByAccountId, String requestedByName) {
+            this(id, houseId, robotId, name, status, triggerType, createdAt, startedAt, completedAt,
+                    cancelledAt, errorMessage, null, requestedByAccountId, requestedByName);
         }
     }
     @Schema(description="Sự kiện đã lưu; tọa độ và Zone có thể thiếu")

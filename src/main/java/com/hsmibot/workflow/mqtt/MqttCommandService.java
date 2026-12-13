@@ -17,6 +17,7 @@ import java.util.*;
 public class MqttCommandService {
  /** createdAt precedes commit, so its age at publish bounds post-commit dispatch from above. */
  public record Publication(String payload,long expirySeconds,Long firstCommandId,LocalDateTime firstCreatedAt,int highestAttempt){}
+ private static final int MISSION_PREPARATION_SECONDS=30;
  private final GatewayCommandRepository commands;
  private final GatewayMessageRepository messages;
  private final com.hsmibot.media.repository.MediaRepository media;
@@ -101,7 +102,12 @@ public class MqttCommandService {
   if(!Set.of("DELIVERED","RECEIVED","EXPIRED").contains(c.getStatus())||!Set.of("DISPATCHED","RUNNING","RECONCILING").contains(s.getStatus())||!Set.of("RUNNING","CANCEL_REQUESTED","RECONCILING").contains(m.getStatus()))throw err(409,"MQTT_STATE_INVALID");
   // Matching genuine terminal evidence can resolve uncertainty after deadline; never redispatch it.
   if(!result&&!now().isBefore(c.getExpiresAt())){execution.expire(c);return null;}
-  if(!result&&"DELIVERED".equals(c.getStatus()))c.setStatus("RECEIVED"); // stop resending the WORKFLOW message
+  if(!result&&"DELIVERED".equals(c.getStatus())){
+   c.setStatus("RECEIVED"); // stop resending the WORKFLOW message
+   // Receipt is still due by the original deadline. Only the post-receipt result window gets preparation time.
+   if(!"MOVE_TO_POINT".equals(c.getAction())&&contract.missionMap(m)!=null)
+    c.setExpiresAt(c.getExpiresAt().plusSeconds(MISSION_PREPARATION_SECONDS));
+  }
   if(result){
    c.setStatus("ACKED");c.setAckedAt(now()); // before completing: ending the Mission must not CANCEL this step
    if("CAPTURE_MEDIA".equals(c.getAction())){

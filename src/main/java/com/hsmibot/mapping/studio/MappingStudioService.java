@@ -68,15 +68,29 @@ public class MappingStudioService {
     }
 
     @Transactional(readOnly=true)
-    public LocalizationRequestView start(Long accountId, Long houseId, Long robotId) {
+    public LocalizationRequestView start(Long accountId, Long houseId, Long robotId, StartMappingRequest req) {
         access.owner(accountId, houseId); robot(houseId, robotId);
         idle(robotId); modes.requireNavigation(robotId);
-        return operations.publish(houseId, robotId, "START_MAPPING", json.createObjectNode());
+        String drive = driveMode(req == null ? null : req.driveMode());
+        var params = json.createObjectNode();
+        // Always publish driveMode so Robot Mode Manager and Gateway agree; MANUAL is explicit.
+        params.put("driveMode", drive);
+        return operations.publish(houseId, robotId, "START_MAPPING", params);
+    }
+    private static String driveMode(String raw) {
+        if (raw == null || raw.isBlank()) return "MANUAL";
+        String value = raw.trim().toUpperCase(java.util.Locale.ROOT);
+        if ("AUTO".equals(value) || "MANUAL".equals(value)) return value;
+        throw error(400, "DRIVE_MODE_INVALID", "driveMode chỉ nhận AUTO hoặc MANUAL.");
     }
     @Transactional(readOnly=true)
     public LocalizationRequestView stop(Long accountId, Long houseId, Long robotId) {
         access.owner(accountId, houseId); robot(houseId, robotId);
-        idle(robotId); modes.requireMapping(robotId);
+        // Do not require Mission-idle: Mapping already refuses Mission dispatch, and a leftover
+        // QUEUED/RUNNING Mission must not trap the Robot in MAPPING (blocks STOP forever).
+        // Human Teleop still blocks; AUTO frontier motion is Robot-side and is not a BE Teleop session.
+        if (teleop.controlActive(robotId)) throw error(409, "TELEOP_ACTIVE", "Robot đang được điều khiển Teleop.");
+        modes.requireMapping(robotId);
         return operations.publish(houseId, robotId, "STOP_MAPPING", json.createObjectNode());
     }
     /** Teleop may be driving while mapping, so SAVE_MAP only needs the MAPPING mode. */

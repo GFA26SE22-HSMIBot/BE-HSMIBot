@@ -23,6 +23,10 @@ public class MissionActorResolver {
     private final HouseMemberRepository members;
 
     public MissionDtos.View toView(Mission m) {
+        return toView(m, null);
+    }
+
+    public MissionDtos.View toView(Mission m, String executionPhase) {
         Long houseId = m.getRobot().getHouse().getHouseId();
         Long actorId = null;
         String actorName = null;
@@ -49,6 +53,7 @@ public class MissionActorResolver {
             m.getCompletedAt(),
             m.getCancelledAt(),
             m.getErrorMessage(),
+            executionPhase,
             actorId,
             actorName
         );
@@ -72,7 +77,7 @@ public class MissionActorResolver {
                 return new MissionDtos.View(
                     v.id(), v.houseId(), v.robotId(), v.name(), v.status(), v.triggerType(),
                     v.createdAt(), v.startedAt(), v.completedAt(), v.cancelledAt(), v.errorMessage(),
-                    null, null
+                    v.executionPhase(), null, null
                 );
             }
             Long actorId = v.requestedByAccountId();
@@ -80,7 +85,7 @@ public class MissionActorResolver {
             return new MissionDtos.View(
                 v.id(), v.houseId(), v.robotId(), v.name(), v.status(), v.triggerType(),
                 v.createdAt(), v.startedAt(), v.completedAt(), v.cancelledAt(), v.errorMessage(),
-                actorId, resolved
+                v.executionPhase(), actorId, resolved
             );
         });
     }

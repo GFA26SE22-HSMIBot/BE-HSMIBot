@@ -55,6 +55,7 @@ public class TeleopService {
     private final MqttSettings mqttSettings;
     private final ObjectProvider<MqttWire> mqttWires;
     private final ObjectProvider<HouseRealtimePublisher> realtimePublishers;
+    private final ObjectProvider<RobotTelemetryService> telemetry;
     private final LongSupplier nanos;
     private final JsonMapper json = JsonMapper.builder().build();
 
@@ -78,33 +79,42 @@ public class TeleopService {
 
     public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires) {
-        this(access, null, robots, missions, mqttSettings, mqttWires, null, System::nanoTime);
+        this(access, null, robots, missions, mqttSettings, mqttWires, null, null, System::nanoTime);
     }
 
     public TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
                          ObjectProvider<HouseRealtimePublisher> realtimePublishers) {
-        this(access, null, robots, missions, mqttSettings, mqttWires, realtimePublishers, System::nanoTime);
+        this(access, null, robots, missions, mqttSettings, mqttWires, realtimePublishers, null, System::nanoTime);
     }
 
     TeleopService(HouseAccess access, RobotRepository robots, MissionRepository missions,
                   MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
                   ObjectProvider<HouseRealtimePublisher> realtimePublishers, LongSupplier nanos) {
-        this(access, null, robots, missions, mqttSettings, mqttWires, realtimePublishers, nanos);
+        this(access, null, robots, missions, mqttSettings, mqttWires, realtimePublishers, null, nanos);
     }
 
     @Autowired
     public TeleopService(HouseAccess access, com.hsmibot.house.service.HousePolicyService policies,
                          RobotRepository robots, MissionRepository missions,
                          MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
-                         ObjectProvider<HouseRealtimePublisher> realtimePublishers) {
-        this(access, policies, robots, missions, mqttSettings, mqttWires, realtimePublishers, System::nanoTime);
+                         ObjectProvider<HouseRealtimePublisher> realtimePublishers,
+                         ObjectProvider<RobotTelemetryService> telemetry) {
+        this(access, policies, robots, missions, mqttSettings, mqttWires, realtimePublishers, telemetry, System::nanoTime);
     }
 
     TeleopService(HouseAccess access, com.hsmibot.house.service.HousePolicyService policies,
                   RobotRepository robots, MissionRepository missions,
                   MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
                   ObjectProvider<HouseRealtimePublisher> realtimePublishers, LongSupplier nanos) {
+        this(access, policies, robots, missions, mqttSettings, mqttWires, realtimePublishers, null, nanos);
+    }
+
+    TeleopService(HouseAccess access, com.hsmibot.house.service.HousePolicyService policies,
+                  RobotRepository robots, MissionRepository missions,
+                  MqttSettings mqttSettings, ObjectProvider<MqttWire> mqttWires,
+                  ObjectProvider<HouseRealtimePublisher> realtimePublishers,
+                  ObjectProvider<RobotTelemetryService> telemetry, LongSupplier nanos) {
         this.access = access;
         this.policies = policies;
         this.robots = robots;
@@ -112,6 +122,7 @@ public class TeleopService {
         this.mqttSettings = mqttSettings;
         this.mqttWires = mqttWires;
         this.realtimePublishers = realtimePublishers;
+        this.telemetry = telemetry;
         this.nanos = nanos;
     }
 
@@ -275,12 +286,27 @@ public class TeleopService {
 
     private Long admitMovement(Long accountId, Long houseId, TeleopRequest req) {
         Long robotId = admit(accountId, houseId, req, true);
+        if (autoMappingLocksTeleop(robotId)) throw autoMappingLocked();
         var fence = missionFences.get(robotId);
         if (fence == null) return robotId;
         // While fenced every frame asks the database; nothing is cached until the fence lifts.
         if (!fence.settled().get() || motionOwned(robotId)) throw robotBusy();
         missionFences.remove(robotId, fence);
         return robotId;
+    }
+
+    /** Live MAPPING + driveMode AUTO: Robot frontier explorer owns motion; human Teleop is locked (2A). */
+    private boolean autoMappingLocksTeleop(Long robotId) {
+        if (telemetry == null || robotId == null) return false;
+        var service = telemetry.getIfAvailable();
+        if (service == null) return false;
+        var mode = service.liveMode(robotId);
+        return mode != null && "MAPPING".equals(mode.mode()) && "AUTO".equals(mode.driveMode());
+    }
+
+    private static ApiException autoMappingLocked() {
+        return new ApiException(HttpStatus.CONFLICT, "AUTO_MAPPING_ACTIVE",
+                "Robot đang quét bản đồ tự động; điều khiển tay tạm khóa.");
     }
 
     /** Cached membership + Robot (+ Mission ownership for movement); a failure is never cached. */

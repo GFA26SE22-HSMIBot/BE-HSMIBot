@@ -36,6 +36,9 @@ class TelemetryModeContractTest {
         assertThat(accepted(with("state", "\"SWITCHING\""))).isTrue();
         assertThat(accepted(with("ageMs", "60000"))).isTrue();
         assertThat(accepted(with("previousMap", "\"Legacy-Map_1\""))).isTrue();
+        assertThat(accepted(VALID.replace("}", ",\"driveMode\":\"AUTO\"}"))).isTrue();
+        assertThat(accepted(VALID.replace("}", ",\"driveMode\":null}"))).isTrue();
+        assertThat(accepted(VALID.replace("}", ",\"driveMode\":\"FAST\"}"))).isFalse();
     }
 
     @Test void everyFieldIsBounded() {

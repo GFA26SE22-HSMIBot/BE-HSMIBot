@@ -52,7 +52,8 @@ public class PoseHistoryService {
             long bestDelta = Long.MAX_VALUE;
             long maxGapMs = settings.getMaxPoseInterpolationGap().toMillis();
             for (PoseSample sample : ring) {
-                if (!sample.at().isAfter(observationAt)) lastAtCapture = sample;
+                if (sample.at().isAfter(observationAt)) break;
+                lastAtCapture = sample;
                 long delta = Math.abs(sample.at().toEpochMilli() - observationAt.toEpochMilli());
                 if (delta <= maxGapMs && delta < bestDelta) {
                     best = sample;

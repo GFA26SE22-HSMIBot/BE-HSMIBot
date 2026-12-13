@@ -31,6 +31,11 @@ public class HouseRealtimePublisher {
                         "errorMessage", mission.getErrorMessage() == null ? "" : mission.getErrorMessage())));
     }
 
+    public void missionPreparation(Long houseId, Long robotId, Long missionId, boolean localizing) {
+        send(houseId, StompDestinations.MISSIONS, "mission.preparation.changed",
+                missionId, robotId, Map.of("localizing", localizing));
+    }
+
     public void step(Mission mission, MissionStep step, String eventType) {
         Long houseId = houseId(mission);
         if (houseId == null || step == null) return;
@@ -108,7 +113,7 @@ public class HouseRealtimePublisher {
         afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, alert.getRobotId(), data));
     }
 
-    /** Severity escalation or evidence-only update for an existing alert (same alertId). */
+    /** Severity, evidence or location update for an existing alert (same alertId). */
     public void alertUpdated(Alert alert, Long houseId, String previousSeverity, String newSeverity, String reason) {
         if (alert == null || houseId == null) return;
         Map<String, Object> data = new LinkedHashMap<>();
@@ -128,6 +133,7 @@ public class HouseRealtimePublisher {
     private static void putLocation(Map<String, Object> data, Alert alert) {
         if (alert.getZoneNameSnapshot() != null) data.put("zoneNameSnapshot", alert.getZoneNameSnapshot());
         if (alert.getLocationStatus() != null) data.put("locationStatus", alert.getLocationStatus());
+        if (alert.getLocationSource() != null) data.put("locationSource", alert.getLocationSource());
         if (alert.getPositionX() != null) data.put("positionX", alert.getPositionX());
         if (alert.getPositionY() != null) data.put("positionY", alert.getPositionY());
         if (alert.getCategory() != null) data.put("category", alert.getCategory());

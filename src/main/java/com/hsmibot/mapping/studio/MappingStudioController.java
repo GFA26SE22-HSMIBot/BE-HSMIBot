@@ -62,9 +62,10 @@ public class MappingStudioController {
   return ApiResponse.of(service.status(id(jwt),houseId,robotId));
  }
 
- @Operation(operationId="startRobotMapping",summary="Chuyển Robot sang chế độ Mapping")
+ @Operation(operationId="startRobotMapping",summary="Chuyển Robot sang chế độ Mapping (tay hoặc tự động)")
  @ApiResponses({
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="202",description="OPERATION START_MAPPING đã gửi; kết quả qua GET .../localization/requests/{requestId}, robot.operation.ack và telemetry mode",content=@Content(mediaType="application/json",schema=@Schema(implementation=LocalizationRequestResponse.class),examples=@ExampleObject(value=START_SENT))),
+  @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="400",description="DRIVE_MODE_INVALID",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value="{\"code\":\"DRIVE_MODE_INVALID\",\"message\":\"driveMode chỉ nhận AUTO hoặc MANUAL.\",\"fieldErrors\":{}}"))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Chỉ OWNER ACTIVE của House",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=OWNER))),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="409",description="ROBOT_BUSY (Mission QUEUED/đang chạy), TELEOP_ACTIVE hoặc ROBOT_MODE_MAPPING (telemetry đang MAPPING/SWITCHING)",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples={@ExampleObject(name="ROBOT_BUSY",value=BUSY),@ExampleObject(name="ROBOT_MODE_MAPPING",value=MODE_MAPPING)})),
   @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="ROBOT_OPERATION_UNAVAILABLE",content=@Content(mediaType="application/json",schema=@Schema(implementation=ApiError.class),examples=@ExampleObject(value=UNAVAILABLE)))
@@ -72,8 +73,12 @@ public class MappingStudioController {
  @PostMapping("/mapping/start") @ResponseStatus(HttpStatus.ACCEPTED)
  public ApiResponse<LocalizationRequestView> start(@Parameter(hidden=true) @AuthenticationPrincipal Jwt jwt,
    @Parameter(description="ID House; chỉ OWNER",required=true,example="10") @PathVariable Long houseId,
-   @Parameter(description="ID Robot thuộc House",required=true,example="3") @PathVariable Long robotId){
-  return ApiResponse.of(service.start(id(jwt),houseId,robotId));
+   @Parameter(description="ID Robot thuộc House",required=true,example="3") @PathVariable Long robotId,
+   @io.swagger.v3.oas.annotations.parameters.RequestBody(required=false,description="Tuỳ chọn; thiếu hoặc {} = MANUAL",
+     content=@Content(schema=@Schema(implementation=StartMappingRequest.class),
+       examples=@ExampleObject(value="{\"driveMode\":\"AUTO\"}")))
+   @org.springframework.web.bind.annotation.RequestBody(required=false) StartMappingRequest body){
+  return ApiResponse.of(service.start(id(jwt),houseId,robotId,body));
  }
 
  @Operation(operationId="stopRobotMapping",summary="Dừng Mapping và quay lại Navigation")

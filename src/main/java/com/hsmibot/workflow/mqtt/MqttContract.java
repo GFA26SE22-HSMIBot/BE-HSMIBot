@@ -311,10 +311,19 @@ public class MqttContract {
     public String workflow(com.hsmibot.mission.entity.Mission m, java.util.List<GatewayCommand> commands) {
         var n = json.createObjectNode().put("schemaVersion", 2).put("type", "WORKFLOW").put("robotId", ROBOT)
                 .put("missionId", m.getMissionId());
+        var missionMap = missionMap(m);
+        if (missionMap != null) n.set("missionMap", missionMap);
         var list = n.putArray("commands");
         for (var c : commands) list.add(json.readTree(command(c)));
         return n.toString();
     }
+    public JsonNode missionMap(com.hsmibot.mission.entity.Mission m) {
+        String context = m.getContextJson();
+        if (context == null || context.isBlank()) return null;
+        var map = json.readTree(context).path("missionMap");
+        return map.isObject() ? map : null;
+    }
+
     /** Exactly the common identity: a CANCEL can only stop the identified execution. */
     public String cancel(GatewayCommand c) {
         return identity(c, "CANCEL").toString();
@@ -364,7 +373,8 @@ public class MqttContract {
         if (n.has("localization")) {
             var loc = n.path("localization"); var cov = loc.path("covariance");
             // Display only: null is a configured source with no fresh status; it never grants execution authority.
-            if (!loc.isNull() && (!loc.isObject() || !loc.propertyNames().equals(LOCALIZATION)
+            if (!loc.isNull() && (!loc.isObject() || !localizationFields(loc.propertyNames())
+                    || loc.has("missionId") && (!positiveLong(loc.path("missionId")) || !"UNVERIFIED".equals(loc.path("status").asText()))
                     || !text(loc.path("status"), Set.of("READY","UNVERIFIED"))
                     || !text(loc.path("startPose"), Set.of("CONFIGURED","UNCONFIGURED","INVALID"))
                     || !text(loc.path("amcl"), Set.of("ACTIVE","INACTIVE"))
@@ -378,6 +388,7 @@ public class MqttContract {
             // Display and admission hint only: the Robot Mode Manager stays the authority for its mode.
             if (!mode.isNull() && (!mode.isObject() || !modeFields(mode.propertyNames())
                     || mode.has("activeMapSha256") && !nullableMatch(mode.path("activeMapSha256"), SHA256)
+                    || mode.has("driveMode") && !nullableText(mode.path("driveMode"), Set.of("AUTO","MANUAL"))
                     || !text(mode.path("mode"), Set.of("NAVIGATION","MAPPING"))
                     || !text(mode.path("state"), Set.of("ACTIVE","SWITCHING","FAILED"))
                     || !nullableMatch(mode.path("activeMap"), MAP_STEM) || !nullableMatch(mode.path("previousMap"), MAP_STEM)
@@ -420,7 +431,9 @@ public class MqttContract {
     /** OPERATION_ACK from {prefix}/operation-acks; the caller matches requestId and operation to its own request. */
     public JsonNode operationAck(byte[] payload) {
         var n = strict(payload);
-        if (!n.isObject() || !n.propertyNames().equals(OPERATION_ACK)
+        var fields = new java.util.HashSet<>(n.propertyNames());
+        fields.remove("result");
+        if (!n.isObject() || !fields.equals(OPERATION_ACK)
                 || !n.path("schemaVersion").isIntegralNumber() || !n.path("schemaVersion").canConvertToInt() || n.path("schemaVersion").asInt() != 2
                 || !"OPERATION_ACK".equals(n.path("type").asText()) || !n.path("type").isTextual()
                 || !ROBOT.equals(n.path("robotId").asText()) || !n.path("robotId").isTextual()
@@ -429,15 +442,45 @@ public class MqttContract {
                 || !n.path("status").isTextual() || !n.path("status").asText().matches("[A-Z0-9_]{1,80}")
                 || !n.path("observedAt").isTextual()) throw invalid();
         try { java.time.Instant.parse(n.path("observedAt").asText()); } catch (Exception e) { throw invalid(); }
+        boolean alertResult = "ALERT_LOCATION_RESOLVED".equals(n.path("status").asText());
+        if (alertResult != n.has("result")) throw invalid();
+        if (alertResult) {
+            var result = n.path("result");
+            if (!"AUTO_LOCALIZE".equals(n.path("operation").asText()) || !n.path("accepted").asBoolean()
+                    || !result.isObject()
+                    || !result.propertyNames().equals(Set.of("mapKey","mapSha256","x","y","yaw","source","localizedAt"))
+                    || !result.path("mapKey").isTextual() || !result.path("mapKey").asText().matches(MAP_STEM)
+                    || !result.path("mapSha256").isTextual() || !result.path("mapSha256").asText().matches(SHA256)
+                    || !number(result.path("x"), -1000, 1000, false)
+                    || !number(result.path("y"), -1000, 1000, false)
+                    || !number(result.path("yaw"), -Math.PI, Math.PI, false)
+                    || !text(result.path("source"), Set.of("AMCL","SCAN_MATCHING"))
+                    || !result.path("localizedAt").isTextual()) throw invalid();
+            try { java.time.Instant.parse(result.path("localizedAt").asText()); } catch (Exception e) { throw invalid(); }
+        }
         return n;
     }
     private static boolean text(JsonNode v, Set<String> allowed) {
         return v.isTextual() && allowed.contains(v.asText());
     }
-    /** activeMapSha256 is optional so an older Robot's mode stays valid. */
+    private static boolean positiveLong(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToLong() && value.asLong() > 0;
+    }
+
+    private static boolean localizationFields(java.util.Collection<String> names) {
+        var fields = new java.util.HashSet<>(names);
+        fields.remove("missionId");
+        return fields.equals(LOCALIZATION);
+    }
+
+    private static boolean nullableText(JsonNode v, Set<String> allowed) {
+        return v.isNull() || text(v, allowed);
+    }
+    /** activeMapSha256 / driveMode are optional so an older Robot's mode stays valid. */
     private static boolean modeFields(java.util.Collection<String> names) {
         var rest = new java.util.HashSet<>(names);
         rest.remove("activeMapSha256");
+        rest.remove("driveMode");
         return rest.equals(MODE);
     }
     /** Exactly the required envelope, plus any subset of the optional keys a newer Robot may add. */
