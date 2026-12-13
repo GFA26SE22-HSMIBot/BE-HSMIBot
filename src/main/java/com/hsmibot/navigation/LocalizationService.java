@@ -79,6 +79,12 @@ public class LocalizationService {
   robot(houseId,robotId);modes.requireNavigation(robotId);
   return send(houseId,robotId,"AUTO_LOCALIZE",json.createObjectNode().put("purpose","ALERT").put("eventAt",eventAt.toString()));
  }
+ /** The Gateway may use the in-progress stationary Mission match without starting a second match. */
+ public LocalizationRequestView locateAlertDuringPreparation(Long houseId,Long robotId,Instant eventAt){
+  robot(houseId,robotId);modes.requireNavigation(robotId);
+  if(teleop.controlActive(robotId))throw error(409,"TELEOP_ACTIVE","Robot đang được điều khiển Teleop.");
+  return publish(houseId,robotId,"AUTO_LOCALIZE",json.createObjectNode().put("purpose","ALERT").put("eventAt",eventAt.toString()));
+ }
  public Optional<JsonNode> alertLocationResult(String requestId){
   synchronized(requests){
    var entry=requests.get(requestId);

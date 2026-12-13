@@ -42,6 +42,7 @@ public class AlertEngineService {
     private final com.hsmibot.workflow.mqtt.MqttSettings mqtt;
     private final com.hsmibot.mission.repository.MissionRepository missions;
     private final MissionAlertLocation missionLocation;
+    private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry;
     @org.springframework.beans.factory.annotation.Value("${app.fire.live.incident-correlation-window:PT10M}")
     private java.time.Duration liveFireWindow = java.time.Duration.ofMinutes(10);
 
@@ -50,7 +51,8 @@ public class AlertEngineService {
                               AlertDistributionService distribution, PoseHistoryService poses,
                               ZoneResolverService zones, RobotRepository robots,
                               HouseRealtimePublisher realtime, com.hsmibot.workflow.mqtt.MqttSettings mqtt,
-                              com.hsmibot.mission.repository.MissionRepository missions, MissionAlertLocation missionLocation) {
+                              com.hsmibot.mission.repository.MissionRepository missions, MissionAlertLocation missionLocation,
+                              org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry) {
         this.settings = settings;
         this.alerts = alerts;
         this.observations = observations;
@@ -63,6 +65,7 @@ public class AlertEngineService {
         this.mqtt = mqtt;
         this.missions = missions;
         this.missionLocation = missionLocation;
+        this.telemetry = telemetry;
     }
 
     public boolean enabled() {
@@ -330,7 +333,8 @@ public class AlertEngineService {
         if (!"UNKNOWN".equals(location.locationStatus())) return;
         var mission = missions.findFirstByRobotRobotIdAndStatusInOrderByCreatedAtAscMissionIdAsc(robot.getRobotId(),
                 com.hsmibot.mission.execution.MissionExecutionService.EXECUTING).orElse(null);
-        if (mission != null) {
+        boolean preparing = mission != null && telemetry.getObject().localizingMission(robot.getRobotId(), mission.getMissionId());
+        if (mission != null && !preparing) {
             var zone = missionLocation.estimate(mission, robot.getHouse().getHouseId(), observation.observedAt());
             if (zone != null) {
                 alert.setZone(zone);

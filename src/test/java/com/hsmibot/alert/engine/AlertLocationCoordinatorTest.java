@@ -84,6 +84,33 @@ class AlertLocationCoordinatorTest {
         verifyNoInteractions(operations);
     }
 
+    @Test
+    void anAlertCanReuseThePreparingMissionPoseAfterTheMissionStarts() {
+        var alert = alert(1L, NOW.minusSeconds(1));
+        var map = setup(alert);
+        var coordinator = service();
+        when(telemetry.localizingMissionId(1L)).thenReturn(5L);
+        when(missions.existsByRobotRobotIdAndStatusIn(eq(1L), any())).thenReturn(true);
+        when(operations.locateAlertDuringPreparation(10L, 1L, alert.getObservationTimestamp())).thenReturn(
+                new LocalizationRequestView("request", "AUTO_LOCALIZE", "SENT", null, NOW, null));
+        coordinator.enrichPendingAlerts();
+        assertThat(alert.getLocationStatus()).isEqualTo("PENDING");
+
+        when(telemetry.localizingMissionId(1L)).thenReturn(null);
+        var result = JsonMapper.builder().build().createObjectNode().put("mapKey", "home")
+                .put("mapSha256", map.getImageSha256()).put("x", 1).put("y", 2).put("yaw", 0)
+                .put("source", "AMCL").put("localizedAt", NOW.toString());
+        when(operations.find("request")).thenReturn(Optional.of(new LocalizationRequestView(
+                "request", "AUTO_LOCALIZE", "ACCEPTED", "ALERT_LOCATION_RESOLVED", NOW, NOW.plusSeconds(1))));
+        when(operations.alertLocationResult("request")).thenReturn(Optional.of(result));
+        when(zones.resolveOnMap(map, 10L, 1L, 1, 2, 0, NOW, "AMCL"))
+                .thenReturn(new LocationResolution(20L, "1", null, "Kitchen", null, null, null, NOW, "RESOLVED", "AMCL", null));
+        coordinator.enrichPendingAlerts();
+
+        assertThat(alert.getLocationStatus()).isEqualTo("RESOLVED");
+        verify(operations, never()).locateAlert(anyLong(), anyLong(), any());
+    }
+
     private AlertLocationCoordinator service() {
         var mqtt = new MqttSettings();
         mqtt.setEnabled(true);
