@@ -37,13 +37,15 @@ public class MissionService {
     private final tools.jackson.databind.json.JsonMapper json;
     private final com.hsmibot.workflow.repository.WorkflowTaskRepository workflowTasks;
     private final com.hsmibot.workflow.repository.TaskStepRepository workflowSteps;
+    private final MissionActorResolver actors;
     private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry;
     public MissionService(HouseAccess a,MissionRepository m,RobotRepository r,MissionEventRepository e,ZoneRepository z,Clock c,
       com.hsmibot.house.service.HousePolicyService p,com.hsmibot.workflow.service.WorkflowService w,
       com.hsmibot.workflow.repository.WorkflowRepository d,com.hsmibot.mission.execution.MissionExecutionService x,tools.jackson.databind.json.JsonMapper j,
       com.hsmibot.workflow.repository.WorkflowTaskRepository wt,com.hsmibot.workflow.repository.TaskStepRepository ws,
+      MissionActorResolver ar,
       org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry){
-      access=a;missions=m;robots=r;events=e;zones=z;clock=c;policies=p;workflows=w;definitions=d;execution=x;json=j;workflowTasks=wt;workflowSteps=ws;this.telemetry=telemetry;
+      access=a;missions=m;robots=r;events=e;zones=z;clock=c;policies=p;workflows=w;definitions=d;execution=x;json=j;workflowTasks=wt;workflowSteps=ws;actors=ar;this.telemetry=telemetry;
     }
     @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req){return create(accountId,houseId,req,null);}
     @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req,String requestKey){
@@ -274,7 +276,7 @@ public class MissionService {
     @Transactional(readOnly=true)
     public Page<MissionDtos.View> list(Long accountId, Long houseId, String status, Long robotId, LocalDateTime from, LocalDateTime to, Pageable page) {
         policies.require(accountId,houseId,com.hsmibot.house.service.HousePolicyService.Permission.HISTORY); validateWindow(from,to); validateStatus(status);
-        return missions.searchViews(houseId,status,robotId,from,to,page);
+        return actors.enrichPage(houseId, missions.searchViews(houseId,status,robotId,from,to,page));
     }
     private Mission getAccessible(Long accountId, Long id) { var m=missions.findWithHouse(id).orElseThrow(()->notFound()); access.member(accountId,m.getRobot().getHouse().getHouseId()); return m; }
     @Transactional(readOnly=true)
@@ -328,8 +330,7 @@ public class MissionService {
     public MissionDtos.View view(Mission m) {
         Long robotId=m.getRobot().getRobotId();
         String phase="RUNNING".equals(m.getStatus())&&telemetry.getObject().localizingMission(robotId,m.getMissionId())?"LOCALIZING":null;
-        return new MissionDtos.View(m.getMissionId(),m.getRobot().getHouse().getHouseId(),robotId,m.getMissionName(),
-                m.getStatus(),m.getTriggerType(),m.getCreatedAt(),m.getStartedAt(),m.getCompletedAt(),m.getCancelledAt(),m.getErrorMessage(),phase);
+        return actors.toView(m, phase);
     }
     private MissionDtos.EventView eventView(MissionEvent e){return new MissionDtos.EventView(e.getMissionEventId(),e.getMission().getMissionId(),e.getMissionStep()==null?null:e.getMissionStep().getMissionStepId(),e.getEventType(),e.getSeverity(),e.getSource(),e.getTitle(),e.getDescription(),e.getDetectedPositionX(),e.getDetectedPositionY(),e.getDetectedZone()==null?null:e.getDetectedZone().getZoneId(),e.getOccurredAt(),e.getIdempotencyKey());}
     private void validateWindow(LocalDateTime from,LocalDateTime to){if(from!=null&&to!=null&&!from.isBefore(to))throw error(400,"INVALID_REQUEST","from phải trước to.");}
