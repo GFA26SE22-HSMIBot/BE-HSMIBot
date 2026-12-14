@@ -34,6 +34,7 @@ final class VoiceLocationNormalizer {
         return (" " + canonicalStart + " ")
                 .replaceAll("\\b(?:phong khach|living room|livingroom|living)\\b", "liv")
                 .replaceAll("\\b(?:phong bep|nha bep|bep|kitchen)\\b", "kit")
+                .replaceAll("\\b(?:wc|w c|nha ve sinh|phong ve sinh|ve sinh|toilet|bathroom|restroom)\\b", "wc")
                 .replaceAll("\\b(?:phong ngu (?:so )?(?:1|mot)|pn ?1|bedroom (?:number )?(?:1|one))\\b", "pn1")
                 .replaceAll("\\b(?:phong ngu (?:so )?(?:2|hai)|pn ?2|bedroom (?:number )?(?:2|two))\\b", "pn2")
                 .trim();
@@ -48,7 +49,7 @@ final class VoiceLocationNormalizer {
             return List.of(" start ", " diem bat dau ", " diem xuat phat ", " diem khoi hanh ")
                     .stream().anyMatch(paddedTranscript::contains);
         }
-        for (String areaCode : List.of("liv", "kit", "pn1", "pn2")) {
+        for (String areaCode : List.of("liv", "kit", "wc", "pn1", "pn2")) {
             if (paddedTarget.contains(" " + areaCode + " ")) {
                 return paddedTranscript.contains(" " + areaCode + " ");
             }
