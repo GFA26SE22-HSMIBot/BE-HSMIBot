@@ -155,6 +155,11 @@ public class VoiceCommandService {
                 .filter(t -> VoiceLocationNormalizer.containsLocation(normalized, t.name())
                         || VoiceLocationNormalizer.containsLocation(normalized, t.key()))
                 .toList();
+        // Patrol commands target a Zone, not every Endpoint inside that Zone. Prefer
+        // the dynamically configured Zone when the spoken room name matches both.
+        if ("PATROL_LOCATION".equals(intent) && matches.stream().anyMatch(t -> "ZONE".equals(t.type()))) {
+            matches = matches.stream().filter(t -> "ZONE".equals(t.type())).toList();
+        }
         boolean genericBedroom = VoiceLocationNormalizer.isGenericBedroom(normalized);
         List<Target> bedroomTargets = genericBedroom ? targets.stream()
                 .filter(t -> "ENDPOINT".equals(t.type()) && (VoiceLocationNormalizer.isBedroomTarget(t.name())
