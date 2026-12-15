@@ -78,6 +78,7 @@ public abstract class BaseFunctionalTest {
     protected static final Path FACE_ROOT = createTempDir("func-face-");
     protected static final Path MAP_ROOT = createTempDir("func-map-");
     protected static final Path MEDIA_ROOT = createTempDir("func-media-");
+    protected static final Path AVATAR_ROOT = createTempDir("func-avatar-");
     private static final AtomicInteger IP_SEQ = new AtomicInteger(10);
     private static volatile String cachedDefaultPasswordHash;
 
@@ -94,6 +95,7 @@ public abstract class BaseFunctionalTest {
         registry.add("app.face.storage-root", () -> FACE_ROOT.toString());
         registry.add("app.mapping.storage-root", () -> MAP_ROOT.toString());
         registry.add("app.media.local.root", () -> MEDIA_ROOT.toString());
+        registry.add("app.avatar.storage-root", () -> AVATAR_ROOT.toString());
         registry.add("app.media.min-free-bytes", () -> "0");
     }
 
