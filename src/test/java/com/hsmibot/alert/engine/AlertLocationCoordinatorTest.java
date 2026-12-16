@@ -33,6 +33,7 @@ class AlertLocationCoordinatorTest {
     private final LocalizationService operations = mock(LocalizationService.class);
     private final ActiveMaps maps = mock(ActiveMaps.class);
     private final ZoneResolverService zones = mock(ZoneResolverService.class);
+    private final PoseHistoryService poses = mock(PoseHistoryService.class);
     private final HouseRealtimePublisher realtime = mock(HouseRealtimePublisher.class);
 
     @Test
@@ -71,17 +72,56 @@ class AlertLocationCoordinatorTest {
     }
 
     @Test
-    void executingMissionAndOfflineRobotKeepTheAlertWithoutPublishingAnOperation() {
+    void executingMissionCanUseLateTelemetryWithoutPublishingAnOperation() {
         var alert = alert(1L, NOW.minusSeconds(1));
+        setup(alert);
+        when(missions.existsByRobotRobotIdAndStatusIn(eq(1L), any())).thenReturn(true);
+        var service = service();
+        service.enrichPendingAlerts();
+        assertThat(alert.getLocationStatus()).isEqualTo("PENDING");
+
+        Instant at = alert.getObservationTimestamp();
+        var pose = new PoseHistoryService.PoseSample(at, 20L, "home", 1, 2, 0, true);
+        when(poses.nearest(1L, at)).thenReturn(Optional.of(pose));
+        when(zones.resolve(10L, 1L, at, pose))
+                .thenReturn(new LocationResolution(20L, "1", null, "Bếp", null, null, null, at, "RESOLVED", "POSE_ZONE", null));
+        service.enrichPendingAlerts();
+        assertThat(alert.getLocationStatus()).isEqualTo("RESOLVED");
+        assertThat(alert.getLocationSource()).isEqualTo("POSE_ZONE");
+        verifyNoInteractions(operations);
+    }
+
+    @Test
+    void missingPoseExpiresWhileRobotIsBusy() {
+        var alert = alert(1L, NOW.minusSeconds(7));
         setup(alert);
         when(missions.existsByRobotRobotIdAndStatusIn(eq(1L), any())).thenReturn(true);
         service().enrichPendingAlerts();
         assertThat(alert.getLocationStatus()).isEqualTo("UNKNOWN");
-        alert.setLocationStatus("PENDING");
-        when(telemetry.recentlyOnline(1L)).thenReturn(false);
-        service().enrichPendingAlerts();
-        assertThat(alert.getLocationStatus()).isEqualTo("UNKNOWN");
         verifyNoInteractions(operations);
+    }
+
+    @Test
+    void telemetryCanResolveAnAlertWhileFallbackIsStillInFlight() {
+        Instant at = NOW.minusSeconds(1);
+        var alert = alert(1L, at);
+        setup(alert);
+        var sent = new LocalizationRequestView("request", "AUTO_LOCALIZE", "SENT", null, NOW, null);
+        when(operations.locateAlert(10L, 1L, at)).thenReturn(sent);
+        when(operations.find("request")).thenReturn(Optional.of(sent));
+        var service = service();
+        service.enrichPendingAlerts();
+
+        var pose = new PoseHistoryService.PoseSample(at, 20L, "home", 1, 2, 0, true);
+        when(poses.nearest(1L, at)).thenReturn(Optional.of(pose));
+        when(zones.resolve(10L, 1L, at, pose))
+                .thenReturn(new LocationResolution(20L, "1", null, "Bếp", null, null, null, at, "RESOLVED", "POSE_ZONE", null));
+
+        service.enrichPendingAlerts();
+
+        assertThat(alert.getLocationSource()).isEqualTo("POSE_ZONE");
+        verify(operations).locateAlert(anyLong(), anyLong(), any());
+        verify(operations, never()).alertLocationResult(anyString());
     }
 
     @Test
@@ -115,7 +155,7 @@ class AlertLocationCoordinatorTest {
         var mqtt = new MqttSettings();
         mqtt.setEnabled(true);
         return new AlertLocationCoordinator(alerts, mock(AlertRecipientRepository.class), telemetry, missions,
-                operations, maps, zones, realtime, Clock.fixed(NOW, ZoneOffset.UTC), mqtt);
+                operations, maps, zones, poses, realtime, Clock.fixed(NOW, ZoneOffset.UTC), mqtt);
     }
 
     private RobotMap setup(Alert alert) {

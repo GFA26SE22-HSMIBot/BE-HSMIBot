@@ -81,6 +81,18 @@ sequenceDiagram
 - **MQTT:** unchanged payload; pose history derived from existing telemetry.
 - **STOMP:** `alert.updated` with alertId, severity, previous/new, reason, location fields.
 
+### Location from telemetry
+
+MQTT telemetry records the pose in the existing in-memory history before queuing database work.
+The sample time comes from the telemetry send time and the robot's reported pose age.
+Person, intrusion and fire alerts look up the pose at the observation time and use the existing
+zone polygons on the active map. Alert delivery proceeds while any missing location is resolved.
+Pending alerts check for newly received telemetry even during a mission. An idle, online robot
+can also receive one fallback request at a time. During mission preparation, alerts may
+join the scan match already in progress. Pending observations covered by the same verified
+stationary result can share it. A location update refreshes the incident and its
+notification snapshots.
+
 ## 18–19. Configuration
 
 **Active (staging defaults):**

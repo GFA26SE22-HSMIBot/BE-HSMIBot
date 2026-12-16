@@ -13,6 +13,8 @@ import com.hsmibot.navigation.LocalizationService;
 import com.hsmibot.realtime.HouseRealtimePublisher;
 import com.hsmibot.robot.service.RobotTelemetryService;
 import com.hsmibot.workflow.mqtt.MqttSettings;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -31,6 +33,7 @@ import java.util.stream.Collectors;
 @Service
 public class AlertLocationCoordinator {
     static final Duration EVENT_WINDOW = Duration.ofSeconds(6);
+    private static final Logger log = LoggerFactory.getLogger(AlertLocationCoordinator.class);
 
     private record Request(String id, Long houseId, Long mapId, String mapKey, String mapHash,
                            Instant eventAt, Instant sentAt) {}
@@ -43,6 +46,7 @@ public class AlertLocationCoordinator {
     private final LocalizationService operations;
     private final ActiveMaps maps;
     private final ZoneResolverService zones;
+    private final PoseHistoryService poses;
     private final HouseRealtimePublisher realtime;
     private final Clock clock;
     private final MqttSettings mqtt;
@@ -50,6 +54,7 @@ public class AlertLocationCoordinator {
     public AlertLocationCoordinator(AlertRepository alerts, AlertRecipientRepository recipients,
                                     RobotTelemetryService telemetry, MissionRepository missions,
                                     LocalizationService operations, ActiveMaps maps, ZoneResolverService zones,
+                                    PoseHistoryService poses,
                                     HouseRealtimePublisher realtime, Clock clock,
                                     MqttSettings mqtt) {
         this.alerts = alerts;
@@ -59,6 +64,7 @@ public class AlertLocationCoordinator {
         this.operations = operations;
         this.maps = maps;
         this.zones = zones;
+        this.poses = poses;
         this.realtime = realtime;
         this.clock = clock;
         this.mqtt = mqtt;
@@ -75,15 +81,11 @@ public class AlertLocationCoordinator {
     }
 
     private void enrich(Long robotId, List<Alert> pending) {
+        pending = pending.stream().filter(alert -> !resolveFromTelemetry(alert)).toList();
+        if (pending.isEmpty()) return;
         Long houseId = pending.getFirst().getHouse().getHouseId();
         RobotMap map = maps.find(houseId).orElse(null);
         var request = requests.get(robotId);
-        if (!mqtt.isEnabled() || !telemetry.recentlyOnline(robotId) || map == null || !"READY".equals(map.getStatus())
-                || maps.imageSha256(map) == null
-                || map.getRobotMapKey() == null) {
-            pending.forEach(alert -> update(alert, null));
-            return;
-        }
         if (request != null) {
             var outcome = operations.find(request.id()).orElse(null);
             if (outcome != null && "SENT".equals(outcome.status())) return;
@@ -94,7 +96,7 @@ public class AlertLocationCoordinator {
             boolean valid = data != null && observed != null && !observed.isBefore(request.sentAt().minusSeconds(1))
                     && !observed.isAfter(request.sentAt().plusSeconds(10))
                     && !localizedAt.isBefore(request.eventAt()) && !localizedAt.isAfter(observed)
-                    && request.houseId().equals(houseId) && request.mapId().equals(map.getMapId())
+                    && map != null && request.houseId().equals(houseId) && request.mapId().equals(map.getMapId())
                     && Objects.equals(request.mapHash(), map.getImageSha256())
                     && Objects.equals(request.mapKey(), map.getRobotMapKey())
                     && request.mapHash().equals(data.path("mapSha256").asText())
@@ -102,6 +104,9 @@ public class AlertLocationCoordinator {
             LocationResolution resolved = valid ? zones.resolveOnMap(map, houseId, robotId, data.path("x").asDouble(),
                     data.path("y").asDouble(), data.path("yaw").asDouble(), localizedAt, data.path("source").asText()) : null;
             Instant through = valid ? localizedAt : observed == null ? request.sentAt() : observed;
+            log.info("Alert location fallback robotId={} requestId={} result={} code={} verified={}",
+                    robotId, request.id(), outcome == null ? "MISSING" : outcome.status(),
+                    outcome == null ? null : outcome.code(), valid);
             for (Alert alert : pending) {
                 if (houseId.equals(alert.getHouse().getHouseId())
                         && alert.getObservationTimestamp() != null
@@ -110,13 +115,13 @@ public class AlertLocationCoordinator {
             }
             return;
         }
+        Instant now = clock.instant();
         var preparingMission = telemetry.localizingMissionId(robotId);
         boolean preparing = preparingMission != null && preparingMission > 0;
-        if (!preparing && missions.existsByRobotRobotIdAndStatusIn(robotId, MissionExecutionService.EXECUTING)) {
-            pending.forEach(alert -> update(alert, null));
-            return;
-        }
-        Instant now = clock.instant();
+        boolean canRequest = mqtt.isEnabled() && telemetry.recentlyOnline(robotId)
+                && map != null && "READY".equals(map.getStatus()) && map.getRobotMapKey() != null
+                && maps.imageSha256(map) != null
+                && (preparing || !missions.existsByRobotRobotIdAndStatusIn(robotId, MissionExecutionService.EXECUTING));
         for (Alert alert : pending) {
             Instant eventAt = alert.getObservationTimestamp();
             if (!houseId.equals(alert.getHouse().getHouseId()) || eventAt == null || eventAt.isBefore(now.minus(EVENT_WINDOW))
@@ -124,16 +129,30 @@ public class AlertLocationCoordinator {
                 update(alert, null);
                 continue;
             }
+            if (!canRequest) continue;
             try {
                 var operation = preparing ? operations.locateAlertDuringPreparation(houseId, robotId, eventAt)
                         : operations.locateAlert(houseId, robotId, eventAt);
                 requests.put(robotId, new Request(operation.requestId(), houseId, map.getMapId(),
                         map.getRobotMapKey(), map.getImageSha256(), eventAt, operation.sentAt()));
+                log.info("Alert location fallback requested robotId={} alertId={} requestId={}",
+                        robotId, alert.getAlertId(), operation.requestId());
             } catch (ApiException e) {
-                pending.stream().filter(a -> "PENDING".equals(a.getLocationStatus())).forEach(a -> update(a, null));
+                log.debug("Alert location fallback deferred robotId={} alertId={} reason={}",
+                        robotId, alert.getAlertId(), e.code());
             }
             return;
         }
+    }
+
+    private boolean resolveFromTelemetry(Alert alert) {
+        var at = alert.getObservationTimestamp();
+        var pose = poses.nearest(alert.getRobotId(), at).orElse(null);
+        if (pose == null) return false;
+        var location = zones.resolve(alert.getHouse().getHouseId(), alert.getRobotId(), at, pose);
+        if ("UNKNOWN".equals(location.locationStatus())) return false;
+        update(alert, location);
+        return true;
     }
 
     private void update(Alert alert, LocationResolution location) {
