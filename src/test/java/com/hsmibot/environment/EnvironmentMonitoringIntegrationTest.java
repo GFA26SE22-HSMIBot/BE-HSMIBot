@@ -175,6 +175,26 @@ class EnvironmentMonitoringIntegrationTest {
   assertThat(view.environment()).as("a payload that predates environment reports none, it does not fail").isNull();
  }
 
+ @Test void telemetryPoseIsImmediatelyAvailableAtItsCaptureTime(){
+  Instant sentAt=Instant.now().minusSeconds(1);
+  String packet="""
+    {"schemaVersion":2,"type":"TELEMETRY","robotId":"hsmibot","bootId":"%s","sequence":1,
+     "sentAt":"%s","pose":{"frameId":"map","x":1.4,"y":-0.5,"yaw":0,"ageMs":350},
+     "batteryMillivolts":null,"navigation":null,
+     "localization":{"status":"READY","startPose":"CONFIGURED","amcl":"ACTIVE","ageMs":20,"covariance":null}}
+    """.formatted(boot,sentAt);
+
+  inbound.accept(mqtt.telemetry(),packet.getBytes(),false,0,wire);
+
+  Instant captureAt=sentAt.minusMillis(350);
+  assertThat(poses.nearest(robot,captureAt)).hasValueSatisfying(pose->{
+   assertThat(pose.at()).isEqualTo(captureAt);
+   assertThat(pose.localizationReady()).isTrue();
+   assertThat(pose.x()).isEqualTo(1.4);
+  });
+  assertThat(poses.nearest(robot,captureAt.minusMillis(1))).isEmpty();
+ }
+
  @Test void aValidEnvironmentSampleIsLivePerSensorWithItsOwnMetricAndUnit(){
   inbound.accept(mqtt.telemetry(),telemetry(boot,1,sample(420,"213","198","27.4","61.0")).getBytes(),false,0,wire);
   var env=status.status(owner,robot).environment();

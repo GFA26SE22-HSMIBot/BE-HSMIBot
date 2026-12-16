@@ -347,8 +347,10 @@ public class AlertEngineService {
                 alert.setPositionY(null);
                 alert.setRobotYaw(null);
                 alert.setPoseTimestamp(null);
+                return;
             }
-        } else if (mqtt.isEnabled()
+        }
+        if (mqtt.isEnabled()
                 && java.util.Objects.equals(mqtt.getRobotDatabaseId(), robot.getRobotId())
                 && !observation.observedAt().isBefore(Instant.now().minus(AlertLocationCoordinator.EVENT_WINDOW))) {
             alert.setLocationStatus("PENDING");

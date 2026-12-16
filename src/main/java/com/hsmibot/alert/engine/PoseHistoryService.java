@@ -30,10 +30,10 @@ public class PoseHistoryService {
         Deque<PoseSample> ring = rings.computeIfAbsent(robotId, id -> new ArrayDeque<>());
         synchronized (ring) {
             prune(ring, sample.at());
-            // Keep chronological order; drop older duplicates arriving late near the tail.
-            while (!ring.isEmpty() && !ring.peekLast().at().isBefore(sample.at())) {
-                ring.removeLast();
-            }
+            // A fresh telemetry packet can still carry a pose older than the last one.
+            // Preserve newer samples and replace an equal-time sample with its latest readiness.
+            if (!ring.isEmpty() && ring.peekLast().at().isAfter(sample.at())) return;
+            if (!ring.isEmpty() && ring.peekLast().at().equals(sample.at())) ring.removeLast();
             ring.addLast(sample);
             while (ring.size() > Math.max(8, settings.getPoseHistoryCapacity())) {
                 ring.removeFirst();

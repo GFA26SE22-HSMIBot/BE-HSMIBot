@@ -27,6 +27,19 @@ class PoseHistoryServiceTest {
     }
 
     @Test
+    void olderPoseInLaterPacketDoesNotEraseLatestPose() {
+        var settings = new AlertEngineSettings(true, null, null, Duration.ofSeconds(5),
+                Duration.ofSeconds(2), 2.0, 64, null);
+        var history = new PoseHistoryService(settings);
+        Instant at = Instant.now().minusSeconds(1);
+        var current = new PoseHistoryService.PoseSample(at, 15L, "home", 2, 3, 1, true);
+        history.record(1L, current);
+        history.record(1L, new PoseHistoryService.PoseSample(at.minusMillis(500), 15L, "home", 1, 1, 0, true));
+
+        assertThat(history.nearest(1L, at)).contains(current);
+    }
+
+    @Test
     void usesLastValidPoseWhileRobotIsStationary() {
         AlertEngineSettings settings = new AlertEngineSettings(
                 true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(5),

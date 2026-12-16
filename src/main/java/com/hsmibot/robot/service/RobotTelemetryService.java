@@ -213,9 +213,10 @@ public class RobotTelemetryService {
         // The key being present at all is what proves the robot has an environment source, so a
         // robot that only ever publishes environment:null still reports UNAVAILABLE, not "no source".
         if (snapshot.environmentReported()) environmentSeen.add(robotId);
+        // Alert location reads this in-memory history even when the I/O worker is backlogged.
+        recordPoseHistory(robotId, snapshot);
         latest.put(robotId, snapshot);
         worker.execute(() -> {
-            recordPoseHistory(robotId, snapshot);
             record(robotId, snapshot);
             if (snapshot.mode() != null) observed(robotId, snapshot);
             Long houseId = houses.get(robotId);
@@ -379,12 +380,12 @@ public class RobotTelemetryService {
 
     private void recordPoseHistory(Long robotId, Snapshot s) {
         if (poseHistory == null || s.pose() == null) return;
-        Instant at = s.sentAt() != null ? s.sentAt() : s.receivedAt();
-        if (s.pose().ageMs() != null && s.pose().ageMs() >= 0) {
-            at = s.receivedAt().minusMillis(s.pose().ageMs());
-        }
+        Instant at = s.sentAt().minusMillis(s.pose().ageMs());
+        // Small robot clock lead must not put this observation after its receipt.
+        if (at.isAfter(s.receivedAt())) at = s.receivedAt();
         boolean ready = s.localizationReported() && s.localization() != null
-                && "READY".equalsIgnoreCase(s.localization().status());
+                && "READY".equalsIgnoreCase(s.localization().status())
+                && (s.mode() == null || "NAVIGATION".equals(s.mode().mode()));
         String mapKey = s.mode() != null ? s.mode().activeMap() : null;
         poseHistory.record(robotId, new com.hsmibot.alert.engine.PoseHistoryService.PoseSample(
                 at, null, mapKey, s.pose().x(), s.pose().y(), s.pose().yaw(), ready));
