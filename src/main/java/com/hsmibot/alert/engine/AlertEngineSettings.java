@@ -24,7 +24,7 @@ public class AlertEngineSettings {
             @Value("${app.alert.engine.max-pose-interpolation-gap:PT2S}") Duration maxPoseInterpolationGap,
             @Value("${app.alert.engine.correlation-distance-m:2.0}") double correlationDistanceM,
             @Value("${app.alert.engine.pose-history-capacity:256}") int poseHistoryCapacity,
-            @Value("${app.alert.engine.pose-history-retention:PT5M}") Duration poseHistoryRetention) {
+            @Value("${app.alert.engine.pose-history-retention:PT60S}") Duration poseHistoryRetention) {
         this.enabled = enabled;
         this.correlationWindow = correlationWindow == null ? Duration.ofSeconds(120) : correlationWindow;
         this.sensorMaxAge = sensorMaxAge == null ? Duration.ofSeconds(30) : sensorMaxAge;
@@ -32,7 +32,7 @@ public class AlertEngineSettings {
         this.maxPoseInterpolationGap = maxPoseInterpolationGap == null ? Duration.ofSeconds(2) : maxPoseInterpolationGap;
         this.correlationDistanceM = correlationDistanceM <= 0 ? 2.0 : correlationDistanceM;
         this.poseHistoryCapacity = poseHistoryCapacity <= 0 ? 256 : poseHistoryCapacity;
-        this.poseHistoryRetention = poseHistoryRetention == null ? Duration.ofMinutes(5) : poseHistoryRetention;
+        this.poseHistoryRetention = poseHistoryRetention == null ? Duration.ofSeconds(60) : poseHistoryRetention;
     }
 
     public boolean isEnabled() { return enabled; }

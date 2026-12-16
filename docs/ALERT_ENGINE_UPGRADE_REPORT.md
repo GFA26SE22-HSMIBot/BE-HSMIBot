@@ -93,6 +93,14 @@ join the scan match already in progress. Pending observations covered by the sam
 stationary result can share it. A location update refreshes the incident and its
 notification snapshots.
 
+The same location history stores the confirmed zone for each usable telemetry pose. A different
+zone needs two consecutive samples. Between zones, the previous label can be held for up to two
+seconds while the pose is within 0.05 m of that zone. Outside this transition the current zone
+is unknown. Loss of localization, a new robot boot, or a changed map identity clears the location
+history. The current label is exposed by robot status and mission route status. The existing
+robot.current_zone_id changes only when its value changes. These rules apply to zone labels and
+leave the navigation polygons and policies intact.
+
 ## 18–19. Configuration
 
 **Active (staging defaults):**
@@ -105,7 +113,7 @@ app.alert.engine.pose-max-age=PT5S
 app.alert.engine.max-pose-interpolation-gap=PT2S
 app.alert.engine.correlation-distance-m=2.0
 app.alert.engine.pose-history-capacity=256
-app.alert.engine.pose-history-retention=PT5M
+app.alert.engine.pose-history-retention=PT60S
 ```
 
 Fire cooldown PT120S / UNKNOWN PT60S / house sensor thresholds / LIVE_FIRE_FIRE_CONFIRM_HITS=1 **unchanged**.

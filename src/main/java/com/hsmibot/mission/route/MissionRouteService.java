@@ -72,7 +72,9 @@ public class MissionRouteService {
                        @Schema(description = "Luật Zone đang áp dụng tại vị trí robot (footprint + sai số định vị).") List<String> activePolicyIds,
                        @Schema(description = "Giới hạn tốc độ thẳng suy ra từ kế hoạch và vị trí; không phải vận tốc đo được.") double effectiveMaxLinearVelocity,
                        double effectiveMaxAngularVelocity,
-                       @Schema(description = "Telemetry hiện không gửi vận tốc.", example = "false") boolean velocityReported) {}
+                       @Schema(description = "Telemetry hiện không gửi vận tốc.", example = "false") boolean velocityReported,
+                       @Schema(description = "Current room label on the live map.", nullable = true)
+                       RobotTelemetryService.CurrentZone currentZone) {}
     @Schema(name = "MissionRouteTrajectory", description = "Vị trí robot đã lưu trong khung thời gian Mission (mẫu thưa theo app.robot.mqtt.telemetry-history-seconds).")
     public record Trajectory(int sampleIntervalSeconds, List<List<Double>> points) {}
     @Schema(name = "WorkflowRoutePreview")
@@ -167,7 +169,9 @@ public class MissionRouteService {
                 if (p.maxAngularVelocity() != null) angular = Math.min(angular, p.maxAngularVelocity());
             }
         }
-        return new Live(pose, status.plan(), status.lastSeenAt(), active, linear, angular, false);
+        var zone = status.currentZone();
+        if (zone != null && plan != null && !zone.mapId().equals(plan.mapId())) zone = null;
+        return new Live(pose, status.plan(), status.lastSeenAt(), active, linear, angular, false, zone);
     }
 
     private org.locationtech.jts.geom.Polygon polygon(List<List<Double>> vertices) {

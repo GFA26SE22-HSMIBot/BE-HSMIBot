@@ -324,7 +324,7 @@ public class MappingService {
    if(jdbc.queryForObject("select count(*) from mission_event where detected_zone_id=?",Long.class,zid)>0)
      throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");
    unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zid)); // its Endpoints stay on the Map, outside every Zone
-   // A legacy robot.current_zone_id (unmapped) still holds a foreign key in PostgreSQL.
+   jdbc.update("update robot set current_zone_id=null where current_zone_id=?",zid);
    try{zones.delete(z);zones.flush();}
    catch(DataIntegrityViolationException legacy){throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");}
    configurations.changed(m,before);return new Deleted(zid);

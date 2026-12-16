@@ -330,11 +330,11 @@ public class AlertEngineService {
         applyLocation(alert, location, observation);
         alert.setCategory(observation.category().name());
         alert.setRobotId(robot.getRobotId());
-        if (!"UNKNOWN".equals(location.locationStatus())) return;
+        if (!"UNKNOWN".equals(location.locationStatus()) || "POSE_OUTSIDE_ZONE".equals(location.locationSource())) return;
         var mission = missions.findFirstByRobotRobotIdAndStatusInOrderByCreatedAtAscMissionIdAsc(robot.getRobotId(),
                 com.hsmibot.mission.execution.MissionExecutionService.EXECUTING).orElse(null);
         boolean preparing = mission != null && telemetry.getObject().localizingMission(robot.getRobotId(), mission.getMissionId());
-        if (mission != null && !preparing) {
+        if (mission != null && !preparing && !"POSE_ZONE_PENDING".equals(location.locationSource())) {
             var zone = missionLocation.estimate(mission, robot.getHouse().getHouseId(), observation.observedAt());
             if (zone != null) {
                 alert.setZone(zone);

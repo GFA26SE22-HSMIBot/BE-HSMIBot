@@ -62,6 +62,7 @@ class EnvironmentMonitoringIntegrationTest {
  @Autowired RobotRepository robots; @Autowired SensorThresholdRepository thresholds;
  @Autowired MapRepository maps; @Autowired ZoneRepository zones;
  @Autowired PoseHistoryService poses;
+ @Autowired com.hsmibot.alert.engine.ZoneResolverService zoneResolver;
  @Autowired @Qualifier("brokerChannel") SubscribableChannel broker;
  @Autowired EnvironmentEpisodeRepository episodes; @Autowired AlertRepository alerts;
  @Autowired AlertRecipientRepository recipients;
@@ -193,6 +194,59 @@ class EnvironmentMonitoringIntegrationTest {
    assertThat(pose.x()).isEqualTo(1.4);
   });
   assertThat(poses.nearest(robot,captureAt.minusMillis(1))).isEmpty();
+ }
+
+ @Test void patrolTelemetrySharesStableZoneWithAlertsAndClearsItOnLoss() {
+  Long[] zoneIds=new TransactionTemplate(manager).execute(tx->{
+   var home=houses.findById(house).orElseThrow();
+   var map=new RobotMap();
+   map.setHouse(home);map.setMapName("Patrol rooms");map.setMapVersion("1");map.setRobotMapKey("rooms");
+   map.setFrameId("map");map.setOriginYaw(BigDecimal.ZERO);map.setBundleKey(UUID.randomUUID().toString());map.setStatus("READY");
+   maps.saveAndFlush(map);
+   home.setActiveMapId(map.getMapId());
+   return new Long[]{room(map,"LIVING",0,1),room(map,"KITCHEN",1.024,2)};
+  });
+  Instant at=Instant.now().minusSeconds(3);
+  roomPose(1,at,0.9,"READY");
+  roomPose(2,at.plusMillis(500),0.99,"READY");
+  await(()->java.util.Objects.equals(robots.findById(robot).orElseThrow().getCurrentZoneId(),zoneIds[0]));
+  roomPose(3,at.plusMillis(1000),1.012,"READY");
+  await(()->poses.nearest(robot,at.plusMillis(1000)).map(pose->pose.zone()!=null).orElse(false));
+  assertThat(poses.nearest(robot,at.plusMillis(1000)).orElseThrow().zone().zoneName()).isEqualTo("LIVING");
+  roomPose(4,at.plusMillis(1500),1.03,"READY");
+  roomPose(5,at.plusMillis(2000),1.10,"READY");
+  await(()->java.util.Objects.equals(robots.findById(robot).orElseThrow().getCurrentZoneId(),zoneIds[1]));
+  assertThat(status.status(owner,robot).currentZone().zoneName()).isEqualTo("KITCHEN");
+  var gapAt=at.plusMillis(1000);
+  var gapPose=poses.nearest(robot,gapAt).orElseThrow();
+  assertThat(new TransactionTemplate(manager).execute(tx->zoneResolver.resolve(house,robot,gapAt,gapPose))
+          .zoneNameSnapshot()).isEqualTo("LIVING");
+
+  roomPose(6,at.plusMillis(2500),1.10,"UNVERIFIED");
+  assertThat(status.status(owner,robot).currentZone()).isNull();
+  assertThat(poses.nearest(robot,at.plusMillis(2500))).isEmpty();
+  await(()->robots.findById(robot).orElseThrow().getCurrentZoneId()==null);
+ }
+
+ private Long room(RobotMap map,String name,double left,double right) {
+  var zone=new Zone();
+  zone.setMap(map);zone.setZoneKey(name);zone.setZoneName(name);zone.setZoneType("FREE_SPEED");
+  zone.setStatus("ACTIVE");zone.setFrameId("map");
+  zone.setBoundaryData(json.writeValueAsString(List.of(
+          java.util.Map.of("x",left,"y",0),java.util.Map.of("x",right,"y",0),
+          java.util.Map.of("x",right,"y",1),java.util.Map.of("x",left,"y",1))));
+  return zones.saveAndFlush(zone).getZoneId();
+ }
+
+ private void roomPose(long sequence,Instant at,double x,String readiness) {
+  var wireMessage=json.readTree("""
+          {"schemaVersion":2,"type":"TELEMETRY","robotId":"hsmibot","bootId":"%s","sequence":%d,
+           "sentAt":"%s","pose":{"frameId":"map","x":0,"y":0.5,"yaw":0,"ageMs":0},
+           "batteryMillivolts":null,"navigation":null,
+           "localization":{"status":"%s","startPose":"CONFIGURED","amcl":"ACTIVE","ageMs":0,"covariance":null}}
+          """.formatted(boot,sequence,at,readiness));
+  ((tools.jackson.databind.node.ObjectNode)wireMessage.path("pose")).put("x",x);
+  inbound.accept(mqtt.telemetry(),json.writeValueAsBytes(wireMessage),false,0,wire);
  }
 
  @Test void aValidEnvironmentSampleIsLivePerSensorWithItsOwnMetricAndUnit(){

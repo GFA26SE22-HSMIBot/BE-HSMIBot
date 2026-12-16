@@ -64,6 +64,10 @@ public class Robot extends AuditableEntity {
     @Column(name = "battery_voltage")
     private BigDecimal batteryVoltage;
 
+    // Written by the conditional telemetry update; regular Robot saves never overwrite it.
+    @Column(name = "current_zone_id", insertable = false, updatable = false)
+    private Long currentZoneId;
+
     @Column(name = "last_position_x")
     private BigDecimal lastPositionX;
 
