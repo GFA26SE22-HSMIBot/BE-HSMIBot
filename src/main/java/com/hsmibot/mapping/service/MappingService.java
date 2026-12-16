@@ -321,10 +321,10 @@ public class MappingService {
    releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);return view(z);}
  @Transactional public Deleted deleteZone(Long id,Long mapId,Long zid){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);
-   if(jdbc.queryForObject("select count(*) from mission_event where detected_zone_id=?",Long.class,zid)>0)
+   if(jdbc.queryForObject("select exists(select 1 from robot where current_zone_id=?)"
+       + " or exists(select 1 from mission_event where detected_zone_id=?)",Boolean.class,zid,zid))
      throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");
    unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zid)); // its Endpoints stay on the Map, outside every Zone
-   jdbc.update("update robot set current_zone_id=null where current_zone_id=?",zid);
    try{zones.delete(z);zones.flush();}
    catch(DataIntegrityViolationException legacy){throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");}
    configurations.changed(m,before);return new Deleted(zid);
