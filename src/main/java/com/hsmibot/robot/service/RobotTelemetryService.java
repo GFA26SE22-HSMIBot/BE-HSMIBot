@@ -1,6 +1,11 @@
 package com.hsmibot.robot.service;
 
 import com.hsmibot.common.api.ApiException;
+import com.hsmibot.alert.engine.AlertEngineSettings;
+import com.hsmibot.alert.engine.PoseHistoryService;
+import com.hsmibot.alert.engine.PoseHistoryService.PoseSample;
+import com.hsmibot.alert.engine.PoseHistoryService.ZonePosition;
+import com.hsmibot.alert.engine.ZoneResolverService;
 import static com.hsmibot.environment.service.EnvironmentMonitoringService.LIVE;
 import static com.hsmibot.environment.service.EnvironmentMonitoringService.STALE;
 import static com.hsmibot.environment.service.EnvironmentMonitoringService.UNAVAILABLE;
@@ -84,6 +89,8 @@ public class RobotTelemetryService {
             @Schema(description="DHT22 độ ẩm, %.") Reading humidityPct,
             @Schema(description="Phản hồi tương đối MQ-2 và trạng thái hiệu chuẩn; null nếu không gửi.",nullable=true) GasEstimate mq2,
             @Schema(description="Phản hồi tương đối MQ-135 và trạng thái hiệu chuẩn; null nếu không gửi.",nullable=true) GasEstimate mq135) {}
+    @Schema(name="RobotCurrentZone", description="Display zone from a recent pose on the active map.")
+    public record CurrentZone(Long mapId, Long zoneId, String zoneName, Instant sampledAt) {}
     @Schema(name="RobotStatus") public record Status(
             @Schema(example="5") Long robotId,
             @Schema(description="Nhận telemetry trong cửa sổ online gần nhất.",example="true") boolean online,
@@ -99,7 +106,8 @@ public class RobotTelemetryService {
             @Schema(description="Môi trường mới nhất; null khi Backend chưa từng nhận trường environment cho robot này (telemetry cũ vẫn hợp lệ).",nullable=true) Environment environment,
             @Schema(description="Localization mới nhất; null khi telemetry gần nhất không có khóa localization (Gateway cũ, không có nguồn). Chỉ để hiển thị, không cấp quyền thực thi.",nullable=true) Localization localization,
             @Schema(description="Chế độ Robot (Mode Manager) mới nhất; null khi telemetry gần nhất không có khóa mode (Robot cũ, coi như NAVIGATION).",nullable=true) Mode mode,
-            @Schema(description="Giới hạn vận tốc Teleop Gateway thực sự chấp nhận; null khi Robot cũ không gửi khóa teleop. Chỉ để hiển thị và đặt biên slider — Gateway vẫn là nơi enforce.",nullable=true) TeleopLimits teleop) {}
+            @Schema(description="Giới hạn vận tốc Teleop Gateway thực sự chấp nhận; null khi Robot cũ không gửi khóa teleop. Chỉ để hiển thị và đặt biên slider — Gateway vẫn là nơi enforce.",nullable=true) TeleopLimits teleop,
+            @Schema(description="Confirmed zone; null outside a zone or when the pose is no longer valid.",nullable=true) CurrentZone currentZone) {}
     @Schema(name="RobotTeleopLimits") public record TeleopLimits(
             @Schema(description="Trần vận tốc dài opt-in (HSMIBOT_MAX_LINEAR_SPEED) Gateway đang áp dụng; 0 nghĩa là Robot từ chối Teleop.",example="0.20") double maxLinearSpeed,
             @Schema(description="Trần vận tốc góc, cố định và độc lập với profile tuyến tính.",example="0.80") double maxAngularSpeed) {}
@@ -160,7 +168,15 @@ public class RobotTelemetryService {
     private final com.hsmibot.environment.EnvironmentSettings environment;
     private final com.hsmibot.environment.service.EnvironmentMonitoringService monitoring;
     private final org.springframework.context.ApplicationEventPublisher events;
-    private final com.hsmibot.alert.engine.PoseHistoryService poseHistory;
+    private final PoseHistoryService poseHistory;
+    private final ZoneResolverService zoneResolver;
+    private final AlertEngineSettings locationSettings;
+    private record ZoneReading(long epoch, ZonePosition position) {}
+    private final Map<Long, ZoneReading> zonePositions = new ConcurrentHashMap<>();
+    private final Map<Long, Long> locationEpochs = new ConcurrentHashMap<>();
+    private final Map<Long, Long> processedLocationEpochs = new java.util.HashMap<>();
+    // Owned by the telemetry worker. Empty records a successfully cleared current_zone_id.
+    private final Map<Long, java.util.Optional<Long>> persistedZones = new java.util.HashMap<>();
     /** Published from the telemetry worker (never the MQTT callback thread) for every accepted sample with a non-null mode. */
     public record ModeObserved(Long robotId, Mode mode) {}
     /** Robots whose telemetry has carried the optional environment field at least once. */
@@ -181,11 +197,14 @@ public class RobotTelemetryService {
             com.hsmibot.environment.EnvironmentSettings environment,
             com.hsmibot.environment.service.EnvironmentMonitoringService monitoring,
             org.springframework.context.ApplicationEventPublisher events,
-            @org.springframework.beans.factory.annotation.Autowired(required = false)
-            com.hsmibot.alert.engine.PoseHistoryService poseHistory) {
+            PoseHistoryService poseHistory,
+            @org.springframework.context.annotation.Lazy ZoneResolverService zoneResolver,
+            AlertEngineSettings locationSettings) {
         this.settings=settings; this.contract=contract; this.robots=robots; this.history=history; this.access=access; this.tx=new TransactionTemplate(tm);
         this.realtime=realtime; this.environment=environment; this.monitoring=monitoring; this.events=events;
         this.poseHistory = poseHistory;
+        this.zoneResolver = zoneResolver;
+        this.locationSettings = locationSettings;
         environment.validate();
     }
 
@@ -213,14 +232,24 @@ public class RobotTelemetryService {
         // The key being present at all is what proves the robot has an environment source, so a
         // robot that only ever publishes environment:null still reports UNAVAILABLE, not "no source".
         if (snapshot.environmentReported()) environmentSeen.add(robotId);
+        boolean resetLocation = !localizationReady(snapshot)
+                || (prior != null && (!localizationReady(prior) || !sameLocationSource(prior, snapshot)));
+        long locationEpoch = resetLocation ? locationEpochs.merge(robotId, 1L, Long::sum)
+                : locationEpochs.getOrDefault(robotId, 0L);
+        if (resetLocation) {
+            poseHistory.clear(robotId);
+            zonePositions.remove(robotId);
+        }
         // Alert location reads this in-memory history even when the I/O worker is backlogged.
-        recordPoseHistory(robotId, snapshot);
+        var pose = locationPose(snapshot);
+        if (pose != null) poseHistory.record(robotId, pose);
         latest.put(robotId, snapshot);
         worker.execute(() -> {
             record(robotId, snapshot);
             if (snapshot.mode() != null) observed(robotId, snapshot);
             Long houseId = houses.get(robotId);
             if (houseId == null) return;
+            trackZone(robotId, houseId, snapshot, pose, locationEpoch);
             Status view = view(robotId, snapshot, true);
             realtime.robot(houseId, view, "robot.telemetry.updated");
             var previousMission = preparingMission(prior);
@@ -355,7 +384,7 @@ public class RobotTelemetryService {
         Instant seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
         // Environment is in-memory latest state only; a database view never claims a sensor reading.
         return new Status(robot.getRobotId(), false, "DATABASE", seen, null, pose, null, robot.getBatteryVoltage(),
-                robot.getBatteryLevel(), null, null, null, null, null, null);
+                robot.getBatteryLevel(), null, null, null, null, null, null, null);
     }
 
     @Scheduled(fixedDelayString="${app.robot.mqtt.telemetry-sweep-ms:1000}")
@@ -375,20 +404,97 @@ public class RobotTelemetryService {
         }
         for (var e : latest.entrySet())
             if (e.getValue().receivedAt().isBefore(cutoff) && offline.add(e.getKey())) worker.execute(() -> markOffline(e.getKey(), cutoff));
-        for (Long robotId : latest.keySet()) worker.execute(() -> environmentSweep(robotId));
+        for (Long robotId : latest.keySet()) worker.execute(() -> {
+            var position = recentZonePosition(robotId);
+            if (position == null && zonePositions.remove(robotId) != null) {
+                zoneResolver.resetTracking(robotId);
+                var snapshot = latest.get(robotId);
+                var houseId = houses.get(robotId);
+                if (snapshot != null && houseId != null)
+                    realtime.robot(houseId, view(robotId, snapshot, online(snapshot)), "robot.position.updated");
+            }
+            persistZone(robotId, position);
+            environmentSweep(robotId);
+        });
     }
 
-    private void recordPoseHistory(Long robotId, Snapshot s) {
-        if (poseHistory == null || s.pose() == null) return;
+    private static boolean localizationReady(Snapshot snapshot) {
+        return snapshot.localization() != null && "READY".equalsIgnoreCase(snapshot.localization().status())
+                && (!snapshot.modeReported() || snapshot.mode() != null
+                && "NAVIGATION".equals(snapshot.mode().mode()) && "ACTIVE".equals(snapshot.mode().state()));
+    }
+
+    private static boolean sameLocationSource(Snapshot first, Snapshot second) {
+        return first.bootId().equals(second.bootId())
+                && Objects.equals(first.mode() == null ? null : first.mode().activeMap(),
+                                  second.mode() == null ? null : second.mode().activeMap())
+                && Objects.equals(first.mode() == null ? null : first.mode().activeMapSha256(),
+                                  second.mode() == null ? null : second.mode().activeMapSha256());
+    }
+
+    private PoseSample locationPose(Snapshot s) {
+        if (s.pose() == null || !localizationReady(s)) return null;
         Instant at = s.sentAt().minusMillis(s.pose().ageMs());
-        // Small robot clock lead must not put this observation after its receipt.
         if (at.isAfter(s.receivedAt())) at = s.receivedAt();
-        boolean ready = s.localizationReported() && s.localization() != null
-                && "READY".equalsIgnoreCase(s.localization().status())
-                && (s.mode() == null || "NAVIGATION".equals(s.mode().mode()));
-        String mapKey = s.mode() != null ? s.mode().activeMap() : null;
-        poseHistory.record(robotId, new com.hsmibot.alert.engine.PoseHistoryService.PoseSample(
-                at, null, mapKey, s.pose().x(), s.pose().y(), s.pose().yaw(), ready));
+        if (!freshLocation(at)) return null;
+        var mode = s.mode();
+        return new PoseSample(at, null, mode == null ? null : mode.activeMap(),
+                s.pose().x(), s.pose().y(), s.pose().yaw(), true,
+                mode == null ? null : mode.activeMapSha256(), null);
+    }
+
+    private boolean freshLocation(Instant at) {
+        return !at.isBefore(Instant.now().minus(locationSettings.getPoseMaxAge()));
+    }
+
+    private void trackZone(Long robotId, Long houseId, Snapshot snapshot, PoseSample pose, long epoch) {
+        if (epoch != locationEpochs.getOrDefault(robotId, 0L)) return;
+        if (!Objects.equals(processedLocationEpochs.put(robotId, epoch), epoch)) zoneResolver.resetTracking(robotId);
+        if (!localizationReady(snapshot)) {
+            persistZone(robotId, null);
+            return;
+        }
+        if (pose != null && freshLocation(pose.at())) {
+            try {
+                var position = zoneResolver.track(robotId, houseId, pose, snapshot.receivedAt());
+                if (epoch != locationEpochs.getOrDefault(robotId, 0L)) return;
+                if (position == null) {
+                    zonePositions.remove(robotId);
+                } else {
+                    zonePositions.put(robotId, new ZoneReading(epoch, position));
+                    if (position.at().equals(pose.at())) poseHistory.recordZone(robotId, pose, position);
+                }
+            } catch (RuntimeException e) {
+                log.warn("Robot zone resolution deferred ({})", e.getClass().getSimpleName());
+            }
+        }
+        persistZone(robotId, recentZonePosition(robotId));
+    }
+
+    private ZonePosition recentZonePosition(Long robotId) {
+        var reading = zonePositions.get(robotId);
+        return reading != null && reading.epoch() == locationEpochs.getOrDefault(robotId, 0L)
+                && freshLocation(reading.position().at()) ? reading.position() : null;
+    }
+
+    private void persistZone(Long robotId, ZonePosition position) {
+        Long zoneId = position == null ? null : position.zoneId();
+        var value = java.util.Optional.ofNullable(zoneId);
+        if (value.equals(persistedZones.get(robotId))) return;
+        try {
+            if (zoneId == null) robots.clearCurrentZone(robotId);
+            else robots.setCurrentZone(robotId, zoneId, position.mapId());
+            persistedZones.put(robotId, value);
+        } catch (RuntimeException e) {
+            log.warn("Robot zone persistence deferred ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    private CurrentZone currentZone(Long robotId, Snapshot snapshot, boolean online) {
+        if (!online || !localizationReady(snapshot)) return null;
+        var position = recentZonePosition(robotId);
+        return position == null || position.zoneId() == null ? null
+                : new CurrentZone(position.mapId(), position.zoneId(), position.zoneName(), position.at());
     }
 
     private void record(Long robotId, Snapshot s) {
@@ -413,6 +519,7 @@ public class RobotTelemetryService {
         try {
             var s = latest.get(robotId);
             if (s != null && !s.receivedAt().isBefore(cutoff)) { offline.remove(robotId); return; }
+            persistZone(robotId, null);
             tx.executeWithoutResult(status -> robots.findById(robotId).ifPresent(robot -> {
                 if (robot.getHouse() != null) houses.put(robotId, robot.getHouse().getHouseId());
                 var seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
@@ -482,7 +589,7 @@ public class RobotTelemetryService {
         Integer mv = s.batteryMillivolts();
         return new Status(robotId, online, "MQTT", s.receivedAt(), s.sentAt(), s.pose(), mv,
                 mv == null ? null : volts(mv), mv == null ? null : level(mv), s.navigation(), online ? s.plan() : null,
-                environment(robotId, s), localization(s), mode(s), s.teleop());
+                environment(robotId, s), localization(s), mode(s), s.teleop(), currentZone(robotId, s, online));
     }
 
     /** The latest mode only while it is fresh; null for an older Robot, no sample or stale telemetry. */

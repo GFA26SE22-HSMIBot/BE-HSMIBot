@@ -238,9 +238,7 @@ class MappingIntegrationTest {
    }
  }
  @Test void zoneReferencesAreProtected() {
-   var m=imported();var z=service.addZone(owner,mapId(hid),zone("Z",rectangle(0,0,1,1),false));
-   // Legacy robot.current_zone_id is unmapped but keeps its PostgreSQL foreign key; mirror it here.
-   jdbc.execute("alter table robot add column if not exists current_zone_id bigint references zone(zone_id)");
+   imported();var z=service.addZone(owner,mapId(hid),zone("Z",rectangle(0,0,1,1),false));
    jdbc.update("insert into robot(house_id,robot_name,current_zone_id) values (?,?,?)",hid,"Fixture",z.zoneId());
    fails(()->service.deleteZone(owner,mapId(hid),z.zoneId()),"RESOURCE_IN_USE");
  }

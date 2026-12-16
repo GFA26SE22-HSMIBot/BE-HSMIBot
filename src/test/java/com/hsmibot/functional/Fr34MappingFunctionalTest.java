@@ -32,6 +32,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +40,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -363,6 +365,12 @@ class Fr34MappingFunctionalTest extends BaseFunctionalTest {
         assertThat(applyReqId).isNotBlank();
 
         sendTelemetryMode("NAVIGATION", "ACTIVE", map2.getRobotMapKey(), map2.getImageSha256(), applyReqId, "MAP_APPLIED");
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                performAs(owner.getAccountId(), get("/api/houses/" + house.getHouseId() + "/maps/activation"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.pending.requestId").value(applyReqId))
+                        .andExpect(jsonPath("$.data.pending.status").value("CONFIRMED")));
+
         performAs(owner.getAccountId(), get("/api/houses/" + house.getHouseId() + "/maps/active"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.mapId").value(map2.getMapId()));

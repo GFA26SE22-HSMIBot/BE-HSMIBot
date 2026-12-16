@@ -129,7 +129,7 @@ public class AlertLocationCoordinator {
                 update(alert, null);
                 continue;
             }
-            if (!canRequest) continue;
+            if (!canRequest || awaitingZone(alert)) continue;
             try {
                 var operation = preparing ? operations.locateAlertDuringPreparation(houseId, robotId, eventAt)
                         : operations.locateAlert(houseId, robotId, eventAt);
@@ -150,9 +150,14 @@ public class AlertLocationCoordinator {
         var pose = poses.nearest(alert.getRobotId(), at).orElse(null);
         if (pose == null) return false;
         var location = zones.resolve(alert.getHouse().getHouseId(), alert.getRobotId(), at, pose);
-        if ("UNKNOWN".equals(location.locationStatus())) return false;
+        if ("UNKNOWN".equals(location.locationStatus()) && !"POSE_OUTSIDE_ZONE".equals(location.locationSource())) return false;
         update(alert, location);
         return true;
+    }
+
+    private boolean awaitingZone(Alert alert) {
+        return poses.nearest(alert.getRobotId(), alert.getObservationTimestamp())
+                .filter(pose -> pose.localizationReady() && pose.mapId() == null && pose.zone() == null).isPresent();
     }
 
     private void update(Alert alert, LocationResolution location) {

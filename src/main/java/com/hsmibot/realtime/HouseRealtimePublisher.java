@@ -54,6 +54,8 @@ public class HouseRealtimePublisher {
         data.put("online", status.online());
         data.put("source", status.source());
         data.put("pose", status.pose());
+        data.put("lastSeenAt", status.lastSeenAt());
+        data.put("currentZone", status.currentZone());
         data.put("batteryMillivolts", status.batteryMillivolts());
         data.put("batteryLevel", status.batteryLevel());
         data.put("navigation", status.navigation());
