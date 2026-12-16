@@ -295,6 +295,19 @@ public class VoiceCommandService {
         return new VoiceCommandDtos.Response(status, intent, target, message, options, NOT_DISPATCHED, null, null, null);
     }
 
+    private VoiceCommandDtos.Request withRobotId(VoiceCommandDtos.Request request, Long robotId) {
+        return new VoiceCommandDtos.Request(request.transcript(), request.confirmed(), request.selectedOptionId(),
+                request.selectedOptionIds(), robotId, request.workflowId(), request.speechText(), request.prepareOnly(),
+                request.correlationId(), request.cancelMissionId(), request.cancelConfirmed(), request.cancelDeclined());
+    }
+
+    private VoiceCommandDtos.Response withRobotId(VoiceCommandDtos.Response response, Long robotId) {
+        return new VoiceCommandDtos.Response(response.status(), response.intent(), response.resolvedTarget(),
+                response.message(), response.options(), response.executionState(), response.missionId(),
+                response.missionStatus(), response.speechText(), response.stage(), response.correlationId(),
+                response.nextAction(), response.activeMission(), robotId);
+    }
+
     private VoiceCommandDtos.Response speakText(Long accountId, Long houseId, VoiceCommandDtos.Request request) {
         String content=request.speechText()==null?null:request.speechText().strip();
         if(content==null||content.isBlank()) {
@@ -308,10 +321,13 @@ public class VoiceCommandService {
         if (request.prepareOnly() && request.robotId() == null) {
             var robotOptions = missions.voiceRobotOptions(houseId);
             if (robotOptions.isEmpty()) return response("REJECTED", "SPEAK_TEXT", null, "Nhà này chưa có Robot để thực hiện yêu cầu.", List.of());
+            if (robotOptions.size() == 1) request = withRobotId(request, robotOptions.getFirst().id());
+            else {
             return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", "SPEAK_TEXT", null,
                     "Chọn Robot để tiếp tục định vị.", robotOptions.stream()
                     .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
                     NOT_DISPATCHED, null, null, content);
+            }
         }
         VoiceCommandDtos.Response preflight = preflight(accountId, houseId, request, "SPEAK_TEXT", null, null);
         if (preflight != null) return preflight;
@@ -368,11 +384,12 @@ public class VoiceCommandService {
         var robotOptions = missions.voiceRobotOptions(houseId);
         if (request.robotId() == null && robotOptions.isEmpty())
             return response("REJECTED", intent, null, "Nhà này chưa có Robot để thực hiện nhiệm vụ.", List.of());
-        if (request.robotId() == null && (robotOptions.size() > 1 || request.prepareOnly()))
+        if (request.robotId() == null && robotOptions.size() > 1)
             return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", intent, null,
                     "Hãy chọn Robot sẽ thực hiện lộ trình đã chọn.", robotOptions.stream()
                     .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
                     NOT_DISPATCHED, null, null, null);
+        if (request.robotId() == null && robotOptions.size() == 1) request = withRobotId(request, robotOptions.getFirst().id());
         VoiceCommandDtos.Response preflight = preflight(accountId, houseId, request, intent, targets.getFirst().name(), view(targets.getFirst()));
         if (preflight != null) return preflight;
 
@@ -402,11 +419,12 @@ public class VoiceCommandService {
             var robotOptions = missions.voiceRobotOptions(houseId);
             if (request.robotId() == null && robotOptions.isEmpty())
                 return response("REJECTED", intent, view(target), "Nhà này chưa có Robot để thực hiện nhiệm vụ này.", List.of());
-            if (request.robotId() == null && (robotOptions.size() > 1 || request.prepareOnly()))
+            if (request.robotId() == null && robotOptions.size() > 1)
                 return new VoiceCommandDtos.Response("NEEDS_CLARIFICATION", intent, view(target),
                         "Hãy chọn Robot sẽ thực hiện yêu cầu này.", robotOptions.stream()
                         .map(r -> new VoiceCommandDtos.Option("ROBOT:" + r.id(), r.label(), "ROBOT")).toList(),
                         NOT_DISPATCHED, null, null, null);
+            if (request.robotId() == null && robotOptions.size() == 1) request = withRobotId(request, robotOptions.getFirst().id());
             VoiceCommandDtos.Response preflight = preflight(accountId, houseId, request, intent, target.name(), view(target));
             if (preflight != null) return preflight;
             String zoneKey = null;
@@ -485,7 +503,7 @@ public class VoiceCommandService {
             return response("NEEDS_CONFIRMATION", intent, target,
                     "Tôi nhận diện lệnh " + intentLabel(intent) + " tại " + destination + ". Bạn xác nhận để tiếp tục?", List.of());
         }
-        return readyForLocalization(intent, targetName, target);
+        return withRobotId(readyForLocalization(intent, targetName, target), request.robotId());
     }
 
     private VoiceCommandDtos.Response cancellationConfirmation(String intent, VoiceCommandDtos.ResolvedTarget target,

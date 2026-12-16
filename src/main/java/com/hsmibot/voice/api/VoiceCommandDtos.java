@@ -53,8 +53,15 @@ public final class VoiceCommandDtos {
             @Schema(description = "ANALYZING, NEEDS_CLARIFICATION, AWAITING_CANCELLATION_CONFIRMATION, CANCELLING, CANCELLATION_DECLINED, CANCELLATION_CONFIRMED, CANCELLATION_FAILED, LOCALIZING, LOCALIZATION_REJECTED, LOCALIZATION_CONFIRMED, EXECUTING, COMPLETED, FAILED") String stage,
             @Schema(description = "Mã tương quan chung cho các bước của một yêu cầu hội thoại") String correlationId,
             @Schema(description = "Gợi ý bước tiếp theo cho giao diện người dùng") String nextAction
-            , ActiveMission activeMission
+            , ActiveMission activeMission,
+            @Schema(description = "Robot được tự chọn khi House chỉ có một Robot khả dụng") Long robotId
     ) {
+        public Response(String status, String intent, ResolvedTarget resolvedTarget, String message, List<Option> options,
+                        String executionState, Long missionId, String missionStatus, String speechText, String stage,
+                        String correlationId, String nextAction, ActiveMission activeMission) {
+            this(status, intent, resolvedTarget, message, options, executionState, missionId, missionStatus, speechText,
+                    stage, correlationId, nextAction, activeMission, null);
+        }
         public Response(String status, String intent, ResolvedTarget resolvedTarget, String message, List<Option> options,
                         String executionState, Long missionId, String missionStatus, String speechText) {
             this(status, intent, resolvedTarget, message, options, executionState, missionId, missionStatus, speechText,
