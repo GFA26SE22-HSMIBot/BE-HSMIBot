@@ -157,7 +157,7 @@ public class VoiceCommandService {
                 .toList();
         // Patrol commands target a Zone, not every Endpoint inside that Zone. Prefer
         // the dynamically configured Zone when the spoken room name matches both.
-        if ("PATROL_LOCATION".equals(intent) && matches.stream().anyMatch(t -> "ZONE".equals(t.type()))) {
+        if (matches.stream().anyMatch(t -> "ZONE".equals(t.type()))) {
             matches = matches.stream().filter(t -> "ZONE".equals(t.type())).toList();
         }
         boolean genericBedroom = VoiceLocationNormalizer.isGenericBedroom(normalized);
@@ -177,6 +177,9 @@ public class VoiceCommandService {
         }
         List<Target> choices = matches.size() > 1 ? matches
                 : !bedroomTargets.isEmpty() ? bedroomTargets : similarTargets(normalized, intent, targets);
+        if (choices.size() == 1) {
+            return continueWithTarget(accountId, houseId, request, intent, choices.get(0), activeMap, targets);
+        }
         boolean ambiguous = choices.size() > 1;
         String message = choices.isEmpty()
                 ? "Chưa có vị trí hoạt động trên bản đồ của nhà này. Hãy cấu hình endpoint hoặc zone trước."
@@ -195,7 +198,7 @@ public class VoiceCommandService {
 
         List<Target> compatible = targets.stream().filter(target -> switch (intent) {
             case "PATROL_LOCATION" -> "ZONE".equals(target.type()) || "ENDPOINT".equals(target.type());
-            case "INSPECT_LOCATION", "GO_TO_LOCATION" -> "ENDPOINT".equals(target.type());
+            case "INSPECT_LOCATION", "GO_TO_LOCATION" -> "ENDPOINT".equals(target.type()) || "ZONE".equals(target.type());
             default -> false;
         }).toList();
         record Ranked(Target target, int distance) {}
@@ -324,9 +327,7 @@ public class VoiceCommandService {
             var endpointsInZone = targets.stream().filter(t -> "ENDPOINT".equals(t.type()) && target.id().equals(t.zoneId())).toList();
             if (endpointsInZone.isEmpty()) return response("REJECTED", intent, view(target),
                     "Khu vực này chưa có điểm đến để Robot di chuyển tới.", List.of());
-            return response("NEEDS_CLARIFICATION", intent, view(target),
-                    "Chọn khu vực để đi qua tất cả điểm, hoặc chọn nhiều điểm cụ thể.",
-                    options(java.util.stream.Stream.concat(java.util.stream.Stream.of(target), endpointsInZone.stream()).toList()));
+            return continueWithTargets(accountId, houseId, request, intent, endpointsInZone, activeMap, targets);
         }
         return accepted(accountId, houseId, request, intent, target, activeMap);
     }
@@ -479,6 +480,11 @@ public class VoiceCommandService {
         }
         var active = missions.activeVoiceMission(accountId, houseId, request.robotId());
         if (active.isPresent()) return cancellationConfirmation(intent, target, active.get());
+        if (!request.confirmed()) {
+            String destination = targetName == null ? "vị trí đã nhận diện" : targetName;
+            return response("NEEDS_CONFIRMATION", intent, target,
+                    "Tôi nhận diện lệnh " + intentLabel(intent) + " tại " + destination + ". Bạn xác nhận để tiếp tục?", List.of());
+        }
         return readyForLocalization(intent, targetName, target);
     }
 
