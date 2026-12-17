@@ -8,15 +8,19 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import static com.hsmibot.house.service.HouseAccess.error;
 
 @Component
 public class MapStorage {
  private static final Set<String> NAMES=Set.of("map.pgm","map.yaml","endpoints.yaml","zones.yaml","map.png");
  private final Path root;
- private final Map<String,String> contentHashes=new ConcurrentHashMap<>();
- public MapStorage(@Value("${app.mapping.storage-root:./var/private-maps}") String path) {
+ private final Cache<String, StoredImage> images;
+ public MapStorage(@Value("${app.mapping.storage-root:./var/private-maps}") String path,
+                   @Value("${app.mapping.image-cache-bytes:16777216}") long cacheBytes) {
+   images = Caffeine.newBuilder().maximumWeight(cacheBytes)
+       .weigher((String key, StoredImage image) -> image.bytes.length + 128).build();
    root=Path.of(path).toAbsolutePath().normalize();
    if(root.getNameCount()<2||Path.of("").toAbsolutePath().normalize().startsWith(root)||
      Path.of(System.getProperty("user.home")).toAbsolutePath().normalize().startsWith(root))
@@ -57,10 +61,15 @@ public class MapStorage {
      }
    } catch(IOException failed){throw error(503,"MAP_STORAGE_UNAVAILABLE","Không đọc được file bản đồ.");}
  }
- /** Hashes immutable files in write-once map bundles once per process for conditional GET support. */
- public String sha256(String key,String name) {
-   if(!NAMES.contains(name))throw error(503,"MAP_STORAGE_UNAVAILABLE","Map image unavailable.");
-   return contentHashes.computeIfAbsent(key+":"+name,ignored->digest(read(key,name)));
+ record StoredImage(byte[] bytes, String etag) {
+   @Override public byte[] bytes() { return bytes.clone(); }
+ }
+ StoredImage image(String key) {
+   if (key == null) throw error(503,"MAP_STORAGE_UNAVAILABLE","Map image unavailable.");
+   return images.get(key, bundleKey -> {
+     byte[] bytes = read(bundleKey, "map.png");
+     return new StoredImage(bytes, "\"" + digest(bytes) + "\"");
+   });
  }
  private static String digest(byte[] bytes) {
    try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
@@ -74,7 +83,7 @@ public class MapStorage {
      Files.deleteIfExists(p);
    }
    Files.delete(dir);
-   contentHashes.keySet().removeIf(hashKey->hashKey.startsWith(key+":"));
+   images.invalidate(key);
  }
  public List<String> oldBundles(Instant cutoff) throws IOException {
    if(!Files.exists(root))return List.of();initialize();

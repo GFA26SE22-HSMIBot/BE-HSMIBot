@@ -46,7 +46,13 @@ public class MappingService {
    positive(mapId);
    var m=maps.findById(mapId).orElseThrow(()->error(404,"MAP_NOT_FOUND","Không tìm thấy Map."));
    Long houseId=m.getHouse().getHouseId();
-   access.lock(houseId);if(owner)access.owner(id,houseId);else access.member(id,houseId);
+   if (owner) {
+     access.lock(houseId);
+     access.owner(id, houseId);
+   } else {
+     access.lockForRead(houseId);
+     access.member(id, houseId);
+   }
    return m;
  }
  private MapView view(RobotMap m) {
@@ -55,10 +61,8 @@ public class MappingService {
      "/api/maps/"+m.getMapId()+"/image",activeMaps.imageSha256(m));
  }
  private HouseMapView view(RobotMap m,com.hsmibot.house.entity.House h){
-   return view(m,h,new MapCounts(
-     scalar("select count(*) from zone where map_id=?",m.getMapId()),
-     scalar("select count(*) from endpoint where map_id=?",m.getMapId()),
-     scalar("select count(*) from endpoint_group where map_id=?",m.getMapId())));
+   var counts = countsByMap(List.of(m.getMapId()));
+   return view(m, h, counts.getOrDefault(m.getMapId(), new MapCounts(0, 0, 0)));
  }
  private HouseMapView view(RobotMap m,com.hsmibot.house.entity.House h,MapCounts counts){
    var v=view(m);long id=m.getMapId();
@@ -83,13 +87,14 @@ public class MappingService {
  }
  /** Every Map of the House, oldest first; selecting one for viewing never changes the Active Map. */
  @Transactional public List<HouseMapView> list(Long id,Long hid){
-   var h=access.lock(hid);access.member(id,hid);
+   var h = access.lockForRead(hid);
+   access.member(id, hid);
    var rows=maps.findByHouseHouseIdOrderByMapId(hid);
    var counts=countsByMap(rows.stream().map(RobotMap::getMapId).toList());
    return rows.stream().map(m->view(m,h,counts.getOrDefault(m.getMapId(),new MapCounts(0,0,0)))).toList();
  }
  @Transactional public HouseMapView active(Long id,Long hid){
-   var h=access.lock(hid);access.member(id,hid);
+   var h=access.lockForRead(hid);access.member(id,hid);
    var m=h.getActiveMapId()==null?null:maps.findByMapIdAndHouseHouseId(h.getActiveMapId(),hid).orElse(null);
    if(m==null)throw error(404,"ACTIVE_MAP_NOT_SET","House chưa có Map đang dùng.");
    return view(m,h);
@@ -131,7 +136,7 @@ public class MappingService {
  }
  /** Legacy single-Map discovery: the Active Map, else the only Map; 404 MAP_NOT_FOUND or ACTIVE_MAP_NOT_SET. */
  @Transactional public MapView getByHouse(Long id,Long hid){
-   var h=access.lock(hid);access.member(id,hid);
+   var h=access.lockForRead(hid);access.member(id,hid);
    if(h.getActiveMapId()!=null){var active=maps.findByMapIdAndHouseHouseId(h.getActiveMapId(),hid);if(active.isPresent())return view(active.get());}
    var all=maps.findByHouseHouseIdOrderByMapId(hid);
    if(all.isEmpty())throw error(404,"MAP_NOT_FOUND","Nhà chưa có Map.");
@@ -187,9 +192,10 @@ public class MappingService {
  @Transactional public MapImage image(Long id,Long mapId,String ifNoneMatch){
    // Always authorize before consulting the validator: a matching private ETag is not an access grant.
    var m=map(id,mapId,false);
-   String etag="\""+storage.sha256(m.getBundleKey(),"map.png")+"\"";
+   var image = storage.image(m.getBundleKey());
+   String etag = image.etag();
    if(matchesIfNoneMatch(ifNoneMatch,etag))return new MapImage(null,etag,true);
-   return new MapImage(storage.read(m.getBundleKey(),"map.png"),etag,false);
+   return new MapImage(image.bytes(),etag,false);
  }
  private static boolean matchesIfNoneMatch(String header,String etag){
    if(header==null||header.isBlank())return false;
@@ -255,7 +261,9 @@ public class MappingService {
  private EndpointType endpointType(Endpoint e){try{return e.getEndpointType()==null?EndpointType.WAYPOINT:EndpointType.valueOf(e.getEndpointType());}catch(IllegalArgumentException bad){throw error(409,"DATA_CONFLICT","Endpoint có loại không được hỗ trợ.");}}
  private ZoneView view(Zone z){return new ZoneView(z.getZoneId(),z.getZoneKey(),z.getZoneName(),zoneType(z),z.getFrameId(),z.isWallFollowingEnabled(),points(z));}
  private EndpointView view(Endpoint e){
-   boolean blocked=keepOut.inside(e.getMap(),e.getPositionX().doubleValue(),e.getPositionY().doubleValue());
+   return view(e, keepOut.inside(e.getMap(), e.getPositionX().doubleValue(), e.getPositionY().doubleValue()));
+ }
+ private EndpointView view(Endpoint e, boolean blocked){
    return new EndpointView(e.getEndpointId(),e.getEndpointKey(),e.getEndpointName(),endpointType(e),e.getFrameId(),e.getPositionX(),e.getPositionY(),e.getOrientation(),e.getZoneId(),e.getZoneSequenceNo(),
      blocked,blocked?"INSIDE_KEEP_OUT":null);
  }
@@ -330,7 +338,9 @@ public class MappingService {
    configurations.changed(m,before);return new Deleted(zid);
  }
  @Transactional public List<EndpointView> zoneEndpoints(Long id,Long mapId,Long zid){
-   var m=map(id,mapId,false);return endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zone(m,zid).getZoneId()).stream().map(this::view).toList();
+   var m = map(id, mapId, false);
+   var rows = endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(), zone(m, zid).getZoneId());
+   return endpointViews(m, rows);
  }
  /** Replaces the Zone's Endpoints in patrol order. SPEED and FREE_SPEED may hold WAYPOINT stops outside KEEP_OUT. */
  @Transactional public List<EndpointView> setZoneEndpoints(Long id,Long mapId,Long zid,ZoneEndpoints b){
@@ -369,7 +379,16 @@ public class MappingService {
      .toList();
    if(!blocked.isEmpty())unlink(blocked);
  }
- @Transactional public List<EndpointView> endpoints(Long id,Long mapId){var m=map(id,mapId,false);return endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()).stream().map(this::view).toList();}
+ @Transactional public List<EndpointView> endpoints(Long id, Long mapId) {
+   var m = map(id, mapId, false);
+   return endpointViews(m, endpoints.findByMapMapIdOrderByEndpointId(m.getMapId()));
+ }
+ private List<EndpointView> endpointViews(RobotMap m, List<Endpoint> rows) {
+   if (rows.isEmpty()) return List.of();
+   var mapZones = zones.findByMapMapIdOrderByZoneId(m.getMapId());
+   return rows.stream().map(e -> view(e, keepOut.covering(mapZones,
+       e.getPositionX().doubleValue(), e.getPositionY().doubleValue()).isPresent())).toList();
+ }
  @Transactional public EndpointView endpoint(Long id,Long mapId,Long eid){return view(endpoint(map(id,mapId,false),eid));}
  @Transactional public EndpointView addEndpoint(Long id,Long mapId,EndpointCreate b){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);

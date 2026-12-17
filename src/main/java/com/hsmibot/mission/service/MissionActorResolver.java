@@ -7,7 +7,6 @@ import com.hsmibot.mission.api.MissionDtos;
 import com.hsmibot.mission.entity.Mission;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -63,13 +62,17 @@ public class MissionActorResolver {
         if (page.isEmpty()) {
             return page;
         }
+        var actorIds = page.stream()
+                .filter(view -> !isScheduled(view.triggerType()))
+                .map(MissionDtos.View::requestedByAccountId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
         Map<Long, String> displayNames = new HashMap<>();
-        for (HouseMember hm : members.findByHouseHouseId(houseId, Pageable.unpaged())) {
-            if (hm.getAccount() != null && hm.getAccount().getAccountId() != null) {
-                String cleanName = clean(hm.getDisplayName());
-                if (cleanName != null) {
-                    displayNames.putIfAbsent(hm.getAccount().getAccountId(), cleanName);
-                }
+        if (!actorIds.isEmpty()) {
+            for (var member : members.findMemberNames(houseId, actorIds)) {
+                String name = clean(member.getDisplayName());
+                if (name != null) displayNames.putIfAbsent(member.getAccountId(), name);
             }
         }
         return page.map(v -> {
