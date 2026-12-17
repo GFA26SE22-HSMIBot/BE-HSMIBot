@@ -317,6 +317,21 @@ class MissionNavigationIntegrationTest {
    assertThatThrownBy(()->contract.telemetry(bad.getBytes())).as(bad).isInstanceOf(com.hsmibot.common.api.ApiException.class);
  }
  String withPlan(String telemetry,String plan){return telemetry.substring(0,telemetry.length()-1)+",\"plan\":"+plan+"}";}
+ String withHost(String telemetry,String host){return telemetry.substring(0,telemetry.length()-1)+",\"host\":"+host+"}";}
+ @Test void optionalHostTelemetryIsExposedOnStatus() throws Exception{
+  var valid=telemetryJson(boot,1,"null","7900","null");
+  var host="{\"ageMs\":0,\"hostname\":\"hsmibot\",\"model\":\"Raspberry Pi 5 Model B Rev 1.0\",\"serial\":\"d83add36a1b2c3d4\",\"cpuCount\":4,\"cpuPercent\":18.4,\"cpuTempC\":47.2,\"memoryPercent\":41.5,\"uptimeSeconds\":86421}";
+  assertThat(contract.telemetry(withHost(valid,host).getBytes()).path("host").path("serial").asText()).isEqualTo("d83add36a1b2c3d4");
+  inbound.accept(settings.telemetry(),withHost(telemetryJson("e".repeat(32),1,"null","7900","null"),host).getBytes(),false,0,wire);
+  var view=status.status(owner,robot);
+  assertThat(view.online()).isTrue();
+  assertThat(view.host().hostname()).isEqualTo("hsmibot");
+  assertThat(view.host().serial()).isEqualTo("d83add36a1b2c3d4");
+  assertThat(view.host().cpuTempC()).isEqualByComparingTo("47.2");
+  for(String bad:List.of(host.replace("hsmibot","bad host"),host.replace("d83add36a1b2c3d4","XYZ"),
+    host.replace("47.2","200"),host.replace("}",",\"extra\":1}"),"null","[]"))
+   assertThatThrownBy(()->contract.telemetry(withHost(valid,bad).getBytes())).as(bad).isInstanceOf(com.hsmibot.common.api.ApiException.class);
+ }
  @Test void optionalPlanIsStrictWhenPresent(){
   var valid=telemetryJson(boot,1,"null","7900","null");
   var plan="{\"frameId\":\"map\",\"ageMs\":300,\"points\":[[0.5,1],[1.25,-0.4]]}";

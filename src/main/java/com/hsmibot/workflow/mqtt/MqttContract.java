@@ -24,7 +24,11 @@ public class MqttContract {
             "pose","batteryMillivolts","navigation");
     // The robot omits "plan" (never null) when Nav2 has no fresh global plan, and "environment"
     // (null when the Arduino link gave no usable sample) when it has no environment source at all.
-    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment","localization","mode","teleop");
+    private static final Set<String> TELEMETRY_OPTIONAL = Set.of("plan","environment","localization","mode","teleop","host");
+    private static final Set<String> HOST = Set.of("ageMs","hostname","model","serial","cpuCount","cpuPercent","cpuTempC","memoryPercent","uptimeSeconds");
+    public static final String HOSTNAME = "[A-Za-z0-9][A-Za-z0-9._-]{0,62}";
+    public static final String HOST_SERIAL = "[0-9a-f]{8,32}";
+    public static final String HOST_MODEL = "[ -~]{1,80}";
     private static final Set<String> TELEOP_CAPS = Set.of("maxLinearSpeed","maxAngularSpeed");
     private static final Set<String> LOCALIZATION = Set.of("status","startPose","amcl","ageMs","covariance");
     private static final Set<String> MODE = Set.of("mode","state","activeMap","previousMap","maps","lastRequestId","lastResult","ageMs");
@@ -400,6 +404,20 @@ public class MqttContract {
                 var seen = new java.util.HashSet<String>();
                 for (var map : maps) if (!map.isTextual() || !map.asText().matches(MAP_STEM) || !seen.add(map.asText())) throw invalid();
             }
+        }
+        if (n.has("host")) {
+            var host = n.path("host");
+            // Display only: Pi hostname, board serial, CPU and memory. Older Robots omit the key.
+            if (!host.isObject() || !host.propertyNames().equals(HOST)
+                    || !integer(host.path("ageMs"), 0, 60000, false)
+                    || !nullableMatch(host.path("hostname"), HOSTNAME)
+                    || !nullableMatch(host.path("model"), HOST_MODEL)
+                    || !nullableMatch(host.path("serial"), HOST_SERIAL)
+                    || !integer(host.path("cpuCount"), 1, 16, true)
+                    || !number(host.path("cpuPercent"), 0, 100, true)
+                    || !number(host.path("cpuTempC"), -20, 120, true)
+                    || !number(host.path("memoryPercent"), 0, 100, true)
+                    || !integer(host.path("uptimeSeconds"), 0, 315_360_000, true)) throw invalid();
         }
         if (n.has("teleop")) {
             // The ceilings the Robot's Gateway will actually admit. Display and slider bounds only: the
