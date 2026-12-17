@@ -96,7 +96,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/swagger-ui.html", "/swagger-ui/**",
                     "/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login",
-                    "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify").permitAll()
+                    "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify",
+                "/api/auth/email/password/request", "/api/auth/email/password/reset").permitAll()
                 .requestMatchers("/api/gateway/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/accounts/avatars/*").permitAll()
                 .requestMatchers("/api/accounts/me", "/api/accounts/me/avatar", "/api/accounts/me/password", "/api/auth/logout-all", "/api/accounts/me/identities/google").authenticated()

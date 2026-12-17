@@ -76,6 +76,14 @@ public class HousePolicyService {
             @Schema(description = "Thời điểm cập nhật gần nhất, UTC", nullable = true) Instant updatedAt) {
     }
 
+    @Autowired
+    private ObjectProvider<com.hsmibot.realtime.HouseRealtimePublisher> realtime;
+
+    private void permissionsChanged(Long houseId) {
+        if (realtime != null) realtime.ifAvailable(publisher ->
+            publisher.memberEvent(houseId, "permissions.changed", java.util.Map.of()));
+    }
+
     private final HouseAccess access;
     private final HouseAccessPolicyRepository policies;
     private final HouseMemberPermissionRepository memberPermissions;
@@ -128,6 +136,7 @@ public class HousePolicyService {
         p.setMemberHistoryEnabled(b.memberHistoryEnabled());
         p.setMemberMediaEnabled(b.memberMediaEnabled());
         policies.saveAndFlush(p);
+        permissionsChanged(hid);
         audit.record(id, "HOUSE_POLICY_UPDATED", "HOUSE", hid, null);
         return view(p);
     }
@@ -201,6 +210,7 @@ public class HousePolicyService {
         perm.setUpdatedByAccountId(accountId);
         perm = memberPermissions.saveAndFlush(perm);
 
+        permissionsChanged(houseId);
         audit.record(accountId, "MEMBER_PERMISSION_UPDATED", "HOUSE_MEMBER", houseMemberId, null);
         if (teleopServiceProvider != null && target.getAccount() != null) {
             Long targetAccountId = target.getAccount().getAccountId();

@@ -14,7 +14,8 @@ import java.util.Set;
  */
 public class BrowserAuthFilter extends OncePerRequestFilter {
     public static final Set<String> PUBLIC_PATHS = Set.of("/api/auth/register", "/api/auth/login",
-        "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify");
+        "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify",
+                "/api/auth/email/password/request", "/api/auth/email/password/reset");
     private static final Set<String> PROTECTED_TRANSPORT_PATHS = Set.of("/api/accounts/me/identities/google");
     private final AuthProperties properties;
     private final JsonMapper json;

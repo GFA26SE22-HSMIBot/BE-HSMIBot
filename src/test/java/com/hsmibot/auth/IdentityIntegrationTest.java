@@ -298,4 +298,29 @@ class IdentityIntegrationTest {
         verifyEmail();
         postNative("/api/auth/google", Map.of("idToken", "google-token")).andExpect(status().isOk());
     }
+
+    @Test void recoveryRequiresVerifiedLocalAccountAndConsumesCodeOnce() throws Exception {
+        var request = "/api/auth/email/password/request";
+        var reset = "/api/auth/email/password/reset";
+        register();
+        postNative(request, Map.of("email",email)).andExpect(status().isAccepted());
+        verify(mail, never()).sendResetCode(anyString(),anyString());
+        verifyEmail();
+        var login = postNative("/api/auth/login", Map.of("email",email,"password","password123"))
+            .andExpect(status().isOk()).andReturn().getResponse();
+        var refresh = json.readTree(login.getContentAsString()).path("data").path("refreshToken").asText();
+        doAnswer(call -> { delivered.put(email, call.getArgument(1)); return null; })
+            .when(mail).sendResetCode(anyString(),anyString());
+        postNative(request, Map.of("email",email)).andExpect(status().isAccepted());
+        postNative(request, Map.of("email",email)).andExpect(status().isAccepted());
+        verify(mail,times(1)).sendResetCode(eq(email),anyString());
+        var code = delivered.get(email);
+        var wrong = code.equals("000000") ? "111111" : "000000";
+        postNative(reset,Map.of("email",email,"otp",wrong,"newPassword","update1234")).andExpect(status().isBadRequest());
+        var body = Map.of("email",email,"otp",code,"newPassword","update1234");
+        postNative(reset,body).andExpect(status().isOk());
+        postNative(reset,body).andExpect(status().isBadRequest());
+        postNative("/api/auth/refresh",Map.of("refreshToken",refresh)).andExpect(status().isUnauthorized());
+        postNative("/api/auth/login",Map.of("email",email,"password","update1234")).andExpect(status().isOk());
+    }
 }

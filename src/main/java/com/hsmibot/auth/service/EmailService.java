@@ -24,6 +24,21 @@ public class EmailService {
         try { sender.send(message); }
         catch (MailException failure) { throw unavailable(); }
     }
+    public void sendResetCode(String email, String otp) {
+        if (properties.mailFrom() == null || properties.mailFrom().isBlank()) return;
+        var message = new SimpleMailMessage();
+        message.setFrom(properties.mailFrom());
+        message.setTo(email);
+        message.setSubject("HSMIBot - Đặt lại mật khẩu");
+        message.setText("Mã đặt lại mật khẩu của bạn là " + otp + ". Mã có hiệu lực "
+            + properties.otpTtl().toMinutes() + " phút. Không chia sẻ mã với bất kỳ ai."
+            + "\nNếu bạn không yêu cầu đổi mật khẩu, hãy bỏ qua email này.");
+        try { sender.send(message); }
+        catch (MailException failure) {
+            // Keep the public response identical for registered and unknown addresses.
+            org.slf4j.LoggerFactory.getLogger(EmailService.class).warn("Password recovery email delivery failed");
+        }
+    }
     private static ApiException unavailable() {
         return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_SERVICE_UNAVAILABLE",
             "Chưa thể gửi email. Tài khoản chưa xác minh vẫn được giữ; vui lòng yêu cầu gửi lại mã sau.");
