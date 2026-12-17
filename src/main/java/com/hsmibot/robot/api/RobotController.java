@@ -38,7 +38,9 @@ public class RobotController {
             + "\"localization\":{\"status\":\"UNVERIFIED\",\"startPose\":\"CONFIGURED\",\"amcl\":\"ACTIVE\",\"ageMs\":400,"
             + "\"covariance\":{\"x\":0.21,\"y\":0.18,\"yaw\":0.12},\"live\":true},"
             + "\"mode\":{\"mode\":\"NAVIGATION\",\"state\":\"ACTIVE\",\"activeMap\":\"map_apartment_20261104\",\"previousMap\":null,"
-            + "\"maps\":[\"map_apartment_20261104\"],\"lastRequestId\":null,\"lastResult\":\"MODE_ACTIVE\",\"ageMs\":800,\"live\":true}}";
+            + "\"maps\":[\"map_apartment_20261104\"],\"lastRequestId\":null,\"lastResult\":\"MODE_ACTIVE\",\"ageMs\":800,\"live\":true},"
+            + "\"host\":{\"ageMs\":0,\"hostname\":\"hsmibot\",\"model\":\"Raspberry Pi 5 Model B Rev 1.0\",\"serial\":\"d83add36a1b2c3d4\","
+            + "\"cpuCount\":4,\"cpuPercent\":18.4,\"cpuTempC\":47.2,\"memoryPercent\":41.5,\"uptimeSeconds\":86421}}";
     private static final String UNAUTHORIZED = "{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}";
     private static final String DENIED = "{\"code\":\"HOUSE_ACCESS_DENIED\",\"message\":\"Bạn không có quyền truy cập nhà này.\",\"fieldErrors\":{}}";
     private final RobotService robots;

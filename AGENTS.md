@@ -1,3 +1,7 @@
+> Robot host telemetry (2026-12-17, source): optional MQTT v2 `TELEMETRY.host` carries Pi hostname, board
+> serial/model, CPU, memory and uptime. Status APIs expose `host` only while the Robot is online. No migration.
+> Deploy Backend before Robot. See docs/integration/robot-host-telemetry-v1.md.
+>
 > Schedule conflict and bounded catch-up (2026-12-02, source): estimate occupancy from successful
 > Mission timestamps for the same Robot and Workflow version. Active schedule writes check 90 days
 > of same-Robot occurrences. Robot-busy slots default to SKIPPED and can opt in to a bounded wait.
