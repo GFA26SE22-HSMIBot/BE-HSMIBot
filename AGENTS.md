@@ -7,6 +7,13 @@
 > serial/model, CPU, memory and uptime. Status APIs expose `host` only while the Robot is online. No migration.
 > Deploy Backend before Robot. See docs/integration/robot-host-telemetry-v1.md.
 >
+> Capture-time alert zones use READY telemetry and cached active-map zone polygons (2026-12-17, source).
+> The 60 s pose history uses only samples at or before capture within the configured 2 s default gap.
+> Zone edits and map activation invalidate the cache after commit. A cold cache is loaded outside alert delivery.
+> Unresolved alerts are delivered immediately
+> and may enrich the original alert and recipient snapshots from capture-time telemetry. Alert enrichment no longer
+> requests robot localization or substitutes a Mission route for the capture location.
+>
 > Schedule conflict and bounded catch-up (2026-12-02, source): estimate occupancy from successful
 > Mission timestamps for the same Robot and Workflow version. Active schedule writes check 90 days
 > of same-Robot occurrences. Robot-busy slots default to SKIPPED and can opt in to a bounded wait.

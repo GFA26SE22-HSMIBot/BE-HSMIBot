@@ -40,7 +40,7 @@ class PoseHistoryServiceTest {
     }
 
     @Test
-    void usesLastValidPoseWhileRobotIsStationary() {
+    void refusesOldPoseEvenIfRobotMayStillBeStationary() {
         AlertEngineSettings settings = new AlertEngineSettings(
                 true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(5),
                 Duration.ofMillis(500), 2.0, 64, Duration.ofMinutes(5));
@@ -48,7 +48,7 @@ class PoseHistoryServiceTest {
         Instant now = Instant.now();
         history.record(1L, new PoseHistoryService.PoseSample(now.minusSeconds(3), 15L, "home", 1, 1, 0, true));
 
-        assertThat(history.nearest(1L, now)).isPresent();
+        assertThat(history.nearest(1L, now)).isEmpty();
         assertThat(history.nearest(1L, now.plusSeconds(3))).isEmpty();
     }
 
@@ -61,5 +61,19 @@ class PoseHistoryServiceTest {
         Instant t0 = Instant.now().minusSeconds(1);
         history.record(1L, new PoseHistoryService.PoseSample(t0, 15L, "home", 1, 1, 0, true));
         assertThat(history.nearest(1L, t0.plusSeconds(3))).isEmpty();
+    }
+
+    @Test
+    void localizationLossDoesNotEraseOlderCapturesOrLeakPoseIntoTheGap() {
+        var history = new PoseHistoryService(new AlertEngineSettings(true, null, null, null, null, 2, 256, null));
+        Instant at = Instant.now().minusSeconds(16);
+        var ready = new PoseHistoryService.PoseSample(at, 15L, "home", 1, 1, 0, true);
+        history.record(1L, ready);
+        history.invalidate(1L, at.plusSeconds(1));
+        history.record(1L, new PoseHistoryService.PoseSample(at.plusSeconds(3), 15L, "home", 3, 1, 0, true));
+
+        assertThat(history.nearest(1L, at.plusMillis(700))).contains(ready);
+        assertThat(history.nearest(1L, at.plusMillis(1500))).isEmpty();
+        assertThat(history.nearest(1L, at.plusSeconds(3))).isPresent();
     }
 }

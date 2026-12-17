@@ -18,14 +18,10 @@ public class PoseHistoryService {
     public record ZonePosition(Long mapId, Long zoneId, String zoneName, Instant at) {}
 
     public record PoseSample(Instant at, Long mapId, String mapKey, double x, double y, double yaw,
-                             boolean localizationReady, String mapHash, ZonePosition zone) {
+                             boolean localizationReady, String mapHash) {
         public PoseSample(Instant at, Long mapId, String mapKey, double x, double y, double yaw,
                           boolean localizationReady) {
-            this(at, mapId, mapKey, x, y, yaw, localizationReady, null, null);
-        }
-
-        PoseSample withZone(ZonePosition value) {
-            return new PoseSample(at, mapId, mapKey, x, y, yaw, localizationReady, mapHash, value);
+            this(at, mapId, mapKey, x, y, yaw, localizationReady, null);
         }
     }
 
@@ -42,24 +38,14 @@ public class PoseHistoryService {
         synchronized (ring) {
             if (!ring.isEmpty() && ring.lastKey().isAfter(sample.at())) return;
             prune(ring, sample.at());
-            ring.compute(sample.at(), (at, previous) -> previous != null && previous.zone() != null
-                    && previous.withZone(null).equals(sample) ? previous : sample);
+            ring.put(sample.at(), sample);
             while (ring.size() > Math.max(8, settings.getPoseHistoryCapacity())) ring.pollFirstEntry();
         }
     }
 
-    public void clear(Long robotId) {
-        rings.remove(robotId);
-    }
-
-    /** Enrich the exact pose still present in the ring. A reset or a newer same-time pose wins. */
-    public void recordZone(Long robotId, PoseSample pose, ZonePosition zone) {
-        var ring = rings.get(robotId);
-        if (ring == null) return;
-        synchronized (ring) {
-            ring.computeIfPresent(pose.at(), (at, existing) ->
-                    existing.withZone(null).equals(pose) ? existing.withZone(zone) : existing);
-        }
+    /** Keep older capture-time samples, but never reuse a pose across loss of localization or a source change. */
+    public void invalidate(Long robotId, Instant at) {
+        record(robotId, new PoseSample(at, null, null, 0, 0, 0, false));
     }
 
     public Optional<PoseSample> nearest(Long robotId, Instant observationAt) {
@@ -67,29 +53,14 @@ public class PoseHistoryService {
         var ring = rings.get(robotId);
         if (ring == null) return Optional.empty();
         synchronized (ring) {
-            prune(ring, observationAt);
-            PoseSample best = null;
-            PoseSample lastAtCapture = null;
-            long bestDelta = Long.MAX_VALUE;
-            long maxGapMs = settings.getMaxPoseInterpolationGap().toMillis();
-            for (PoseSample sample : ring.values()) {
-                if (sample.at().isAfter(observationAt)) break;
-                lastAtCapture = sample;
-                long delta = Math.abs(sample.at().toEpochMilli() - observationAt.toEpochMilli());
-                if (delta <= maxGapMs && delta < bestDelta) {
-                    best = sample;
-                    bestDelta = delta;
-                }
+            Instant now = Instant.now();
+            prune(ring, now);
+            var entry = ring.floorEntry(observationAt);
+            if (entry == null || !entry.getValue().localizationReady()
+                    || entry.getKey().plus(settings.getMaxPoseInterpolationGap()).isBefore(observationAt)) {
+                return Optional.empty();
             }
-            if (best == null && lastAtCapture != null && lastAtCapture.localizationReady()
-                    && !observationAt.isAfter(Instant.now())
-                    && !lastAtCapture.at().plus(settings.getPoseMaxAge()).isBefore(observationAt)) {
-                best = lastAtCapture;
-            }
-            if (best == null) return Optional.empty();
-            long ageVsNow = Math.abs(Instant.now().toEpochMilli() - best.at().toEpochMilli());
-            if (ageVsNow > settings.getPoseHistoryRetention().toMillis()) return Optional.empty();
-            return Optional.of(best);
+            return Optional.of(entry.getValue());
         }
     }
 

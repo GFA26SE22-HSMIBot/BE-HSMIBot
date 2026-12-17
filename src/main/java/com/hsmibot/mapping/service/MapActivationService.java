@@ -18,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,15 +55,18 @@ public class MapActivationService {
     private final RobotTelemetryService telemetry; private final LocalizationService operations; private final ActiveMaps activeMaps;
     private final MqttSettings mqtt; private final JsonMapper json; private final Clock clock; private final TransactionTemplate tx;
     private final Duration timeout;
+    private final ApplicationEventPublisher events;
     private final Map<Long, Request> latest = new HashMap<>();
 
     public MapActivationService(HouseAccess access, MapRepository maps, RobotRepository robots, MissionRepository missions,
             TeleopService teleop, RobotModeGuard modes, RobotTelemetryService telemetry, LocalizationService operations,
             ActiveMaps activeMaps, MqttSettings mqtt, JsonMapper json, Clock clock, PlatformTransactionManager manager,
+            ApplicationEventPublisher events,
             @Value("${app.mapping.activation-timeout-seconds:300}") long timeoutSeconds) {
         this.access = access; this.maps = maps; this.robots = robots; this.missions = missions; this.teleop = teleop;
         this.modes = modes; this.telemetry = telemetry; this.operations = operations; this.activeMaps = activeMaps;
         this.mqtt = mqtt; this.json = json; this.clock = clock; this.tx = new TransactionTemplate(manager);
+        this.events = events;
         this.timeout = Duration.ofSeconds(timeoutSeconds);
     }
 
@@ -177,6 +181,7 @@ public class MapActivationService {
         if (old != null) house.setPreviousActiveMapId(old);
         else if (Objects.equals(house.getPreviousActiveMapId(), mapId)) house.setPreviousActiveMapId(null);
         house.setActiveMapId(mapId);
+        events.publishEvent(new MapLayoutChanged(house.getHouseId()));
     }
 
     private synchronized void settle(Request request, String status, String code) {
