@@ -1,7 +1,7 @@
 > House mission speeds (2026-12-17, source): OWNER GET/PUT `/api/houses/{houseId}/navigation-speed`.
 > Linear 0.05–0.25 m/s, angular 0.10–0.50 rad/s; restricted ≤ unrestricted. Missing V88 row keeps
-> 0.20/0.50 and 0.15/0.50. Dispatch uses house speeds; optional MQTT `max_angular` stays off until
-> `app.navigation.policy.send-max-angular=true` after the Pi Gateway is updated. V88 unapplied.
+> 0.20/0.50 and 0.15/0.50. Dispatch uses house speeds and sends optional MQTT `max_angular`.
+> V88 is applied on production.
 >
 > Robot host telemetry (2026-12-17, source): optional MQTT v2 `TELEMETRY.host` carries Pi hostname, board
 > serial/model, CPU, memory and uptime. Status APIs expose `host` only while the Robot is online. No migration.
