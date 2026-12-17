@@ -177,7 +177,7 @@ class MissionRoutePlanIntegrationTest {
     return new Object[]{planned,stats.getPrepareStatementCount()};
    });
    assertThat(((com.hsmibot.mission.route.MissionRoutePlanner.Result)result[0]).valid()).isTrue();
-   assertThat((Long)result[1]).as("one Zone read and one Endpoint read for ten steps").isLessThanOrEqualTo(2L);
+   assertThat((Long)result[1]).as("one Zone read, one Endpoint read and one House speed read for ten steps").isLessThanOrEqualTo(3L);
   }finally{stats.setStatisticsEnabled(wasEnabled);}
  }
 

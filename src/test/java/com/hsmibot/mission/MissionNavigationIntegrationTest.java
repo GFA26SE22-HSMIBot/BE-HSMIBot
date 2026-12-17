@@ -111,6 +111,14 @@ class MissionNavigationIntegrationTest {
   assertThat(input.path("max_speed").asDouble()).isEqualTo(0.2);assertThat(input.path("frame_id").asText()).isEqualTo("map");
   assertThat(mqtt.prepare(id)).as("navigation goes out with the WORKFLOW message like every Robot step").isNotNull();
  }
+ @Test void startUsesTheSavedHouseLinearSpeed() throws Exception {
+  mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/houses/"+house+"/navigation-speed")
+    .with(jwt().jwt(j->j.subject(owner.toString()))).contentType("application/json")
+    .content("{\"normalMaxLinear\":0.12,\"normalMaxAngular\":0.40,\"restrictedMaxLinear\":0.10,\"restrictedMaxAngular\":0.30}"))
+    .andExpect(status().isOk());
+  var input=json.readTree(command(started()).getPayload());
+  assertThat(input.path("max_speed").asDouble()).isEqualTo(0.12);
+ }
  @Test void theWorkflowMessageCarriesTheV2CommandOnceWithOneSecondExpiry(){
   var id=started();var c=command(id);
   var first=mqtt.prepare(id);assertThat(mqtt.prepare(id)).as("no renewal stream").isNull();

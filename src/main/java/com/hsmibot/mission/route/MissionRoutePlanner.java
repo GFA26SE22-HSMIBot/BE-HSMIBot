@@ -48,6 +48,7 @@ public class MissionRoutePlanner {
     private final MapGeometry geometry;
     private final StepHandlerRegistry handlers;
     private final NavigationPolicySettings settings;
+    private final com.hsmibot.house.service.HouseNavigationSpeedService houseSpeeds;
     private final JsonMapper json;
     private final Clock clock;
     private final GeometryFactory factory = new GeometryFactory();
@@ -79,7 +80,8 @@ public class MissionRoutePlanner {
         var issues = new ArrayList<Issue>();
         var warnings = new ArrayList<Issue>();
         var context = load(map, steps);
-        var rules = rules(context.zones(), issues);
+        var speeds = houseSpeeds.resolve(map.getHouse().getHouseId());
+        var rules = rules(context.zones(), issues, speeds);
         var stepPlans = new ArrayList<StepPlan>();
         var targets = new ArrayList<Target>();
         var visited = new HashSet<Long>();
@@ -141,7 +143,7 @@ public class MissionRoutePlanner {
             issues.add(new Issue("SPEED_POLICY_TOO_COMPLEX", "Map có " + speedZones + " Zone giới hạn tốc độ; Robot nhận tối đa " + SPEED_ZONES_MAX + ".", null, null));
         var plan = new RoutePlan(SCHEMA_VERSION, UUID.randomUUID().toString(), 1, missionId, workflowId, map.getMapId(), map.getMapName(),
             clock.instant().toString(), snapshotPolicy,
-            new Limits(settings.getNormalMaxLinear(), settings.getNormalMaxAngular()),
+            new Limits(speeds.normalMaxLinear(), speeds.normalMaxAngular()),
             new RoutePlan.Geometry(settings.getFootprintRadius(), settings.getLocalizationTolerance()),
             rules.stream().map(Rule::policy).toList(), stepPlans, targets, segments, warnings);
         return new Result(plan, issues);
@@ -243,7 +245,7 @@ public class MissionRoutePlanner {
     }
 
     /** Every ACTIVE Zone of the Map as a rule; a legacy null type is KEEP_OUT, like the mapping API. FREE_SPEED is display-only. */
-    private List<Rule> rules(List<Zone> zones, List<Issue> issues) {
+    private List<Rule> rules(List<Zone> zones, List<Issue> issues, com.hsmibot.house.service.HouseNavigationSpeedService.Speeds speeds) {
         var out = new ArrayList<Rule>();
         for (var z : zones) {
             if (!"ACTIVE".equals(z.getStatus())) continue;
@@ -258,10 +260,10 @@ public class MissionRoutePlanner {
             var polygon = vertices(shape.getExteriorRing().getCoordinates(), false);
             Policy policy = switch (type) {
                 case "SPEED" -> {
-                    double limit = settings.getRestrictedMaxLinear();
+                    double limit = speeds.restrictedMaxLinear();
                     if (z.getSpeedLimit() != null && z.getSpeedLimit().signum() > 0) limit = Math.min(limit, z.getSpeedLimit().doubleValue());
                     yield new Policy(policyId, z.getZoneId(), z.getZoneKey(), z.getZoneName(), "SPEED_LIMIT", limit,
-                        settings.getRestrictedMaxAngular(), polygon, enforced(shape),
+                        speeds.restrictedMaxAngular(), polygon, enforced(shape),
                         settings.isEnforceSpeedZones() ? "ROBOT_SPEED_ZONE" : "DISABLED");
                 }
                 case "FREE_SPEED" -> new Policy(policyId, z.getZoneId(), z.getZoneKey(), z.getZoneName(), "FREE_SPEED", null, null, polygon, null, "DISABLED");

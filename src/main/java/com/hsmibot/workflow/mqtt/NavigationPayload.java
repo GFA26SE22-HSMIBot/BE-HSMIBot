@@ -8,14 +8,14 @@ public final class NavigationPayload {
     public static final int MAX_TIMEOUT_SECONDS = 600;
     /** Robot full_protocol.speed_zones bounds. */
     public static final int SPEED_ZONES_MAX = 8, SPEED_ZONE_VERTICES_MAX = 8;
-    /** The Robot refuses a zone it cannot honour: its Nav2 angular ceiling is 0.5 rad/s. */
-    public static final double ROBOT_MAX_ANGULAR = 0.5, SPEED_ZONE_MAX_ANGULAR = 0.8;
+    /** Mission angular ceiling; SPEED-zone rotation may be lower once the Robot enforces it. */
+    public static final double ROBOT_MAX_ANGULAR = 0.5, SPEED_ZONE_MIN_ANGULAR = 0.10, SPEED_ZONE_MAX_ANGULAR = 0.8;
     /** Leaves room for the COMMAND envelope inside the Robot's 4096-byte limit. */
     public static final int MAX_INPUT_BYTES = 3800;
     private NavigationPayload() {}
     public static JsonNode validate(JsonNode n) {
         var required = Set.of("x", "y", "yaw", "timeout_seconds");
-        var allowed = Set.of("x", "y", "yaw", "timeout_seconds", "frame_id", "max_speed", "speed_zones");
+        var allowed = Set.of("x", "y", "yaw", "timeout_seconds", "frame_id", "max_speed", "max_angular", "speed_zones");
         if (n == null || !n.isObject() || !n.propertyNames().containsAll(required)
                 || !allowed.containsAll(n.propertyNames())) throw MqttContract.invalid();
         number(n, "x", -1000, 1000); number(n, "y", -1000, 1000);
@@ -29,18 +29,22 @@ public final class NavigationPayload {
         if (n.has("frame_id") && (!n.path("frame_id").isTextual() || !"map".equals(n.path("frame_id").asText())))
             throw MqttContract.invalid();
         if (n.has("max_speed")) {
-            number(n, "max_speed", 0, .2);
+            number(n, "max_speed", 0, .25);
             if (n.path("max_speed").asDouble() <= 0) throw MqttContract.invalid();
+        }
+        if (n.has("max_angular")) {
+            number(n, "max_angular", 0, ROBOT_MAX_ANGULAR);
+            if (n.path("max_angular").asDouble() <= 0) throw MqttContract.invalid();
         }
         if (n.has("speed_zones")) speedZones(n.path("speed_zones"));
         return n;
     }
-    /** Same rules as the Robot: 1..8 zones of {max_speed (0,0.2], max_angular [0.5,0.8], polygon of 3..8 [x,y] with area}. */
+    /** Same rules as the Robot: 1..8 zones of {max_speed (0,0.25], max_angular [0.10,0.8], polygon of 3..8 [x,y] with area}. */
     public static void speedZones(JsonNode zones) {
         if (!zones.isArray() || zones.isEmpty() || zones.size() > SPEED_ZONES_MAX) throw MqttContract.invalid();
         for (var z : zones) {
             if (!z.isObject() || !z.propertyNames().equals(Set.of("max_speed", "max_angular", "polygon"))) throw MqttContract.invalid();
-            number(z, "max_speed", 0, .2); number(z, "max_angular", ROBOT_MAX_ANGULAR, SPEED_ZONE_MAX_ANGULAR);
+            number(z, "max_speed", 0, .25); number(z, "max_angular", SPEED_ZONE_MIN_ANGULAR, SPEED_ZONE_MAX_ANGULAR);
             if (z.path("max_speed").asDouble() <= 0) throw MqttContract.invalid();
             var polygon = z.path("polygon");
             if (!polygon.isArray() || polygon.size() < 3 || polygon.size() > SPEED_ZONE_VERTICES_MAX) throw MqttContract.invalid();

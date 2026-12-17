@@ -12,6 +12,6 @@ import org.springframework.web.bind.annotation.*;
 public class WorkflowCapabilityController {
  private final WorkflowService service;public WorkflowCapabilityController(WorkflowService service){this.service=service;}
  @GetMapping @Operation(operationId="getWorkflowCapabilities",summary="Xem contract Workflow hỗ trợ")
- @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"navigate\":{\"actions\":[\"MOVE_TO_POINT\",\"PATROL_ZONE\",\"DOCK\"],\"maxSpeedMps\":0.2}}}")))
+ @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Thành công",useReturnTypeSchema=true,content=@Content(mediaType="application/json",examples=@ExampleObject(value="{\"data\":{\"navigate\":{\"actions\":[\"MOVE_TO_POINT\",\"PATROL_ZONE\",\"DOCK\"],\"maxSpeedMps\":0.25}}}")))
  public ApiResponse<Capabilities> get(){return ApiResponse.of(service.capabilities());}
 }

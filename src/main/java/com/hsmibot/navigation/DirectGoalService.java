@@ -40,11 +40,14 @@ public class DirectGoalService {
  private final TaskStepRepository steps; private final MissionExecutionService execution; private final TeleopService teleop;
  private final MapGoalValidator goals; private final MqttSettings mqtt; private final JsonMapper json; private final Clock clock;
  private final TransactionTemplate reads; private final RobotModeGuard modes;
+ private final com.hsmibot.house.service.HouseNavigationSpeedService speeds;
  public DirectGoalService(HouseAccess access,HousePolicyService policies,MissionRepository missions,MissionStepRepository missionSteps,RobotRepository robots,
    WorkflowRepository workflows,WorkflowTaskRepository tasks,TaskStepRepository steps,MissionExecutionService execution,
-   TeleopService teleop,MapGoalValidator goals,MqttSettings mqtt,JsonMapper json,Clock clock,PlatformTransactionManager tm,RobotModeGuard modes){
+   TeleopService teleop,MapGoalValidator goals,MqttSettings mqtt,JsonMapper json,Clock clock,PlatformTransactionManager tm,RobotModeGuard modes,
+   com.hsmibot.house.service.HouseNavigationSpeedService speeds){
   this.access=access;this.policies=policies;this.modes=modes;this.missions=missions;this.missionSteps=missionSteps;this.robots=robots;this.workflows=workflows;this.tasks=tasks;
   this.steps=steps;this.execution=execution;this.teleop=teleop;this.goals=goals;this.mqtt=mqtt;this.json=json;this.clock=clock;
+  this.speeds=speeds;
   reads=new TransactionTemplate(tm);reads.setReadOnly(true);
  }
 
@@ -55,9 +58,12 @@ public class DirectGoalService {
   var robot=robots.findByRobotIdAndHouseHouseId(robotId,houseId).orElseThrow(()->error(404,"ROBOT_NOT_FOUND","Robot không thuộc House."));
   robots.lock(robotId).orElseThrow();
   if(requestKey!=null&&!requestKey.matches("[A-Za-z0-9_.:-]{1,128}"))throw error(400,"INVALID_REQUEST","Idempotency-Key không hợp lệ.");
-  int timeout=req.timeoutSeconds()==null?600:req.timeoutSeconds();double speed=req.maxSpeed()==null?0.2:req.maxSpeed();
+  int timeout=req.timeoutSeconds()==null?600:req.timeoutSeconds();
+  double houseSpeed=speeds.resolve(houseId).normalMaxLinear();
+  double speed=req.maxSpeed()==null?houseSpeed:req.maxSpeed();
   if(timeout<1||timeout>600)throw error(400,"INVALID_REQUEST","timeoutSeconds phải 1..600.");
-  if(!(speed>0&&speed<=0.2))throw error(400,"INVALID_REQUEST","maxSpeed phải trong (0, 0.20].");
+  if(!(speed>0&&speed<=0.25))throw error(400,"INVALID_REQUEST","maxSpeed phải trong (0, 0.25].");
+  speed=Math.min(speed,houseSpeed);
   var fingerprint=fingerprint(req,timeout,speed);
   if(requestKey!=null){var old=missions.findByRobotRobotIdAndRequestedByAccountIdAndRequestKey(robotId,accountId,requestKey);
    if(old.isPresent()){if(!directGoal(old.get())||!fingerprint.equals(old.get().getRequestFingerprint()))throw error(409,"MISSION_REQUEST_KEY_CONFLICT","Khóa đã dùng với nội dung khác.");return view(old.get());}}

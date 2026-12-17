@@ -158,7 +158,10 @@ public class MissionRouteService {
 
     private Live live(RoutePlan plan, RobotTelemetryService.Status status) {
         var pose = status.pose();
-        double linear = settings.getNormalMaxLinear(), angular = settings.getNormalMaxAngular();
+        double linear = plan != null && plan.navigationDefaults() != null
+                ? plan.navigationDefaults().maxLinearVelocity() : settings.getNormalMaxLinear();
+        double angular = plan != null && plan.navigationDefaults() != null
+                ? plan.navigationDefaults().maxAngularVelocity() : settings.getNormalMaxAngular();
         var active = new ArrayList<String>();
         if (plan != null) {
             var point = factory.createPoint(new Coordinate(pose.x(), pose.y()));

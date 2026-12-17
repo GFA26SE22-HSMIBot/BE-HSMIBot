@@ -28,6 +28,7 @@ public class MoveToPointHandler implements RobotStepHandler {
     private final com.hsmibot.mapping.service.ActiveMaps activeMaps;
     private final com.hsmibot.mapping.repository.EndpointRepository endpoints;
     private final com.hsmibot.navigation.MapGoalValidator goals;
+    private final com.hsmibot.house.service.HouseNavigationSpeedService speeds;
     public String type(){return "NAVIGATE";}
     public String action(){return "MOVE_TO_POINT";}
     @Override public boolean navigation(){return true;}
@@ -69,12 +70,12 @@ public class MoveToPointHandler implements RobotStepHandler {
             if(!"map".equals(endpoint.getFrameId()))throw error(409,"NAVIGATION_FRAME_UNSUPPORTED","Endpoint phải thuộc frame map.");
             x=endpoint.getPositionX().doubleValue();y=endpoint.getPositionY().doubleValue();yaw=endpoint.getOrientation().doubleValue();
         }
-        double speed=config.get("maxSpeed") instanceof Number n?n.doubleValue():0.2;
+        Double stepSpeed=config.get("maxSpeed") instanceof Number n?n.doubleValue():null;
         var input=json.createObjectNode().put("x",x).put("y",y)
-            .put("yaw",Math.atan2(Math.sin(yaw),Math.cos(yaw))).put("timeout_seconds",timeout).put("frame_id","map")
-            .put("max_speed",Math.min(speed,0.2)); // the Robot enforces 0.2 m/s; never request more
+            .put("yaw",Math.atan2(Math.sin(yaw),Math.cos(yaw))).put("timeout_seconds",timeout).put("frame_id","map");
         var zones=RoutePlans.speedZones(json,m);
-        if(zones!=null)input.set("speed_zones",zones);
+        if(zones!=null)input.set("speed_zones",speeds.wireZones(zones));
+        speeds.applyCommandLimits(input,houseId,stepSpeed);
         tools.jackson.databind.JsonNode payload;
         try{payload=NavigationPayload.validate(input);}
         catch(com.hsmibot.common.api.ApiException e){throw error(409,"NAVIGATION_TARGET_INVALID","Tọa độ hoặc tốc độ Endpoint vượt giới hạn điều hướng.");}
