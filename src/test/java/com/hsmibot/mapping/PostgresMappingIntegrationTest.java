@@ -26,6 +26,29 @@ class PostgresMappingIntegrationTest extends MappingIntegrationTest {
    p.add("app.mapping.cleanup-enabled",()->false);p.add("app.face.cleanup-enabled",()->false);
    p.add("logging.level.root",()->"WARN");p.add("debug",()->false);
  }
+ @org.springframework.beans.factory.annotation.Autowired
+ org.springframework.transaction.support.TransactionTemplate transactions;
+
+ @Test void mapListAllowsAnotherReaderWhileStillExcludingWriters() {
+   transactions.executeWithoutResult(status -> {
+     service.list(owner, hid);
+     assertHouseReadLock();
+   });
+ }
+
+ private void assertHouseReadLock() {
+   try (var connection = connect(); var statement = connection.createStatement()) {
+     connection.setSchema(SCHEMA);
+     String row = "select house_id from house where house_id = " + hid;
+     try (var rows = statement.executeQuery(row + " for share nowait")) {
+       assertThat(rows.next()).isTrue();
+     }
+     assertThatThrownBy(() -> statement.executeQuery(row + " for update nowait"))
+         .isInstanceOfSatisfying(SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("55P03"));
+   } catch (SQLException error) {
+     throw new AssertionError(error);
+   }
+ }
  @Test void databaseRejectsCrossMapGroupMembers()throws Exception{
    var m=imported();var g=service.addGroup(owner,mapId(hid),new com.hsmibot.mapping.dto.MappingDtos.GroupWrite("G",null));
    var other=houses.create(outsider,new com.hsmibot.house.dto.HouseDtos.HouseWrite("Other",null,null)).house().houseId();

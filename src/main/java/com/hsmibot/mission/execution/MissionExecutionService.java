@@ -456,6 +456,6 @@ public class MissionExecutionService {
    policies.require(accountId,h.houseId(),HousePolicyService.Permission.HISTORY);
    status=h.status(); context=h.contextJson();
   }
-  return new Detail(id,status,snapshot,context,tasks.findByMissionMissionIdOrderBySequenceNo(id).stream().map(t->new TaskDetail(t.getMissionTaskId(),t.getTaskName(),t.getSequenceNo(),t.getStatus())).toList(),steps.ordered(id).stream().map(s->new StepDetail(s.getMissionStepId(),s.getMissionTask().getMissionTaskId(),s.getSequenceNo(),s.getStepType(),s.getAction(),s.getStatus(),s.getInputData(),s.getOutputData(),s.getErrorMessage(),s.getStartedAt(),s.getCompletedAt())).toList());
+  return new Detail(id, status, snapshot, context, tasks.details(id), steps.details(id));
  }
 }

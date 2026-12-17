@@ -38,7 +38,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class MappingIntegrationTest {
  @Autowired MappingService service;@Autowired MapImportParser parser;@Autowired MapGeometry geometry;
  @Autowired HouseService houses;@Autowired InvitationService invitations;@Autowired AccountRepository accounts;
- @Autowired ZoneRepository zones;@Autowired EndpointRepository endpoints;@Autowired GroupRepository groups;
+ @MockitoSpyBean ZoneRepository zones;@Autowired EndpointRepository endpoints;@Autowired GroupRepository groups;
  @Autowired GroupMemberRepository groupMembers;@MockitoSpyBean MapRepository maps;@MockitoSpyBean MapStorage storage;
  @Autowired MockMvc mvc;@Autowired JwtService jwt;@Autowired JsonMapper json;@Autowired JdbcTemplate jdbc;
  @MockitoBean EmailService mail;
@@ -63,6 +63,15 @@ class MappingIntegrationTest {
  Long mapId(Long houseId){return maps.findByHouseHouseIdOrderByMapId(houseId).getFirst().getMapId();}
  MapView imported(){return service.importMap(owner,hid,"Map test",pgm(),yaml(),eps(),zs());}
  List<Point> rectangle(double x,double y,double w,double h){return List.of(point(x,y),point(x+w,y),point(x+w,y+h),point(x,y+h));}
+ @Test void endpointListLoadsZonesOnceForAllPoints() {
+   long mapId = imported().mapId();
+   service.addEndpoint(owner, mapId, new EndpointCreate("B", "B", "map",
+       BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ZERO));
+   clearInvocations(zones);
+   assertThat(service.endpoints(owner, mapId)).hasSize(2);
+   verify(zones, times(1)).findByMapMapIdOrderByZoneId(mapId);
+ }
+
  static Point point(double x,double y){return new Point(BigDecimal.valueOf(x),BigDecimal.valueOf(y));}
  ZoneCreate zone(String key,List<Point> points,boolean wall){return new ZoneCreate(key,key,"map",wall,points);}
  void fails(org.assertj.core.api.ThrowableAssert.ThrowingCallable action,String code){

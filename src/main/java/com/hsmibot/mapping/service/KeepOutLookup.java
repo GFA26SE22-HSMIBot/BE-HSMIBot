@@ -29,8 +29,12 @@ public class KeepOutLookup {
  }
 
  public Optional<Zone> covering(RobotMap map, double x, double y) {
+  return covering(zones.findByMapMapIdOrderByZoneId(map.getMapId()), x, y);
+ }
+
+ Optional<Zone> covering(List<Zone> mapZones, double x, double y) {
   var point = factory.createPoint(new Coordinate(x, y));
-  for (var z : zones.findByMapMapIdOrderByZoneId(map.getMapId())) {
+  for (var z : mapZones) {
    if (!"ACTIVE".equals(z.getStatus())) continue;
    if (z.getZoneType() != null && !"KEEP_OUT".equals(z.getZoneType())) continue;
    if (polygon(z).covers(point)) return Optional.of(z);

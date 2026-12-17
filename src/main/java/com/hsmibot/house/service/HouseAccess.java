@@ -28,6 +28,10 @@ public class HouseAccess {
             throw error(403,"ADMIN_HOUSE_ACCESS_DENIED","ADMIN không được tham gia hoặc truy cập House.");
         return a;
     }
+    public House lockForRead(Long id) {
+        if (id == null || id <= 0) throw error(400,"INVALID_REQUEST","ID phải là số dương.");
+        return houses.lockForRead(id).orElseThrow(() -> error(404,"HOUSE_NOT_FOUND","Không tìm thấy nhà."));
+    }
     public House lock(Long id) {
         if(id==null || id<=0) throw error(400,"INVALID_REQUEST","ID phải là số dương.");
         return houses.lock(id).orElseThrow(() -> error(404,"HOUSE_NOT_FOUND","Không tìm thấy nhà."));
