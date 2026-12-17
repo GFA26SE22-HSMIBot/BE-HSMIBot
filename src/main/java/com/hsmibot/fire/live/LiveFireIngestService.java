@@ -354,8 +354,9 @@ public class LiveFireIngestService {
                             "Camera robot phát hiện dấu hiệu cháy trên hình ảnh.",
                             "live-fire-event:" + robotId + ":" + eventKey.trim(),
                             notifyCooldownKey,
+                            LocalDateTime.now(ZoneOffset.UTC),
                             LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
-                            evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
+                            evidenceMediaId != null ? List.of(evidenceMediaId) : List.of(), observedAt));
                     if (dispatch != null) {
                         alertId = dispatch.alertId();
                         event.setAlertId(alertId);
@@ -656,8 +657,8 @@ public class LiveFireIngestService {
             }
             var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, alertType,
                     severity, title, body,
-                    dedupe, cooldownKey, LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),
-                    event.getMediaId() == null ? List.of() : List.of(event.getMediaId())));
+                    dedupe, cooldownKey, LocalDateTime.now(ZoneOffset.UTC), LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),
+                    event.getMediaId() == null ? List.of() : List.of(event.getMediaId()), observedAt));
             if (dispatch != null) {
                 event.setAlertId(dispatch.alertId());
                 events.save(event);

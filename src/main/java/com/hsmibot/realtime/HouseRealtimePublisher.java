@@ -105,6 +105,7 @@ public class HouseRealtimePublisher {
         data.put("status", String.valueOf(alert.getStatus()));
         data.put("message", alert.getMessage());
         data.put("createdAt", alert.getCreatedAt() == null ? null : alert.getCreatedAt().toString());
+        if (alert.getFirstDetectedAt() != null) data.put("firstDetectedAt", alert.getFirstDetectedAt());
         if (evidence != null) {
             data.put("mediaId", evidence.getMediaId());
             data.put("evidenceStatus", evidence.getUploadStatus());
@@ -136,8 +137,6 @@ public class HouseRealtimePublisher {
         if (alert.getZoneNameSnapshot() != null) data.put("zoneNameSnapshot", alert.getZoneNameSnapshot());
         if (alert.getLocationStatus() != null) data.put("locationStatus", alert.getLocationStatus());
         if (alert.getLocationSource() != null) data.put("locationSource", alert.getLocationSource());
-        if (alert.getPositionX() != null) data.put("positionX", alert.getPositionX());
-        if (alert.getPositionY() != null) data.put("positionY", alert.getPositionY());
         if (alert.getCategory() != null) data.put("category", alert.getCategory());
     }
 

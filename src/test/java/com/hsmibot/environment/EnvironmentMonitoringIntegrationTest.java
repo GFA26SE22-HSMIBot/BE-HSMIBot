@@ -77,7 +77,10 @@ class EnvironmentMonitoringIntegrationTest {
  @Autowired RobotTelemetryService status; @Autowired MqttInbound inbound; @Autowired MqttContract contract;
  @Autowired MqttSettings mqtt; @Autowired MockMvc mvc; @Autowired JsonMapper json;
  @Autowired com.hsmibot.mission.repository.MissionRepository missions;
+ @Autowired com.hsmibot.mission.repository.MissionEventRepository missionEvents;
+ @Autowired com.hsmibot.alert.service.AlertDistributionService alertDistribution;
  @Autowired PlatformTransactionManager manager;
+ @Autowired org.springframework.context.ApplicationEventPublisher applicationEvents;
  @Autowired com.hsmibot.house.service.HouseService houseService;
  @Autowired com.hsmibot.house.config.SensorCatalog sensorCatalog;
  @MockitoBean MqttWire wire;
@@ -216,12 +219,14 @@ class EnvironmentMonitoringIntegrationTest {
   Instant at=Instant.now().minusSeconds(3);
   roomPose(1,at,0.9,"READY");
   roomPose(2,at.plusMillis(500),0.99,"READY");
-  await(()->java.util.Objects.equals(robots.findById(robot).orElseThrow().getCurrentZoneId(),zoneIds[0]));
+  await(()->status.status(owner,robot).currentZone()!=null
+          && java.util.Objects.equals(status.status(owner,robot).currentZone().zoneId(),zoneIds[0]));
   roomPose(3,at.plusMillis(1000),1.012,"READY");
   assertThat(status.status(owner,robot).currentZone().zoneName()).isEqualTo("LIVING");
   roomPose(4,at.plusMillis(1500),1.03,"READY");
   roomPose(5,at.plusMillis(2000),1.10,"READY");
-  await(()->java.util.Objects.equals(robots.findById(robot).orElseThrow().getCurrentZoneId(),zoneIds[1]));
+  await(()->status.status(owner,robot).currentZone()!=null
+          && java.util.Objects.equals(status.status(owner,robot).currentZone().zoneId(),zoneIds[1]));
   assertThat(status.status(owner,robot).currentZone().zoneName()).isEqualTo("KITCHEN");
   var gapAt=at.plusMillis(1000);
   var gapPose=poses.nearest(robot,gapAt).orElseThrow();
@@ -231,7 +236,7 @@ class EnvironmentMonitoringIntegrationTest {
   roomPose(6,at.plusMillis(2500),1.10,"UNVERIFIED");
   assertThat(status.status(owner,robot).currentZone()).isNull();
   assertThat(poses.nearest(robot,at.plusMillis(2500))).isEmpty();
-  await(()->robots.findById(robot).orElseThrow().getCurrentZoneId()==null);
+  assertThat(robots.findById(robot).orElseThrow().getCurrentZoneId()).isNull();
  }
 
  @Test void delayedFireNotificationUsesCaptureRoomAfterRobotMoves() {
@@ -249,11 +254,19 @@ class EnvironmentMonitoringIntegrationTest {
    return map.getMapId();
   });
   Instant capture = Instant.now().minusSeconds(16);
-  completedMissionCovering(capture.minusSeconds(5), capture.plusSeconds(3));
-  poses.record(robot, new PoseHistoryService.PoseSample(capture.minusMillis(600), null, "test_rooms", 0.5, 0.5, 0, true, hash));
-  var current = new PoseHistoryService.PoseSample(capture.plusSeconds(10), null, "test_rooms", 1.5, 0.5, 0, true, hash);
-  poses.record(robot, current);
-  zoneResolver.track(robot, house, current);
+  Long missionId = startMission(capture.minusSeconds(5));
+  zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.minusMillis(1200), null, "test_rooms", 0.5, 0.5, 0, true, hash));
+  zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.minusMillis(600), null, "test_rooms", 0.5, 0.5, 0, true, hash));
+  zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.plusSeconds(1), null, "test_rooms", 1.5, 0.5, 0, true, hash));
+  zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.plusSeconds(2), null, "test_rooms", 1.5, 0.5, 0, true, hash));
+  new TransactionTemplate(manager).executeWithoutResult(tx -> {
+   var mission = missions.findById(missionId).orElseThrow();
+   var completedAt = capture.plusSeconds(3);
+   mission.setStatus("COMPLETED");
+   mission.setCompletedAt(java.time.LocalDateTime.ofInstant(completedAt, java.time.ZoneOffset.UTC));
+   applicationEvents.publishEvent(new com.hsmibot.mission.execution.MissionWindowChanged(robot, missionId,
+           mission.getStartedAt().toInstant(java.time.ZoneOffset.UTC), completedAt));
+  });
 
   var result = alertEngine.accept(new AlertObservation(AlertCategory.FIRE_SAFETY, AlertSourceType.AI_FIRE,
           robot, house, UUID.randomUUID().toString(), capture, "FIRE", "Fire", "Fire observed",
@@ -265,20 +278,40 @@ class EnvironmentMonitoringIntegrationTest {
   assertThat(alert.getMessage()).contains("KITCHEN").doesNotContain("LIVING");
   assertThat(recipients.findByAlertAlertId(result.alertId())).singleElement().satisfies(recipient ->
           assertThat(recipient.getLocationSnapshot().getZoneName()).isEqualTo("KITCHEN"));
+
+  var missionAlertId = new TransactionTemplate(manager).execute(tx -> {
+   var event = new com.hsmibot.mission.entity.MissionEvent();
+   var mission = missions.findById(missionId).orElseThrow();
+   event.setMission(mission);
+   event.setRobot(mission.getRobot());
+   event.setSource("MISSION");
+   event.setEventType("PUSH_ALERT");
+   event.setSeverity("WARNING");
+   event.setTitle("Workflow alert");
+   event.setOccurredAt(java.time.LocalDateTime.ofInstant(capture, java.time.ZoneOffset.UTC));
+   missionEvents.saveAndFlush(event);
+   return alertDistribution.distributeMissionEvent(event).alertId();
+  });
+  var missionAlert = alerts.findById(missionAlertId).orElseThrow();
+  assertThat(missionAlert.getZoneNameSnapshot()).isEqualTo("KITCHEN");
+  assertThat(missionAlert.getPositionX()).isNull();
+  assertThat(recipients.findByAlertAlertId(missionAlertId)).singleElement().satisfies(recipient ->
+          assertThat(recipient.getLocationSnapshot().getZoneName()).isEqualTo("KITCHEN"));
  }
 
- private void completedMissionCovering(Instant from, Instant to) {
-  new TransactionTemplate(manager).executeWithoutResult(tx -> {
+ private Long startMission(Instant from) {
+  return new TransactionTemplate(manager).execute(tx -> {
    var mission = new com.hsmibot.mission.entity.Mission();
    mission.setRobot(robots.findById(robot).orElseThrow());
    mission.setMissionName("Capture-time test mission");
    mission.setMissionType("WORKFLOW");
    mission.setTriggerType("MANUAL");
-   mission.setStatus("COMPLETED");
+   mission.setStatus("RUNNING");
    mission.setCreatedAt(java.time.LocalDateTime.ofInstant(from, java.time.ZoneOffset.UTC));
    mission.setStartedAt(mission.getCreatedAt());
-   mission.setCompletedAt(java.time.LocalDateTime.ofInstant(to, java.time.ZoneOffset.UTC));
-   missions.saveAndFlush(mission);
+   Long id = missions.saveAndFlush(mission).getMissionId();
+   applicationEvents.publishEvent(new com.hsmibot.mission.execution.MissionWindowChanged(robot,id,from,null));
+   return id;
   });
  }
 
@@ -401,6 +434,7 @@ class EnvironmentMonitoringIntegrationTest {
    map.setMapName("Environment test map");
    map.setMapVersion("1");
    map.setRobotMapKey("environment_fixture");
+   map.setImageSha256("c".repeat(64));
    map.setFrameId("map");
    map.setOriginYaw(BigDecimal.ZERO);
    map.setBundleKey(UUID.randomUUID().toString());
@@ -421,10 +455,11 @@ class EnvironmentMonitoringIntegrationTest {
    return map.getMapId();
   });
   var start = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-  completedMissionCovering(start.minusSeconds(1), start.plusSeconds(30));
-  var sample = new PoseHistoryService.PoseSample(start.plusSeconds(5), mapId, "environment_fixture", 2, 2, 0, true);
-  poses.record(robot, sample);
-  zoneResolver.track(robot, house, sample);
+  startMission(start.minusSeconds(1));
+  zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(start.plusSeconds(4), mapId,
+          "environment_fixture", 2, 2, 0, true, "c".repeat(64)));
+  zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(start.plusSeconds(5), mapId,
+          "environment_fixture", 2, 2, 0, true, "c".repeat(64)));
   var messages = new LinkedBlockingQueue<byte[]>();
   String topic = StompDestinations.topic(house, StompDestinations.ALERTS);
   MessageHandler capture = message -> {

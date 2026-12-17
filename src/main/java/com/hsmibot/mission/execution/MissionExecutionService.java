@@ -189,6 +189,7 @@ public class MissionExecutionService {
   prepareMissionMap(m,robotSteps,navigation);
   teleop.missionStarting(m.getRobot().getRobotId());
   m.setStatus("RUNNING");m.setStartedAt(now());
+  events.publishEvent(new MissionWindowChanged(m.getRobot().getRobotId(),m.getMissionId(),m.getStartedAt().toInstant(ZoneOffset.UTC),null));
   realtime.missionStatus(m);
   advance(m);
   if(timing!=null)timing.prepared=System.nanoTime();
@@ -422,6 +423,8 @@ public class MissionExecutionService {
  }
  private void finish(Mission m,String status,String message){
   m.setStatus(status);m.setErrorMessage(message);m.setCompletedAt(now());if("CANCELLED".equals(status))m.setCancelledAt(now());
+  if(m.getStartedAt()!=null)events.publishEvent(new MissionWindowChanged(m.getRobot().getRobotId(),m.getMissionId(),
+    m.getStartedAt().toInstant(ZoneOffset.UTC),m.getCompletedAt().toInstant(ZoneOffset.UTC)));
   realtime.missionStatus(m);
   cancelOutstanding(m); // the Robot still holds the rest of the workflow
   for(var s:steps.ordered(m.getMissionId()))if(!STEP_DONE.contains(s.getStatus())){s.setStatus("CANCELLED".equals(status)?"CANCELLED":"SKIPPED");s.setCompletedAt(now());}

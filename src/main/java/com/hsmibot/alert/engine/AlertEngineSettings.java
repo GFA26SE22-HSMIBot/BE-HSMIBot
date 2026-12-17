@@ -15,6 +15,12 @@ public class AlertEngineSettings {
     private final double correlationDistanceM;
     private final int poseHistoryCapacity;
     private final Duration poseHistoryRetention;
+    @Value("${app.alert.engine.zone-history-retention:PT120S}")
+    private Duration zoneHistoryRetention = Duration.ofSeconds(120);
+    @Value("${app.alert.engine.zone-boundary-tolerance-m:0.05}")
+    private double zoneBoundaryToleranceM = 0.05;
+    @Value("${app.alert.engine.zone-confirmation-time:PT0.5S}")
+    private Duration zoneConfirmationTime = Duration.ofMillis(500);
 
     public AlertEngineSettings(
             @Value("${app.alert.engine.enabled:true}") boolean enabled,
@@ -43,4 +49,7 @@ public class AlertEngineSettings {
     public double getCorrelationDistanceM() { return correlationDistanceM; }
     public int getPoseHistoryCapacity() { return poseHistoryCapacity; }
     public Duration getPoseHistoryRetention() { return poseHistoryRetention; }
+    public Duration getZoneHistoryRetention() { return zoneHistoryRetention; }
+    public double getZoneBoundaryToleranceM() { return zoneBoundaryToleranceM; }
+    public Duration getZoneConfirmationTime() { return zoneConfirmationTime; }
 }

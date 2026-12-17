@@ -6,6 +6,7 @@ import com.hsmibot.mapping.repository.ZoneRepository;
 import com.hsmibot.mapping.service.ActiveMaps;
 import com.hsmibot.mapping.service.MapGeometry;
 import com.hsmibot.mapping.service.MapLayoutChanged;
+import com.hsmibot.mission.repository.MissionRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -22,6 +23,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
 
 @ExtendWith(MockitoExtension.class)
 class ZoneResolverOverlapTest {
@@ -34,7 +36,8 @@ class ZoneResolverOverlapTest {
                 true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(30),
                 Duration.ofSeconds(5), 2.0, 64, Duration.ofMinutes(5));
         ZoneResolverService resolver = new ZoneResolverService(
-                zones, activeMaps, new MapGeometry(), settings, JsonMapper.builder().build());
+                zones, activeMaps, new MapGeometry(), settings, JsonMapper.builder().build(),
+                new CurrentZoneTracker(settings, mock(MissionRepository.class)));
 
         RobotMap map = new RobotMap();
         map.setMapId(15L);
@@ -60,7 +63,8 @@ class ZoneResolverOverlapTest {
     @Test
     void delayedCaptureUsesCachedPolygonsBeforeTelemetryAssignsAZone() {
         var settings = new AlertEngineSettings(true, null, null, null, null, 2.0, 256, null);
-        var resolver = new ZoneResolverService(zones, activeMaps, new MapGeometry(), settings, JsonMapper.builder().build());
+        var resolver = new ZoneResolverService(zones, activeMaps, new MapGeometry(), settings, JsonMapper.builder().build(),
+                new CurrentZoneTracker(settings, mock(MissionRepository.class)));
         var history = new PoseHistoryService(settings);
         var map = new RobotMap();
         map.setMapId(17L);

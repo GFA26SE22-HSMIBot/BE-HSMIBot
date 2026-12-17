@@ -308,35 +308,8 @@ public class AlertEngineService {
     }
 
     private void initializeAlert(Alert alert, Robot robot, AlertObservation observation, LocationResolution location) {
-        applyLocation(alert, location, observation);
         alert.setCategory(observation.category().name());
-        alert.setRobotId(robot.getRobotId());
-        if (!"UNKNOWN".equals(location.locationStatus()) || "POSE_OUTSIDE_ZONE".equals(location.locationSource())) return;
-        Instant now = Instant.now();
-        Instant at = observation.observedAt();
-        if (!at.isBefore(now.minus(settings.getPoseHistoryRetention()))
-                && !at.isAfter(now.plus(settings.getMaxPoseInterpolationGap()))) {
-            alert.setLocationStatus("PENDING");
-        }
-    }
-
-    private void applyLocation(Alert alert, LocationResolution location, AlertObservation obs) {
-        if (alert.getFirstDetectedAt() == null) {
-            alert.setFirstDetectedAt(obs.observedAt());
-            alert.setObservationTimestamp(obs.observedAt());
-            alert.setMapId(location.mapId());
-            alert.setMapVersion(location.mapVersion());
-            alert.setZone(location.zone());
-            alert.setZoneNameSnapshot(location.zoneNameSnapshot());
-            alert.setPositionX(location.positionX());
-            alert.setPositionY(location.positionY());
-            alert.setRobotYaw(location.robotYaw());
-            alert.setPoseTimestamp(location.poseTimestamp());
-            alert.setLocationStatus(location.locationStatus());
-            alert.setLocationSource(location.locationSource());
-            alert.setCorrelationKey(location.correlationKey());
-        }
-        alert.setLastDetectedAt(obs.observedAt());
+        locationResolver.initialize(alert, robot.getRobotId(), observation.observedAt(), location);
     }
 
     private void persistObservation(Alert alert, AlertObservation obs, LocationResolution location) {
@@ -405,7 +378,7 @@ public class AlertEngineService {
         return switch (status == null ? "UNKNOWN" : status) {
             case "ESTIMATED" -> "Khu vực ước tính theo Mission: " + zoneName + ". ";
             case "RESOLVED" -> "Khu vực robot ghi nhận: " + zoneName + ". ";
-            case "UNNAMED" -> "Khu vực robot ghi nhận: khu vực chưa được đặt tên. ";
+            case "UNNAMED", "TRANSITION" -> "";
             default -> "Khu vực robot ghi nhận: chưa xác định. ";
         };
     }

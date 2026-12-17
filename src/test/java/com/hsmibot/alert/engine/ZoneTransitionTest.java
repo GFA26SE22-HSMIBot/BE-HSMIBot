@@ -1,12 +1,13 @@
 package com.hsmibot.alert.engine;
 
 import org.junit.jupiter.api.Test;
+import java.time.Duration;
 import java.time.Instant;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ZoneTransitionTest {
     private final Instant time = Instant.parse("2026-12-16T07:00:00Z");
-    private final ZoneTransition transition = new ZoneTransition();
+    private final ZoneTransition transition = new ZoneTransition(0.05, Duration.ofMillis(500));
 
     @Test
     void crossesGapAndConfirmsKitchenWithTwoDifferentSamples() {

@@ -34,7 +34,9 @@ public class AlertLocationSnapshot {
 
     public static AlertLocationSnapshot from(Alert alert) {
         Zone zone = alert.getZone();
-        if (zone == null && alert.getMissionEvent() != null) zone = alert.getMissionEvent().getDetectedZone();
+        if (zone == null && alert.getLocationStatus() == null && alert.getMissionEvent() != null) {
+            zone = alert.getMissionEvent().getDetectedZone();
+        }
         if (zone == null) return null;
         RobotMap map = zone.getMap();
         House house = map == null ? null : map.getHouse();

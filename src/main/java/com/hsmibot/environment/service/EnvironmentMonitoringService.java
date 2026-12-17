@@ -291,7 +291,8 @@ public class EnvironmentMonitoringService {
         }
         var dispatch = alerts.distributeEnvironmentAlert(robot, metric.anomaly(), episode.getSeverity(),
                 metric.title(), message, dedupeKey(episode), cooldownKey(episode),
-                stamp(now), stamp(now.plus(settings.getCooldown())));
+                stamp(now), stamp(now.plus(settings.getCooldown())), List.of(),
+                reading.sampledAt() == null ? now : reading.sampledAt());
         return dispatch.alertId();
     }
 
@@ -320,7 +321,8 @@ public class EnvironmentMonitoringService {
      */
     private Long feedEngine(AlertEngineService eng, Robot robot, Reading reading, Metric metric, SensorThreshold stored,
                             EnvironmentEpisode episode, String message, String observationKey) {
-        Instant observedAt = "PPM".equals(metric.unit()) ? reading.sampledAt() : Instant.now();
+        Instant observedAt = reading.sampledAt() != null || "PPM".equals(metric.unit())
+                ? reading.sampledAt() : Instant.now();
         return eng.accept(observation(robot, reading, metric, stored, episode, message, observationKey,
                 observedAt, episode.getSeverity())).alertId();
     }
@@ -375,7 +377,7 @@ public class EnvironmentMonitoringService {
                     "Tín hiệu " + sensor + " bão hòa",
                     sensor + " đang ở biên ADC (" + reading.value() + "). Chưa có số đo ppm hợp lệ.",
                     dedupeKey(episode), null, stamp(now), stamp(now.plus(settings.getCooldown())), List.of(),
-                    alert -> alert.setRobotId(robot.getRobotId()));
+                    reading.sampledAt());
             episode.setAlertId(dispatch.alertId());
             if (dispatch.alertId() != null) episode.setLastNotifiedAt(stamp(now));
         }
