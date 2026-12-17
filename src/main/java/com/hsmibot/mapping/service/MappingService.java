@@ -5,6 +5,7 @@ import com.hsmibot.mapping.repository.*;
 import com.hsmibot.mapping.dto.MappingDtos.*;
 import com.hsmibot.house.service.HouseAccess;
 import org.springframework.stereotype.Service;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -33,10 +34,12 @@ public class MappingService {
  private final KeepOutLookup keepOut;private final JsonMapper json;private final Clock clock;private final TransactionTemplate tx;private final JdbcTemplate jdbc;
  private final com.hsmibot.configsync.service.ConfigurationDocuments configurations;
  private final ActiveMaps activeMaps;
+ private final ApplicationEventPublisher events;
  public MappingService(HouseAccess access,MapRepository maps,ZoneRepository zones,EndpointRepository endpoints,
    GroupRepository groups,GroupMemberRepository members,MapImportParser parser,MapGeometry geometry,MapStorage storage,
    KeepOutLookup keepOut,JsonMapper json,Clock clock,PlatformTransactionManager manager,JdbcTemplate jdbc,com.hsmibot.configsync.service.ConfigurationDocuments configurations,
-   ActiveMaps activeMaps) {
+   ActiveMaps activeMaps, ApplicationEventPublisher events) {
+   this.events=events;
    this.access=access;this.activeMaps=activeMaps;this.maps=maps;this.zones=zones;this.endpoints=endpoints;this.groups=groups;this.members=members;
    this.parser=parser;this.geometry=geometry;this.storage=storage;this.keepOut=keepOut;this.json=json;this.clock=clock;this.jdbc=jdbc;this.configurations=configurations;
    tx=new TransactionTemplate(manager);tx.setTimeout(60);
@@ -188,7 +191,11 @@ public class MappingService {
    return new Deleted(mapId);
  }
  @Transactional public MapView get(Long id,Long mapId){return view(map(id,mapId,false));}
- @Transactional public MapView rename(Long id,Long mapId,MapWrite b){var m=map(id,mapId,true);String before=configurations.fingerprint(m);m.setMapName(b.mapName());m.setUpdatedAt(now());configurations.changed(m,before);return view(maps.save(m));}
+ @Transactional public MapView rename(Long id,Long mapId,MapWrite b){
+   var m=map(id,mapId,true);String before=configurations.fingerprint(m);m.setMapName(b.mapName());m.setUpdatedAt(now());
+   configurations.changed(m,before);events.publishEvent(new MapLayoutChanged(m.getHouse().getHouseId()));
+   return view(maps.save(m));
+ }
  @Transactional public MapImage image(Long id,Long mapId,String ifNoneMatch){
    // Always authorize before consulting the validator: a matching private ETag is not an access grant.
    var m=map(id,mapId,false);
@@ -322,11 +329,13 @@ public class MappingService {
  @Transactional public ZoneView addZone(Long id,Long mapId,ZoneCreate b){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);
    var z=insertZone(m,new ZoneCreate(nextZoneKey(m),b.name(),b.zoneType(),b.frameId(),b.wallFollowingEnabled(),b.polygon()));
-   releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);return view(z);}
+   releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);
+   events.publishEvent(new MapLayoutChanged(m.getHouse().getHouseId()));return view(z);}
  @Transactional public ZoneView updateZone(Long id,Long mapId,Long zid,ZoneWrite b){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);validateZone(m,b.frameId(),b.polygon(),b.wallFollowingEnabled(),zid);write(z,b);zones.saveAndFlush(z);
    if(!patrolable(z))unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),z.getZoneId()));
-   releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);return view(z);}
+   releasePatrolEndpointsBlockedByKeepOut(m);configurations.changed(m,before);
+   events.publishEvent(new MapLayoutChanged(m.getHouse().getHouseId()));return view(z);}
  @Transactional public Deleted deleteZone(Long id,Long mapId,Long zid){
    var m=map(id,mapId,true);String before=configurations.fingerprint(m);var z=zone(m,zid);
    if(jdbc.queryForObject("select exists(select 1 from robot where current_zone_id=?)"
@@ -335,7 +344,8 @@ public class MappingService {
    unlink(endpoints.findByMapMapIdAndZoneIdOrderByZoneSequenceNo(m.getMapId(),zid)); // its Endpoints stay on the Map, outside every Zone
    try{zones.delete(z);zones.flush();}
    catch(DataIntegrityViolationException legacy){throw error(409,"RESOURCE_IN_USE","Zone đang được robot hoặc sự kiện tham chiếu.");}
-   configurations.changed(m,before);return new Deleted(zid);
+   configurations.changed(m,before);
+   events.publishEvent(new MapLayoutChanged(m.getHouse().getHouseId()));return new Deleted(zid);
  }
  @Transactional public List<EndpointView> zoneEndpoints(Long id,Long mapId,Long zid){
    var m = map(id, mapId, false);

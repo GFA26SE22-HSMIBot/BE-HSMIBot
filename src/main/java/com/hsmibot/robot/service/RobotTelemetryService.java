@@ -248,7 +248,9 @@ public class RobotTelemetryService {
         long locationEpoch = resetLocation ? locationEpochs.merge(robotId, 1L, Long::sum)
                 : locationEpochs.getOrDefault(robotId, 0L);
         if (resetLocation) {
-            poseHistory.clear(robotId);
+            Instant boundary = snapshot.sentAt().isBefore(snapshot.receivedAt())
+                    ? snapshot.sentAt() : snapshot.receivedAt();
+            poseHistory.invalidate(robotId, boundary);
             zonePositions.remove(robotId);
         }
         // Alert location reads this in-memory history even when the I/O worker is backlogged.
@@ -451,7 +453,7 @@ public class RobotTelemetryService {
         var mode = s.mode();
         return new PoseSample(at, null, mode == null ? null : mode.activeMap(),
                 s.pose().x(), s.pose().y(), s.pose().yaw(), true,
-                mode == null ? null : mode.activeMapSha256(), null);
+                mode == null ? null : mode.activeMapSha256());
     }
 
     private boolean freshLocation(Instant at) {
@@ -467,13 +469,12 @@ public class RobotTelemetryService {
         }
         if (pose != null && freshLocation(pose.at())) {
             try {
-                var position = zoneResolver.track(robotId, houseId, pose, snapshot.receivedAt());
+                var position = zoneResolver.track(robotId, houseId, pose);
                 if (epoch != locationEpochs.getOrDefault(robotId, 0L)) return;
                 if (position == null) {
                     zonePositions.remove(robotId);
                 } else {
                     zonePositions.put(robotId, new ZoneReading(epoch, position));
-                    if (position.at().equals(pose.at())) poseHistory.recordZone(robotId, pose, position);
                 }
             } catch (RuntimeException e) {
                 log.warn("Robot zone resolution deferred ({})", e.getClass().getSimpleName());

@@ -2,6 +2,10 @@ package com.hsmibot.environment;
 
 import com.hsmibot.account.entity.*;
 import com.hsmibot.account.repository.AccountRepository;
+import com.hsmibot.alert.engine.AlertCategory;
+import com.hsmibot.alert.engine.AlertEngineService;
+import com.hsmibot.alert.engine.AlertObservation;
+import com.hsmibot.alert.engine.AlertSourceType;
 import com.hsmibot.alert.engine.PoseHistoryService;
 import com.hsmibot.alert.repository.AlertRecipientRepository;
 import com.hsmibot.alert.repository.AlertRepository;
@@ -62,6 +66,7 @@ class EnvironmentMonitoringIntegrationTest {
  @Autowired RobotRepository robots; @Autowired SensorThresholdRepository thresholds;
  @Autowired MapRepository maps; @Autowired ZoneRepository zones;
  @Autowired PoseHistoryService poses;
+ @Autowired AlertEngineService alertEngine;
  @Autowired com.hsmibot.alert.engine.ZoneResolverService zoneResolver;
  @Autowired @Qualifier("brokerChannel") SubscribableChannel broker;
  @Autowired EnvironmentEpisodeRepository episodes; @Autowired AlertRepository alerts;
@@ -196,11 +201,12 @@ class EnvironmentMonitoringIntegrationTest {
   assertThat(poses.nearest(robot,captureAt.minusMillis(1))).isEmpty();
  }
 
- @Test void patrolTelemetrySharesStableZoneWithAlertsAndClearsItOnLoss() {
+ @Test void alertsResolveCapturePointWhilePatrolZoneRemainsStableBetweenRooms() {
   Long[] zoneIds=new TransactionTemplate(manager).execute(tx->{
    var home=houses.findById(house).orElseThrow();
    var map=new RobotMap();
    map.setHouse(home);map.setMapName("Patrol rooms");map.setMapVersion("1");map.setRobotMapKey("rooms");
+   map.setImageSha256("a".repeat(64));
    map.setFrameId("map");map.setOriginYaw(BigDecimal.ZERO);map.setBundleKey(UUID.randomUUID().toString());map.setStatus("READY");
    maps.saveAndFlush(map);
    home.setActiveMapId(map.getMapId());
@@ -211,8 +217,7 @@ class EnvironmentMonitoringIntegrationTest {
   roomPose(2,at.plusMillis(500),0.99,"READY");
   await(()->java.util.Objects.equals(robots.findById(robot).orElseThrow().getCurrentZoneId(),zoneIds[0]));
   roomPose(3,at.plusMillis(1000),1.012,"READY");
-  await(()->poses.nearest(robot,at.plusMillis(1000)).map(pose->pose.zone()!=null).orElse(false));
-  assertThat(poses.nearest(robot,at.plusMillis(1000)).orElseThrow().zone().zoneName()).isEqualTo("LIVING");
+  assertThat(status.status(owner,robot).currentZone().zoneName()).isEqualTo("LIVING");
   roomPose(4,at.plusMillis(1500),1.03,"READY");
   roomPose(5,at.plusMillis(2000),1.10,"READY");
   await(()->java.util.Objects.equals(robots.findById(robot).orElseThrow().getCurrentZoneId(),zoneIds[1]));
@@ -220,12 +225,44 @@ class EnvironmentMonitoringIntegrationTest {
   var gapAt=at.plusMillis(1000);
   var gapPose=poses.nearest(robot,gapAt).orElseThrow();
   assertThat(new TransactionTemplate(manager).execute(tx->zoneResolver.resolve(house,robot,gapAt,gapPose))
-          .zoneNameSnapshot()).isEqualTo("LIVING");
+          .locationSource()).isEqualTo("POSE_OUTSIDE_ZONE");
 
   roomPose(6,at.plusMillis(2500),1.10,"UNVERIFIED");
   assertThat(status.status(owner,robot).currentZone()).isNull();
   assertThat(poses.nearest(robot,at.plusMillis(2500))).isEmpty();
   await(()->robots.findById(robot).orElseThrow().getCurrentZoneId()==null);
+ }
+
+ @Test void delayedFireNotificationUsesCaptureRoomAfterRobotMoves() {
+  String hash = "b".repeat(64);
+  Long mapId = new TransactionTemplate(manager).execute(tx -> {
+   var home = houses.findById(house).orElseThrow();
+   var map = new RobotMap();
+   map.setHouse(home); map.setMapName("Test rooms"); map.setMapVersion("1"); map.setRobotMapKey("test_rooms");
+   map.setFrameId("map"); map.setOriginYaw(BigDecimal.ZERO); map.setBundleKey(UUID.randomUUID().toString());
+   map.setStatus("READY"); map.setImageSha256(hash);
+   maps.saveAndFlush(map);
+   home.setActiveMapId(map.getMapId());
+   room(map, "KITCHEN", 0, 1);
+   room(map, "LIVING", 1.024, 2);
+   return map.getMapId();
+  });
+  Instant capture = Instant.now().minusSeconds(16);
+  poses.record(robot, new PoseHistoryService.PoseSample(capture.minusMillis(600), null, "test_rooms", 0.5, 0.5, 0, true, hash));
+  var current = new PoseHistoryService.PoseSample(capture.plusSeconds(10), null, "test_rooms", 1.5, 0.5, 0, true, hash);
+  poses.record(robot, current);
+  zoneResolver.track(robot, house, current);
+
+  var result = alertEngine.accept(new AlertObservation(AlertCategory.FIRE_SAFETY, AlertSourceType.AI_FIRE,
+          robot, house, UUID.randomUUID().toString(), capture, "FIRE", "Fire", "Fire observed",
+          0.99, null, null, null, List.of(), null, null, null));
+
+  assertThat(result.zoneNameSnapshot()).isEqualTo("KITCHEN");
+  var alert = alerts.findById(result.alertId()).orElseThrow();
+  assertThat(alert.getMapId()).isEqualTo(mapId);
+  assertThat(alert.getMessage()).contains("KITCHEN").doesNotContain("LIVING");
+  assertThat(recipients.findByAlertAlertId(result.alertId())).singleElement().satisfies(recipient ->
+          assertThat(recipient.getLocationSnapshot().getZoneName()).isEqualTo("KITCHEN"));
  }
 
  private Long room(RobotMap map,String name,double left,double right) {
@@ -243,8 +280,10 @@ class EnvironmentMonitoringIntegrationTest {
           {"schemaVersion":2,"type":"TELEMETRY","robotId":"hsmibot","bootId":"%s","sequence":%d,
            "sentAt":"%s","pose":{"frameId":"map","x":0,"y":0.5,"yaw":0,"ageMs":0},
            "batteryMillivolts":null,"navigation":null,
+           "mode":{"mode":"NAVIGATION","state":"ACTIVE","activeMap":"rooms","activeMapSha256":"%s",
+                   "previousMap":null,"maps":["rooms"],"lastRequestId":null,"lastResult":null,"ageMs":0},
            "localization":{"status":"%s","startPose":"CONFIGURED","amcl":"ACTIVE","ageMs":0,"covariance":null}}
-          """.formatted(boot,sequence,at,readiness));
+          """.formatted(boot,sequence,at,"a".repeat(64),readiness));
   ((tools.jackson.databind.node.ObjectNode)wireMessage.path("pose")).put("x",x);
   inbound.accept(mqtt.telemetry(),json.writeValueAsBytes(wireMessage),false,0,wire);
  }
@@ -274,7 +313,11 @@ class EnvironmentMonitoringIntegrationTest {
           {"ageMs":0,"mq2RawAdc":750,"mq135RawAdc":180,"temperatureC":null,"humidityPct":null,
            "mq2":{"gas":"LPG","calibrationStatus":"CALIBRATED","measurementStatus":"READY","ppm":2000,"rsOverR0":1.2}}
           """;
-  var latest = telemetry(boot, 1, env).replace("2026-11-08T03:00:00.250Z", Instant.now().toString());
+  Instant now = Instant.now();
+  String displayOnly = env.replace("CALIBRATED", "READY").replace("\"ppm\":2000", "\"ppm\":2500");
+  var unverified = telemetry(boot, 1, displayOnly).replace("2026-11-08T03:00:00.250Z", now.minusMillis(500).toString());
+  inbound.accept(mqtt.telemetry(), unverified.getBytes(), false, 0, wire);
+  var latest = telemetry(boot, 2, env).replace("2026-11-08T03:00:00.250Z", now.toString());
   inbound.accept(mqtt.telemetry(), latest.getBytes(), false, 0, wire);
   await(() -> mine("GAS").size() == 1);
   var alert = mine("GAS").getFirst();
@@ -361,8 +404,9 @@ class EnvironmentMonitoringIntegrationTest {
    return map.getMapId();
   });
   var start = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-  poses.record(robot, new PoseHistoryService.PoseSample(start.plusSeconds(5), mapId,
-          "environment_fixture", 2, 2, 0, true));
+  var sample = new PoseHistoryService.PoseSample(start.plusSeconds(5), mapId, "environment_fixture", 2, 2, 0, true);
+  poses.record(robot, sample);
+  zoneResolver.track(robot, house, sample);
   var messages = new LinkedBlockingQueue<byte[]>();
   String topic = StompDestinations.topic(house, StompDestinations.ALERTS);
   MessageHandler capture = message -> {
