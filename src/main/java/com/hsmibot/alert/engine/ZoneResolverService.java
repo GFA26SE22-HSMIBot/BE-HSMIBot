@@ -7,10 +7,12 @@ import com.hsmibot.mapping.repository.ZoneRepository;
 import com.hsmibot.mapping.service.ActiveMaps;
 import com.hsmibot.mapping.service.MapGeometry;
 import com.hsmibot.mapping.service.MapLayoutChanged;
+import com.hsmibot.robot.service.RobotTelemetryService.PlanPoint;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.GeometryFactory;
+import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.Polygon;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -155,19 +157,43 @@ public class ZoneResolverService {
                     "UNKNOWN", "POSE_MAP_UNVERIFIED", fallbackKey);
         }
 
-        var hit = containingZone(layout.zones(), factory.createPoint(new Coordinate(pose.x(), pose.y())));
-        return resolution(layout.map(), houseId, robotId, pose.x(), pose.y(), pose.yaw(), pose.at(), hit);
+        return resolvePoint(layout, houseId, robotId, pose.x(), pose.y(), pose.yaw(), pose.at(), null);
     }
 
-    private LocationResolution resolution(RobotMap map, Long houseId, Long robotId, double x, double y,
-                                          double yaw, Instant at, Zone hit) {
+    LocationResolution resolveOnMap(RobotMap map, Long houseId, Long robotId, double x, double y,
+                                    double yaw, Instant at, String source) {
+        var layout = matchingLayout(map, houseId);
+        if (layout == null || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(yaw)) {
+            return LocationResolution.unknown(null);
+        }
+        return resolvePoint(layout, houseId, robotId, x, y, yaw, at, source);
+    }
+
+    Zone routeZone(RobotMap map, Long houseId, List<PlanPoint> points) {
+        if (points.size() < 2) return null;
+        var layout = matchingLayout(map, houseId);
+        if (layout == null) return null;
+        return containingZone(layout.zones(), factory.createLineString(points.stream()
+                .map(p -> new Coordinate(p.x(), p.y())).toArray(Coordinate[]::new)));
+    }
+
+    private Layout matchingLayout(RobotMap map, Long houseId) {
+        var layout = loadLayout(houseId);
+        return layout != null && Objects.equals(layout.map().getMapId(), map.getMapId())
+                && Objects.equals(layout.map().getImageSha256(), map.getImageSha256()) ? layout : null;
+    }
+
+    private LocationResolution resolvePoint(Layout layout, Long houseId, Long robotId, double x, double y,
+                                            double yaw, Instant at, String source) {
+        var hit = containingZone(layout.zones(), factory.createPoint(new Coordinate(x, y)));
+        var map = layout.map();
         Long mapId = map.getMapId();
         String mapVersion = map.getMapVersion();
         if (hit != null) {
             String key = "fire:" + houseId + ":" + robotId + ":zone:" + hit.getZoneId();
             return new LocationResolution(mapId, mapVersion, hit, hit.getZoneName(),
                     bd(x), bd(y), bd(yaw), at,
-                    "RESOLVED", "POSE_ZONE", key);
+                    "RESOLVED", source == null ? "POSE_ZONE" : source, key);
         }
 
         // Outside all zones: keep coordinates; correlate by spatial bucket.
@@ -177,7 +203,7 @@ public class ZoneResolverService {
         String key = "fire:" + houseId + ":" + robotId + ":pose:" + mapId + ":" + bx + ":" + by;
         return new LocationResolution(mapId, mapVersion, null, null,
                 bd(x), bd(y), bd(yaw), at,
-                "UNNAMED", "POSE_OUTSIDE_ZONE", key);
+                "UNNAMED", source == null ? "POSE_OUTSIDE_ZONE" : source, key);
     }
 
     private List<ZonePolygon> polygons(Long mapId) {
@@ -196,7 +222,7 @@ public class ZoneResolverService {
         }
     }
 
-    private Zone containingZone(List<ZonePolygon> candidates, org.locationtech.jts.geom.Point point) {
+    private Zone containingZone(List<ZonePolygon> candidates, Geometry point) {
         return candidates.stream()
                 .filter(zone -> zone.polygon().getArea() > 0 && zone.polygon().covers(point))
                 .min(Comparator.comparingDouble((ZonePolygon zone) -> zone.polygon().getArea())

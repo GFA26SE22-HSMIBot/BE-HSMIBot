@@ -85,21 +85,21 @@ sequenceDiagram
 
 MQTT telemetry records the pose in the existing in-memory history before queuing database work.
 The sample time comes from the telemetry send time and the robot's reported pose age.
-Person, intrusion and fire alerts look up the pose at the observation time and use the existing
-zone polygons on the active map. Alert delivery proceeds while any missing location is resolved.
-Pending alerts check for newly received telemetry even during a mission. An idle, online robot
-can also receive one fallback request at a time. During mission preparation, alerts may
-join the scan match already in progress. Pending observations covered by the same verified
-stationary result can share it. A location update refreshes the incident and its
-notification snapshots.
+During a Mission, alerts use the pose at the observation time and the existing polygons
+on the active map. If the pose is unavailable, recent Mission route or endpoint evidence
+can supply an estimated zone. An idle MQTT Robot can receive one scan request at a time
+for an alert captured up to 20 seconds earlier. A scan match supplies the location only
+after the Robot checks odometry for the full stationary interval and Backend verifies the
+active map identity. Pending observations within the same interval can share the result.
+Alert delivery proceeds immediately, and a location update refreshes the original alert
+and its notification snapshots.
 
-The same location history stores the confirmed zone for each usable telemetry pose. A different
-zone needs two consecutive samples. Between zones, the previous label can be held for up to two
+Robot status tracks the current zone separately from the pose history. A different zone
+needs two consecutive samples. Between zones, the previous label can be held for up to two
 seconds while the pose is within 0.05 m of that zone. Outside this transition the current zone
-is unknown. Loss of localization, a new robot boot, or a changed map identity clears the location
-history. The current label is exposed by robot status and mission route status. The existing
-robot.current_zone_id changes only when its value changes. These rules apply to zone labels and
-leave the navigation polygons and policies intact.
+is unknown. Loss of localization, a new robot boot, or a changed map identity starts a new
+pose segment. Robot status and Mission route status expose the current label. The persisted
+`robot.current_zone_id` is written when its value changes.
 
 ## 18–19. Configuration
 

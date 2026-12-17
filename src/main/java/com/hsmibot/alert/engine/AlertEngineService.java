@@ -35,8 +35,7 @@ public class AlertEngineService {
     private final AlertObservationRepository observations;
     private final AlertSeverityHistoryRepository history;
     private final AlertDistributionService distribution;
-    private final PoseHistoryService poses;
-    private final ZoneResolverService zones;
+    private final AlertLocationResolver locationResolver;
     private final RobotRepository robots;
     private final HouseRealtimePublisher realtime;
     @org.springframework.beans.factory.annotation.Value("${app.fire.live.incident-correlation-window:PT10M}")
@@ -44,16 +43,15 @@ public class AlertEngineService {
 
     public AlertEngineService(AlertEngineSettings settings, AlertRepository alerts,
                               AlertObservationRepository observations, AlertSeverityHistoryRepository history,
-                              AlertDistributionService distribution, PoseHistoryService poses,
-                              ZoneResolverService zones, RobotRepository robots,
+                              AlertDistributionService distribution, AlertLocationResolver locationResolver,
+                              RobotRepository robots,
                               HouseRealtimePublisher realtime) {
         this.settings = settings;
         this.alerts = alerts;
         this.observations = observations;
         this.history = history;
         this.distribution = distribution;
-        this.poses = poses;
-        this.zones = zones;
+        this.locationResolver = locationResolver;
         this.robots = robots;
         this.realtime = realtime;
     }
@@ -87,8 +85,7 @@ public class AlertEngineService {
             return new AlertEngineResult(null, "NORMAL", false, false, false, true, "UNKNOWN", null);
         }
 
-        var pose = poses.nearest(obs.robotId(), observedAt).orElse(null);
-        LocationResolution location = zones.resolve(houseId, obs.robotId(), observedAt, pose);
+        LocationResolution location = locationResolver.atCapture(houseId, obs.robotId(), observedAt);
 
         return switch (obs.category()) {
             case FIRE_SAFETY -> acceptFire(robot, houseId, obs, location);
@@ -108,7 +105,8 @@ public class AlertEngineService {
                     LocalDateTime.ofInstant(Instant.now().minus(liveFireWindow), ZoneOffset.UTC));
             if (!byRobot.isEmpty()) target = byRobot.getFirst();
         }
-        boolean trustedLocation = target != null && !"UNKNOWN".equals(location.locationStatus());
+        boolean trustedLocation = target != null && ("RESOLVED".equals(location.locationStatus())
+                || "UNNAMED".equals(location.locationStatus()));
         boolean ai = obs.sourceType() == AlertSourceType.AI_FIRE || (trustedLocation && target.isHasAiFire());
         boolean smoke = obs.sourceType() == AlertSourceType.SMOKE_SENSOR || (trustedLocation && target.isHasSmoke());
         boolean temp = obs.sourceType() == AlertSourceType.TEMPERATURE_SENSOR || (trustedLocation && target.isHasTemperature());
@@ -285,8 +283,7 @@ public class AlertEngineService {
         alert.setMessage((zone == null ? "" : zone + " · ") + obs.message());
         if (escalated) {
             alert.setSeverity(severity);
-            var pose = poses.nearest(obs.robotId(), obs.observedAt()).orElse(null);
-            var location = zones.resolve(obs.houseId(), obs.robotId(), obs.observedAt(), pose);
+            var location = locationResolver.atCapture(obs.houseId(), obs.robotId(), obs.observedAt());
             persistObservation(alert, obs, location);
             recordHistory(alert, previous, severity, "Vượt ngưỡng " + obs.thresholdValue() + " ppm", obs);
             distribution.reopenForRecipients(alertId);
@@ -297,8 +294,7 @@ public class AlertEngineService {
     @Transactional
     public AlertDispatchResponse acceptPerson(Robot robot, AlertObservation observation) {
         Long houseId = robot.getHouse().getHouseId();
-        var pose = poses.nearest(robot.getRobotId(), observation.observedAt()).orElse(null);
-        var location = zones.resolve(houseId, robot.getRobotId(), observation.observedAt(), pose);
+        var location = locationResolver.atCapture(houseId, robot.getRobotId(), observation.observedAt());
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         var dispatch = distribution.distributeEnvironmentAlert(robot, "PERSON_DETECTED", "WARNING",
                 observation.title(), zonePrefix(location) + observation.message(), observation.observationKey(),
@@ -407,6 +403,7 @@ public class AlertEngineService {
 
     static String zonePrefix(String status, String zoneName) {
         return switch (status == null ? "UNKNOWN" : status) {
+            case "ESTIMATED" -> "Khu vực ước tính theo Mission: " + zoneName + ". ";
             case "RESOLVED" -> "Khu vực robot ghi nhận: " + zoneName + ". ";
             case "UNNAMED" -> "Khu vực robot ghi nhận: khu vực chưa được đặt tên. ";
             default -> "Khu vực robot ghi nhận: chưa xác định. ";
