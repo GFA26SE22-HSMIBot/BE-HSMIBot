@@ -299,5 +299,13 @@
    "85"
   ],
   "reason": "Adds only the house_member_permission table and index with backfill from house_access_policy. Older V85 images ignore the new table and continue using house_access_policy unchanged."
+ },
+ "V87__mission_robot_history_page.sql": {
+  "sha256": "a08513e6a1c7a624b337c6750028d3585a95632034a7d0a0c0bc30ad93dcd940",
+  "backward_compatible": true,
+  "compatible_from": [
+   "86"
+  ],
+  "reason": "Adds a non-unique index on mission (robot_id, created_at DESC, mission_id DESC) for robot-filtered history pagination. V86 application reads and writes remain valid."
  }
 }
