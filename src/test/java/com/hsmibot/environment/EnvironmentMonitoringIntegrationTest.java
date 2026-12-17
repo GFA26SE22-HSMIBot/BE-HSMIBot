@@ -76,6 +76,7 @@ class EnvironmentMonitoringIntegrationTest {
  @Autowired EnvironmentMonitoringService monitoring; @Autowired EnvironmentSettings settings;
  @Autowired RobotTelemetryService status; @Autowired MqttInbound inbound; @Autowired MqttContract contract;
  @Autowired MqttSettings mqtt; @Autowired MockMvc mvc; @Autowired JsonMapper json;
+ @Autowired com.hsmibot.mission.repository.MissionRepository missions;
  @Autowired PlatformTransactionManager manager;
  @Autowired com.hsmibot.house.service.HouseService houseService;
  @Autowired com.hsmibot.house.config.SensorCatalog sensorCatalog;
@@ -248,6 +249,7 @@ class EnvironmentMonitoringIntegrationTest {
    return map.getMapId();
   });
   Instant capture = Instant.now().minusSeconds(16);
+  completedMissionCovering(capture.minusSeconds(5), capture.plusSeconds(3));
   poses.record(robot, new PoseHistoryService.PoseSample(capture.minusMillis(600), null, "test_rooms", 0.5, 0.5, 0, true, hash));
   var current = new PoseHistoryService.PoseSample(capture.plusSeconds(10), null, "test_rooms", 1.5, 0.5, 0, true, hash);
   poses.record(robot, current);
@@ -263,6 +265,21 @@ class EnvironmentMonitoringIntegrationTest {
   assertThat(alert.getMessage()).contains("KITCHEN").doesNotContain("LIVING");
   assertThat(recipients.findByAlertAlertId(result.alertId())).singleElement().satisfies(recipient ->
           assertThat(recipient.getLocationSnapshot().getZoneName()).isEqualTo("KITCHEN"));
+ }
+
+ private void completedMissionCovering(Instant from, Instant to) {
+  new TransactionTemplate(manager).executeWithoutResult(tx -> {
+   var mission = new com.hsmibot.mission.entity.Mission();
+   mission.setRobot(robots.findById(robot).orElseThrow());
+   mission.setMissionName("Capture-time test mission");
+   mission.setMissionType("WORKFLOW");
+   mission.setTriggerType("MANUAL");
+   mission.setStatus("COMPLETED");
+   mission.setCreatedAt(java.time.LocalDateTime.ofInstant(from, java.time.ZoneOffset.UTC));
+   mission.setStartedAt(mission.getCreatedAt());
+   mission.setCompletedAt(java.time.LocalDateTime.ofInstant(to, java.time.ZoneOffset.UTC));
+   missions.saveAndFlush(mission);
+  });
  }
 
  private Long room(RobotMap map,String name,double left,double right) {
@@ -404,6 +421,7 @@ class EnvironmentMonitoringIntegrationTest {
    return map.getMapId();
   });
   var start = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+  completedMissionCovering(start.minusSeconds(1), start.plusSeconds(30));
   var sample = new PoseHistoryService.PoseSample(start.plusSeconds(5), mapId, "environment_fixture", 2, 2, 0, true);
   poses.record(robot, sample);
   zoneResolver.track(robot, house, sample);

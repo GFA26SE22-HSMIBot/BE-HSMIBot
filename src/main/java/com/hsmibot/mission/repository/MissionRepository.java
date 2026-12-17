@@ -32,6 +32,14 @@ public interface MissionRepository extends JpaRepository<Mission, Long>, JpaSpec
     Optional<Mission> findFirstByRobotRobotIdAndStatusOrderByCreatedAtAscMissionIdAsc(Long robotId,String status);
     Optional<Mission> findFirstByRobotRobotIdAndWorkflowWorkflowTypeOrderByMissionIdDesc(Long robotId,String workflowType);
     Optional<Mission> findFirstByRobotRobotIdAndStatusInOrderByCreatedAtAscMissionIdAsc(Long robotId,java.util.Collection<String> statuses);
+    @Query("""
+            select m from Mission m
+            where m.robot.robotId = :robotId and m.startedAt <= :at
+              and (m.completedAt >= :at or (m.completedAt is null and m.status in :executing))
+            order by m.startedAt desc, m.missionId desc
+            """)
+    List<Mission> atCapture(@Param("robotId") Long robotId, @Param("at") LocalDateTime at,
+                            @Param("executing") List<String> executing, Pageable page);
     @Query("select m.robot.house.houseId from Mission m where m.missionId=:id")
     Optional<Long> houseId(@Param("id") Long id);
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
