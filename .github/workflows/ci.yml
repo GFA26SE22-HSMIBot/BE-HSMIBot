@@ -172,6 +172,21 @@ jobs:
             -c 'GRANT CREATE, USAGE ON SCHEMA public TO hsmibot_ci, lab'
           psql -At -d postgres -c "select rolname, rolsuper from pg_roles where rolname in ('lab','hau','hsmibot_ci')"
 
+      - name: Initialize the Maven Wrapper
+        env:
+          MVNW_VERBOSE: 'true'
+        run: |
+          chmod +x mvnw
+          for attempt in 1 2 3; do
+            if timeout 90s ./mvnw -B -ntp --version; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$((attempt * 5))"
+            fi
+          done
+          exit 1
+
       # IsolatedPostgresSchemaValidationTest runs Hibernate with ddl-auto=validate and Flyway
       # switched off, so it validates an already-migrated database rather than building one.
       - name: Migrate the validation database to the repository head
@@ -179,9 +194,7 @@ jobs:
           FLYWAY_URL: jdbc:postgresql://127.0.0.1:55440/flyway_full_test
           FLYWAY_USER: lab
           FLYWAY_PASSWORD: trust-auth-ignores-this
-        run: |
-          chmod +x mvnw
-          ./mvnw -B -ntp flyway:migrate
+        run: ./mvnw -B -ntp flyway:migrate
 
       - name: Tier 1 migration integration tests
         run: |
