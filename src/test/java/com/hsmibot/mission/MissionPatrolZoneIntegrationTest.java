@@ -195,7 +195,7 @@ class MissionPatrolZoneIntegrationTest {
   assertThat(List.of(w.get(1).path("x").asDouble(),w.get(1).path("y").asDouble())).containsExactly(2.0,2.0);assertThat(w.get(1).path("yaw").asDouble()).isCloseTo(0.5,within(1e-9));
   assertThat(List.of(w.get(2).path("x").asDouble(),w.get(2).path("y").asDouble())).as("the Zone's shape plays no part").containsExactly(15.0,15.0);
   for(var point:w)assertThat(point.has("media_id")).as("no image is reserved for a stop").isFalse();
-  assertThat(in.path("leg_timeout_seconds").asInt()).isEqualTo(30);assertThat(in.path("max_speed").asDouble()).isEqualTo(0.2);
+  assertThat(in.path("leg_timeout_seconds").asInt()).isEqualTo(30);assertThat(in.path("max_speed").asDouble()).isEqualTo(0.2);assertThat(in.path("max_angular").asDouble()).isEqualTo(0.5);
   assertThat(in.path("frame_id").asText()).isEqualTo("map");
   assertThat(in.has("sensors")).as("a legacy sensors list is ignored").isFalse();assertThat(in.has("person")).isFalse();
   assertThat(in.path("dwell_seconds").asInt()).as("default dwell").isEqualTo(5);

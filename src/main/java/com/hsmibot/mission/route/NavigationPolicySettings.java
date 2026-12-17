@@ -19,10 +19,10 @@ public class NavigationPolicySettings {
     /** Default restricted angular ceiling; House settings may lower it after the Robot can enforce rotation. */
     private double restrictedMaxAngular = 0.50;
     /**
-     * Off until the Pi Gateway accepts optional {@code max_angular} and SPEED-zone rotation below 0.5.
-     * Linear House speeds still apply while this is off.
+     * On after the Pi Gateway accepts optional {@code max_angular} and SPEED-zone rotation below 0.5.
+     * Set {@code app.navigation.policy.send-max-angular=false} only for an older Robot.
      */
-    private boolean sendMaxAngular = false;
+    private boolean sendMaxAngular = true;
     /** Robot circumradius (0.30 x 0.25 m footprint is 0.195 m), rounded up. */
     private double footprintRadius = 0.20;
     private double localizationTolerance = 0.10;

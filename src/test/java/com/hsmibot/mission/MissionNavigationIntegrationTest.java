@@ -108,7 +108,7 @@ class MissionNavigationIntegrationTest {
   var input=json.readTree(c.getPayload());
   assertThat(input.path("x").asDouble()).isEqualTo(1.4);assertThat(input.path("y").asDouble()).isEqualTo(2.0);
   assertThat(input.path("yaw").asDouble()).isEqualTo(0.5);assertThat(input.path("timeout_seconds").asInt()).isEqualTo(30);
-  assertThat(input.path("max_speed").asDouble()).isEqualTo(0.2);assertThat(input.path("frame_id").asText()).isEqualTo("map");
+  assertThat(input.path("max_speed").asDouble()).isEqualTo(0.2);assertThat(input.path("max_angular").asDouble()).isEqualTo(0.5);assertThat(input.path("frame_id").asText()).isEqualTo("map");
   assertThat(mqtt.prepare(id)).as("navigation goes out with the WORKFLOW message like every Robot step").isNotNull();
  }
  @Test void startUsesTheSavedHouseLinearSpeed() throws Exception {
@@ -118,6 +118,7 @@ class MissionNavigationIntegrationTest {
     .andExpect(status().isOk());
   var input=json.readTree(command(started()).getPayload());
   assertThat(input.path("max_speed").asDouble()).isEqualTo(0.12);
+  assertThat(input.path("max_angular").asDouble()).isEqualTo(0.40);
  }
  @Test void theWorkflowMessageCarriesTheV2CommandOnceWithOneSecondExpiry(){
   var id=started();var c=command(id);
