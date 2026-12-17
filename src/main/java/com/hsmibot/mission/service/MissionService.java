@@ -39,13 +39,15 @@ public class MissionService {
     private final com.hsmibot.workflow.repository.TaskStepRepository workflowSteps;
     private final MissionActorResolver actors;
     private final org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry;
+    private final com.hsmibot.house.service.HouseNavigationSpeedService speeds;
     public MissionService(HouseAccess a,MissionRepository m,RobotRepository r,MissionEventRepository e,ZoneRepository z,Clock c,
       com.hsmibot.house.service.HousePolicyService p,com.hsmibot.workflow.service.WorkflowService w,
       com.hsmibot.workflow.repository.WorkflowRepository d,com.hsmibot.mission.execution.MissionExecutionService x,tools.jackson.databind.json.JsonMapper j,
       com.hsmibot.workflow.repository.WorkflowTaskRepository wt,com.hsmibot.workflow.repository.TaskStepRepository ws,
       MissionActorResolver ar,
-      org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry){
-      access=a;missions=m;robots=r;events=e;zones=z;clock=c;policies=p;workflows=w;definitions=d;execution=x;json=j;workflowTasks=wt;workflowSteps=ws;actors=ar;this.telemetry=telemetry;
+      org.springframework.beans.factory.ObjectProvider<com.hsmibot.robot.service.RobotTelemetryService> telemetry,
+      com.hsmibot.house.service.HouseNavigationSpeedService speeds){
+      access=a;missions=m;robots=r;events=e;zones=z;clock=c;policies=p;workflows=w;definitions=d;execution=x;json=j;workflowTasks=wt;workflowSteps=ws;actors=ar;this.telemetry=telemetry;this.speeds=speeds;
     }
     @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req){return create(accountId,houseId,req,null);}
     @Transactional public MissionDtos.View create(Long accountId,Long houseId,MissionDtos.Create req,String requestKey){
@@ -143,6 +145,7 @@ public class MissionService {
       boolean patrol="PATROL_LOCATION".equals(intent);
       boolean dock="RETURN_TO_DOCK".equals(intent)||"RETURN_TO_WAIT".equals(intent);
       String action=patrol?"PATROL_ZONE":dock?"DOCK":"MOVE_TO_POINT";
+      double voiceSpeed=speeds.resolve(houseId).normalMaxLinear();
       var names=new java.util.ArrayList<String>();
       var configs=new java.util.ArrayList<java.util.Map<String,Object>>();
       for (var target : targets) {
@@ -154,17 +157,17 @@ public class MissionService {
           if(target.zoneKey()==null||target.zoneKey().isBlank())
             throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","V\u1ECB tr\u00ED tu\u1EA7n tra ph\u1EA3i thu\u1ED9c m\u1ED9t khu v\u1EF1c \u0111ang ho\u1EA1t \u0111\u1ED9ng.");
           config.put("zoneKey",target.zoneKey());
-          config.put("maxSpeed",0.2);
+          config.put("maxSpeed",voiceSpeed);
         }else if(dock){
           if(target.endpointKey()==null||target.endpointKey().isBlank())
             throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","DOCK c\u1EA7n m\u1ED9t endpoint \u0111\u00EDch c\u1EE5 th\u1EC3.");
           config.put("dockEndpointKey",target.endpointKey());
-          config.put("maxSpeed",0.2);
+          config.put("maxSpeed",voiceSpeed);
         }else{
           if(target.endpointKey()==null||target.endpointKey().isBlank())
             throw error(409,"VOICE_TARGET_NOT_EXECUTABLE","\u0110i\u1EC1u h\u01B0\u1EDBng c\u1EA7n m\u1ED9t \u0111i\u1EC3m \u0111\u1EBFn c\u1EE5 th\u1EC3.");
           config.put("endpointKey",target.endpointKey());
-          config.put("maxSpeed",0.2);
+          config.put("maxSpeed",voiceSpeed);
         }
         names.add(stepName);
         configs.add(config);

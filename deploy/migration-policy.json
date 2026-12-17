@@ -307,5 +307,13 @@
    "86"
   ],
   "reason": "Adds a non-unique index on mission (robot_id, created_at DESC, mission_id DESC) for robot-filtered history pagination. V86 application reads and writes remain valid."
+ },
+ "V88__house_navigation_speed.sql": {
+  "sha256": "22cefe1d1cb49ae176c29bba8c203896ebbb8d3b9726083a979b932436f60617",
+  "backward_compatible": true,
+  "compatible_from": [
+   "87"
+  ],
+  "reason": "Adds only the house_navigation_speed table. Older V87 images ignore the new table and keep the current 0.20/0.50 and 0.15/0.50 mission speeds."
  }
 }

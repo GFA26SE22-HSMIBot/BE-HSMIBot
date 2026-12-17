@@ -206,7 +206,7 @@ class Fr35MissionFunctionalTest extends BaseFunctionalTest {
     }
 
     @Test
-    @DisplayName("TC_3_5_04 | Author and Version Patrol Workflows | Reject missing endpoints, unpermitted speeds above 0.2 m/s, and retired CAPTURE_MEDIA steps")
+    @DisplayName("TC_3_5_04 | Author and Version Patrol Workflows | Reject missing endpoints, unpermitted speeds above 0.25 m/s, and retired CAPTURE_MEDIA steps")
     void tc_3_5_04_rejectInvalidEndpointSpeedAndRetiredCapture() throws Exception {
         Account owner = createActiveUser("Bad WF Owner");
         var house = createHouse(owner, "Bad WF House");
@@ -218,7 +218,7 @@ class Fr35MissionFunctionalTest extends BaseFunctionalTest {
                 new TaskWrite("T", "SEQUENCE", null, true, DefinitionStatus.ENABLED));
         workflowService.addStep(owner.getAccountId(), house.getHouseId(), bad.workflowId(), task.taskId(),
                 new StepWrite("Unknown", "NAVIGATE", "MOVE_TO_POINT", null, 30, 0, null, DefinitionStatus.ENABLED,
-                        Map.of("schemaVersion", 1, "endpointKey", "UNKNOWN_EP", "maxSpeed", 0.25), Map.of(), Map.of()));
+                        Map.of("schemaVersion", 1, "endpointKey", "UNKNOWN_EP", "maxSpeed", 0.26), Map.of(), Map.of()));
 
         var validation = workflowService.validate(owner.getAccountId(), house.getHouseId(), bad.workflowId());
         assertThat(validation.valid()).isFalse();

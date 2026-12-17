@@ -67,6 +67,7 @@ public class NavigationObstacleRecoveryService {
     private final TeleopService teleop;
     private final RobotModeGuard modes;
     private final Clock clock;
+    private final com.hsmibot.house.service.HouseNavigationSpeedService speeds;
 
     public NavigationObstacleRecoveryService(MissionRepository missions, MissionStepRepository missionSteps,
                                              MissionEventRepository events, AlertDistributionService alerts,
@@ -74,7 +75,8 @@ public class NavigationObstacleRecoveryService {
                                              EndpointRepository endpoints, ActiveMaps activeMaps,
                                              WorkflowRepository workflows, WorkflowTaskRepository tasks,
                                              TaskStepRepository steps, MqttSettings mqtt, TeleopService teleop,
-                                             RobotModeGuard modes, Clock clock) {
+                                             RobotModeGuard modes, Clock clock,
+                                             com.hsmibot.house.service.HouseNavigationSpeedService speeds) {
         this.missions = missions;
         this.missionSteps = missionSteps;
         this.events = events;
@@ -90,6 +92,7 @@ public class NavigationObstacleRecoveryService {
         this.teleop = teleop;
         this.modes = modes;
         this.clock = clock;
+        this.speeds = speeds;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -173,7 +176,7 @@ public class NavigationObstacleRecoveryService {
         var config = new LinkedHashMap<String, Object>();
         config.put("schemaVersion", 1);
         config.put("dockEndpointKey", charger.getEndpointKey());
-        config.put("maxSpeed", 0.2);
+        config.put("maxSpeed", speeds.resolve(robot.getHouse().getHouseId()).normalMaxLinear());
         var stepView = new StepView(step.getTaskStepId(), step.getStepName(), "NAVIGATE", "DOCK",
                 step.getDescription(), 1, MoveToPointHandler.DEFAULT_TIMEOUT_SECONDS, 0, 0,
                 DefinitionStatus.ENABLED, config, Map.of(), Map.of());

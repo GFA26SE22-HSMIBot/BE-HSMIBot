@@ -11,7 +11,7 @@ class StepActionValidatorTest {
 
     @Test void acceptsStandardNavigateAction() {
         assertEquals("endpoint-1", validator.validate("NAVIGATE", "MOVE_TO_POINT", "{\"endpointKey\":\"endpoint-1\",\"maxSpeed\":0.2}").get("endpointKey").asText());
-        assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "MOVE_TO_POINT", "{\"endpointKey\":\"endpoint-1\",\"maxSpeed\":0.21}"));
+        assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "MOVE_TO_POINT", "{\"endpointKey\":\"endpoint-1\",\"maxSpeed\":0.26}"));
     }
 
     @Test void rejectsActionOutsideType() {
@@ -29,7 +29,7 @@ class StepActionValidatorTest {
     }
 
     @Test void rejectsUnsafeActionBoundsAndUnknownSensors() {
-        assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"maxSpeed\":0.21}"));
+        assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"maxSpeed\":0.26}"));
         assertThrows(ApiException.class, () -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"dwellSeconds\":31}"));
         assertDoesNotThrow(() -> validator.validate("NAVIGATE", "PATROL_ZONE", "{\"zoneKey\":\"ZONE_A\",\"dwellSeconds\":5}"));
         assertThrows(ApiException.class, () -> validator.validate("SENSE_AND_DETECT", "READ_ENVIRONMENT", "{\"sensors\":[\"UNKNOWN\"]}"));

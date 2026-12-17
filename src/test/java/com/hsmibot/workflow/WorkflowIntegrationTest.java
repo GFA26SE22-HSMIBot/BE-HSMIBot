@@ -134,7 +134,7 @@ class WorkflowIntegrationTest {
         var workflow = service.create(ownerId, houseId, workflow("Sai endpoint"));
         var task = service.addTask(ownerId, houseId, workflow.workflowId(), task("Điểm đến"));
         service.addStep(ownerId, houseId, workflow.workflowId(), task.taskId(),
-            step("MOVE_TO_POINT", Map.of("schemaVersion", 1, "endpointKey", "UNKNOWN", "maxSpeed", 0.21)));
+            step("MOVE_TO_POINT", Map.of("schemaVersion", 1, "endpointKey", "UNKNOWN", "maxSpeed", 0.26)));
 
         var validation = service.validate(ownerId, houseId, workflow.workflowId());
         assertThat(validation.valid()).isFalse();

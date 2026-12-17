@@ -39,6 +39,7 @@ public class PatrolZoneHandler implements RobotStepHandler {
     private final ZoneRepository zones;
     private final com.hsmibot.mapping.repository.EndpointRepository endpoints;
     private final ZoneEndpointResolver route;
+    private final com.hsmibot.house.service.HouseNavigationSpeedService speeds;
     public String type(){return "NAVIGATE";}
     public String action(){return "PATROL_ZONE";}
     @Override public boolean navigation(){return true;}
@@ -80,7 +81,7 @@ public class PatrolZoneHandler implements RobotStepHandler {
     private Command command(Mission m,StepView step,List<Stop> stops){
         int timeout=timeout(step);
         if(timeout<1||timeout>120)throw error(409,"NAVIGATION_TIMEOUT_UNSUPPORTED","PATROL_ZONE cần timeoutSeconds 1..120 cho mỗi chặng.");
-        var c=StepChecks.config(step);double speed=c.get("maxSpeed") instanceof Number n?n.doubleValue():DEFAULT_MAX_SPEED_MPS;
+        var c=StepChecks.config(step);Double stepSpeed=c.get("maxSpeed") instanceof Number n?n.doubleValue():null;
         var input=json.createObjectNode();var waypoints=input.putArray("waypoints");
         for(int i=0;i<stops.size();i++){
             var e=stops.get(i);double yaw=e.yaw();
@@ -90,11 +91,12 @@ public class PatrolZoneHandler implements RobotStepHandler {
             catch(com.hsmibot.common.api.ApiException bad){throw error(409,"NAVIGATION_TARGET_INVALID","Tọa độ Endpoint vượt giới hạn điều hướng.");}
             waypoints.add(pose);
         }
-        input.put("leg_timeout_seconds",timeout).put("max_speed",Math.min(speed,0.2)).put("frame_id","map"); // the Robot enforces 0.2 m/s
+        input.put("leg_timeout_seconds",timeout).put("frame_id","map");
         boolean back=MissionRoutePlanner.returnToStart(c);
         input.put("return_to_start",back);
         var zones=RoutePlans.speedZones(json,m);
-        if(zones!=null)input.set("speed_zones",zones);
+        if(zones!=null)input.set("speed_zones",speeds.wireZones(zones));
+        speeds.applyCommandLimits(input,m.getRobot().getHouse().getHouseId(),stepSpeed);
         int dwell=dwell(c);
         input.put("dwell_seconds",dwell);
         // Same budget as the Robot: every leg (plus the leg back to the first Endpoint when asked) and every stop; expiry adds transit margin.

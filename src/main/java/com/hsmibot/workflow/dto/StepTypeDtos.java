@@ -27,6 +27,6 @@ public final class StepTypeDtos {
         @Schema(description = "Có bắt buộc hay không.", example = "true") boolean required,
         @Schema(description = "Các giá trị được chấp nhận, nếu là enum.", example = "[\"ZIGZAG\",\"WALL_FOLLOWING\"]") List<String> allowedValues,
         @Schema(description = "Giá trị nhỏ nhất, nếu có.", example = "0.01") Double minimum,
-        @Schema(description = "Giá trị lớn nhất, nếu có; maxSpeed không vượt quá 0,2 m/s.", example = "0.2") Double maximum,
+        @Schema(description = "Giá trị lớn nhất, nếu có; maxSpeed không vượt quá 0,25 m/s.", example = "0.25") Double maximum,
         @Schema(description = "Độ dài tối đa, nếu có.", example = "500") Integer maxLength) {}
 }

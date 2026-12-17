@@ -14,7 +14,7 @@ public final class NavigationDtos {
    @NotNull @Schema(description="Mét, frame map; originY <= y < originY + height*resolution",example="-0.5",requiredMode=Schema.RequiredMode.REQUIRED) Double y,
    @NotNull @Schema(description="Radian, hữu hạn; Backend chuẩn hóa về [-π, π]",example="1.5708",requiredMode=Schema.RequiredMode.REQUIRED) Double yaw,
    @Min(1) @Max(600) @Schema(description="Hạn thực thi Nav2 tính từ lúc Robot nhận goal, 1..600 giây; mặc định 600",example="600") Integer timeoutSeconds,
-   @DecimalMin(value="0",inclusive=false) @DecimalMax("0.2") @Schema(description="Tốc độ tối đa (0, 0.20] m/s; mặc định 0.10",example="0.1") Double maxSpeed){}
+   @DecimalMin(value="0",inclusive=false) @DecimalMax("0.25") @Schema(description="Tốc độ tối đa (0, 0.25] m/s; mặc định theo cấu hình House",example="0.1") Double maxSpeed){}
  @Schema(name="DirectGoalView",description="Direct Goal là Mission một bước NAVIGATE/MOVE_TO_POINT; goalStatus suy ra từ missionStatus")
  public record DirectGoalView(
    @Schema(example="900") Long missionId,@Schema(example="10") Long houseId,@Schema(example="3") Long robotId,@Schema(example="101") Long mapId,

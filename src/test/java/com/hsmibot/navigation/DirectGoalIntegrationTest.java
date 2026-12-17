@@ -156,7 +156,7 @@ class DirectGoalIntegrationTest {
  }
  @Test void aSpeedZoneDoesNotBlockAGoal(){assertThat(view(started(goal(0.5,0.5,0))).goalStatus()).isEqualTo("RUNNING");}
  @Test void httpValidatesTimeoutAndSpeedBounds() throws Exception{
-  for(String bad:List.of("\"timeoutSeconds\":601","\"timeoutSeconds\":0","\"maxSpeed\":0.21","\"maxSpeed\":0"))
+  for(String bad:List.of("\"timeoutSeconds\":601","\"timeoutSeconds\":0","\"maxSpeed\":0.26","\"maxSpeed\":0"))
    mvc.perform(post("/api/houses/"+house+"/robots/"+robot+"/navigation/goals").with(jwt().jwt(j->j.subject(owner.toString())))
      .contentType("application/json").content("{\"mapId\":"+map+",\"x\":1,\"y\":1,\"yaw\":0,"+bad+"}")).andExpect(status().isBadRequest());
   mvc.perform(post("/api/houses/"+house+"/robots/"+robot+"/navigation/goals").contentType("application/json").content("{}")).andExpect(status().isUnauthorized());
