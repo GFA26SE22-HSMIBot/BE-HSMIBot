@@ -323,6 +323,7 @@ public class AlertDistributionService {
             if (a.isHasAiFire() || a.isHasSmoke() || a.isHasTemperature()) return;
             a.setStatus("RESOLVED"); a.setResolvedAt(resolvedAt);
             if ("GAS".equals(a.getAlertType()) || "AIR_QUALITY".equals(a.getAlertType())
+                    || "GAS_LEAK_SUSPECTED".equals(a.getAlertType()) || "AIR_QUALITY_WARNING".equals(a.getAlertType())
                     || "ENVIRONMENT_SENSOR_SATURATED".equals(a.getAlertType())) {
                 realtime.alertUpdated(a, a.getHouse().getHouseId(), a.getSeverity(), a.getSeverity(), "RESOLVED");
             }

@@ -113,11 +113,14 @@ class EnvironmentMonitoringIntegrationTest {
    thresholds.saveAndFlush(t);
   });
  }
+ Reading humidity(String status,String value){
+  return new Reading("HUMIDITY",status,value==null?null:new BigDecimal(value));
+ }
  Reading smoke(String status,String value){
   return new Reading("SMOKE",status,value==null?null:new BigDecimal(value));
  }
  EnvironmentEpisode episode(){
-  return episodes.findByHouseHouseIdAndRobotRobotIdAndMetricAndAnomalyType(house,robot,"SMOKE","SMOKE_DETECTED").orElse(null);
+  return episodes.findByHouseHouseIdAndRobotRobotIdAndMetricAndAnomalyType(house,robot,"HUMIDITY","HUMIDITY_HIGH").orElse(null);
  }
  /**
   * The H2 instance is shared by every method in the class and these services commit, so each
@@ -130,24 +133,24 @@ class EnvironmentMonitoringIntegrationTest {
    .filter(a->a.getDedupeKey()!=null && a.getDedupeKey().startsWith(prefix))
    .filter(a->type==null || type.equals(a.getAlertType())).toList();
  }
- long smokeAlerts(){ return mine("SMOKE_DETECTED").size(); }
+ long humidityAlerts(){ return mine("HUMIDITY_HIGH").size(); }
  @Test void changingThresholdRestartsPendingDebounceButIdenticalSaveDoesNot(){
   var previous = new java.util.LinkedHashMap<>(sensorCatalog.getMetrics());
-  sensorCatalog.setMetrics(java.util.Map.of("SMOKE", new com.hsmibot.house.config.SensorCatalog.Metric("ADC_COUNT", "MQ2", BigDecimal.ZERO, BigDecimal.valueOf(1023))));
+  sensorCatalog.setMetrics(java.util.Map.of("HUMIDITY", new com.hsmibot.house.config.SensorCatalog.Metric("PERCENT", "DHT22", BigDecimal.ZERO, BigDecimal.valueOf(100))));
   try {
-   var old = new com.hsmibot.house.dto.HouseDtos.ThresholdWrite(new BigDecimal("300"),new BigDecimal("600"),"ADC_COUNT",true);
-   houseService.threshold(owner,house,"SMOKE",old);
-   monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-   houseService.threshold(owner,house,"SMOKE",old);
+   var old = new com.hsmibot.house.dto.HouseDtos.ThresholdWrite(new BigDecimal("30"),new BigDecimal("60"),"PERCENT",true);
+   houseService.threshold(owner,house,"HUMIDITY",old);
+   monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+   houseService.threshold(owner,house,"HUMIDITY",old);
    assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
-   var changed = new com.hsmibot.house.dto.HouseDtos.ThresholdWrite(new BigDecimal("350"),new BigDecimal("600"),"ADC_COUNT",true);
-   houseService.threshold(owner,house,"SMOKE",changed);
+   var changed = new com.hsmibot.house.dto.HouseDtos.ThresholdWrite(new BigDecimal("35"),new BigDecimal("60"),"PERCENT",true);
+   houseService.threshold(owner,house,"HUMIDITY",changed);
    assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.NORMAL);
-   monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
+   monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
    assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
-   assertThat(smokeAlerts()).isZero();
-   monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(10));
-   assertThat(smokeAlerts()).isEqualTo(1);
+   assertThat(humidityAlerts()).isZero();
+   monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(10));
+   assertThat(humidityAlerts()).isEqualTo(1);
   } finally {sensorCatalog.setMetrics(previous);}
  }
  /** Lazy House/HouseMember associations need an open session. */
@@ -253,7 +256,7 @@ class EnvironmentMonitoringIntegrationTest {
    room(map, "LIVING", 1.024, 2);
    return map.getMapId();
   });
-  Instant capture = Instant.now().minusSeconds(16);
+  Instant capture = Instant.now().truncatedTo(ChronoUnit.MILLIS).minusSeconds(16);
   Long missionId = startMission(capture.minusSeconds(5));
   zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.minusMillis(1200), null, "test_rooms", 0.5, 0.5, 0, true, hash));
   zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.minusMillis(600), null, "test_rooms", 0.5, 0.5, 0, true, hash));
@@ -268,6 +271,16 @@ class EnvironmentMonitoringIntegrationTest {
            mission.getStartedAt().toInstant(java.time.ZoneOffset.UTC), completedAt));
   });
 
+  threshold("LPG_PPM", "PPM", "1000", "2000", "100");
+  threshold("AIR_QUALITY_PPM", "PPM", "500", "1000", "100");
+  for (Instant sampleAt : List.of(capture.minusSeconds(6), capture)) {
+   monitoring.evaluate(robot, List.of(
+           new Reading("LPG_PPM", "LIVE", new BigDecimal("2100"), sampleAt),
+           new Reading("AIR_QUALITY_PPM", "LIVE", new BigDecimal("600"), sampleAt)), sampleAt);
+  }
+  assertThat(mine("AIR_QUALITY_WARNING")).singleElement().satisfies(envAlert ->
+          assertThat(envAlert.getMessage()).contains("Nguy cơ môi trường bất thường", "2100", "600"));
+
   var result = alertEngine.accept(new AlertObservation(AlertCategory.FIRE_SAFETY, AlertSourceType.AI_FIRE,
           robot, house, UUID.randomUUID().toString(), capture, "FIRE", "Fire", "Fire observed",
           0.99, null, null, null, List.of(), null, null, null));
@@ -275,7 +288,8 @@ class EnvironmentMonitoringIntegrationTest {
   assertThat(result.zoneNameSnapshot()).isEqualTo("KITCHEN");
   var alert = alerts.findById(result.alertId()).orElseThrow();
   assertThat(alert.getMapId()).isEqualTo(mapId);
-  assertThat(alert.getMessage()).contains("KITCHEN").doesNotContain("LIVING");
+  assertThat(alert.getSeverity()).isEqualTo("CRITICAL");
+  assertThat(alert.getMessage()).contains("KITCHEN", "Propane tương đương 2100 ppm", "CO₂ tương đương 600 ppm").doesNotContain("LIVING");
   assertThat(recipients.findByAlertAlertId(result.alertId())).singleElement().satisfies(recipient ->
           assertThat(recipient.getLocationSnapshot().getZoneName()).isEqualTo("KITCHEN"));
 
@@ -355,13 +369,13 @@ class EnvironmentMonitoringIntegrationTest {
   assertThat(env.mq2RawAdc().ageMs()).isGreaterThanOrEqualTo(420);
  }
 
- @Test void verifiedLpgCriticalIsImmediateAndUsesPpmInsteadOfThatChannelsAdc(){
+ @Test void verifiedPropaneUpperThresholdIsImmediateAndReportsHigh(){
   houseService.threshold(owner, house, "LPG_PPM", new com.hsmibot.house.dto.HouseDtos.ThresholdWrite(
           new BigDecimal("1000"), new BigDecimal("2000"), "PPM", true, new BigDecimal("100")));
   threshold("SMOKE", "ADC_COUNT", "300", "600", null);
   String env = """
           {"ageMs":0,"mq2RawAdc":750,"mq135RawAdc":180,"temperatureC":null,"humidityPct":null,
-           "mq2":{"gas":"LPG","calibrationStatus":"CALIBRATED","measurementStatus":"READY","ppm":2000,"rsOverR0":1.2}}
+           "mq2":{"gas":"PROPANE_EQ","calibrationStatus":"CALIBRATED","measurementStatus":"READY","ppm":2000,"rsOverR0":1.2}}
           """;
   Instant now = Instant.now();
   String displayOnly = env.replace("CALIBRATED", "READY").replace("\"ppm\":2000", "\"ppm\":2500");
@@ -369,38 +383,38 @@ class EnvironmentMonitoringIntegrationTest {
   inbound.accept(mqtt.telemetry(), unverified.getBytes(), false, 0, wire);
   var latest = telemetry(boot, 2, env).replace("2026-11-08T03:00:00.250Z", now.toString());
   inbound.accept(mqtt.telemetry(), latest.getBytes(), false, 0, wire);
-  await(() -> mine("GAS").size() == 1);
-  var alert = mine("GAS").getFirst();
-  assertThat(alert.getSeverity()).isEqualTo("CRITICAL");
+  await(() -> mine("GAS_LEAK_SUSPECTED").size() == 1);
+  var alert = mine("GAS_LEAK_SUSPECTED").getFirst();
+  assertThat(alert.getSeverity()).isEqualTo("HIGH");
   assertThat(alert.getCategory()).isEqualTo("ENVIRONMENTAL");
-  assertThat(episode()).isNull();
+  assertThat(mine("SMOKE_DETECTED")).isEmpty();
   assertThat(observations.findByAlertAlertIdOrderByObservedAtAsc(alert.getAlertId())).singleElement()
           .satisfies(observation -> {
            assertThat(observation.getUnit()).isEqualTo("PPM");
            assertThat(observation.getObservedValue()).isEqualByComparingTo("2000");
-           assertThat(observation.getThresholdValue()).isEqualByComparingTo("2000");
+           assertThat(observation.getThresholdValue()).isEqualByComparingTo("1000");
           });
  }
 
- @Test void lpgNeedsNewSamplesAndEscalatesSameAlertDespiteCooldown(){
+ @Test void propaneNeedsNewSamplesAndMaintainsHighSeverityThroughRecovery(){
   threshold("LPG_PPM", "PPM", "1000", "2000", "100");
   gasReading(t0, t0, "1000");
   gasReading(t0.plusSeconds(6), t0.plusMillis(1), "1000");
-  assertThat(mine("GAS")).isEmpty();
+  assertThat(mine("GAS_LEAK_SUSPECTED")).isEmpty();
   gasReading(t0.plusSeconds(6), t0.plusSeconds(6), "1000");
-  var alert = mine("GAS").getFirst();
-  assertThat(alert.getSeverity()).isEqualTo("WARNING");
+  var alert = mine("GAS_LEAK_SUSPECTED").getFirst();
+  assertThat(alert.getSeverity()).isEqualTo("HIGH");
   var recipient = recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(alert.getAlertId(), owner).orElseThrow();
   new TransactionTemplate(manager).executeWithoutResult(tx ->
           recipients.updateReadAt(recipient.getAlertRecipientId(), java.time.LocalDateTime.now()));
   gasReading(t0.plusSeconds(7), t0.plusSeconds(7), "2001");
-  assertThat(mine("GAS")).singleElement().satisfies(updated -> {
+  assertThat(mine("GAS_LEAK_SUSPECTED")).singleElement().satisfies(updated -> {
    assertThat(updated.getAlertId()).isEqualTo(alert.getAlertId());
-   assertThat(updated.getSeverity()).isEqualTo("CRITICAL");
+   assertThat(updated.getSeverity()).isEqualTo("HIGH");
   });
-  assertThat(severityHistory.findByAlertAlertIdOrderByChangedAtAsc(alert.getAlertId())).hasSize(2);
+  assertThat(severityHistory.findByAlertAlertIdOrderByChangedAtAsc(alert.getAlertId())).hasSize(1);
   assertThat(recipients.findByAlertAlertIdAndHouseMemberAccountAccountId(alert.getAlertId(), owner)
-          .orElseThrow().getReadAt()).isNull();
+          .orElseThrow().getReadAt()).isNotNull();
   gasReading(t0.plusSeconds(8), t0.plusSeconds(8), "950");
   gasReading(t0.plusSeconds(10), t0.plusSeconds(10), "899");
   gasReading(t0.plusSeconds(15), null, null);
@@ -410,7 +424,7 @@ class EnvironmentMonitoringIntegrationTest {
   gasReading(t0.plusSeconds(28), t0.plusSeconds(28), "850");
   assertThat(alerts.findById(alert.getAlertId()).orElseThrow().getStatus()).isEqualTo("RESOLVED");
   gasReading(t0.plusSeconds(29), t0.plusSeconds(29), "2500");
-  assertThat(mine("GAS")).hasSize(1);
+  assertThat(mine("GAS_LEAK_SUSPECTED")).hasSize(1);
  }
 
  @Test void saturatedSignalAlertsOnceWithoutCreatingGasOrSmokeHazard(){
@@ -420,12 +434,12 @@ class EnvironmentMonitoringIntegrationTest {
    var at = t0.plusSeconds(second);
    monitoring.evaluate(robot, List.of(new Reading("SMOKE", "SATURATED", BigDecimal.valueOf(1023), at)), at);
   }
-  assertThat(mine("GAS")).isEmpty();
+  assertThat(mine("GAS_LEAK_SUSPECTED")).isEmpty();
   assertThat(mine("SMOKE_DETECTED")).isEmpty();
   assertThat(mine("ENVIRONMENT_SENSOR_SATURATED")).hasSize(1);
  }
 
- @Test void gasAlertPublishesZoneAndSeverityUpdatesToTheHouseTopic() throws Exception {
+ @Test void gasAlertPublishesZoneAndRecoveryToTheHouseTopic() throws Exception {
   threshold("LPG_PPM", "PPM", "1000", "2000", "100");
   Long mapId = new TransactionTemplate(manager).execute(tx -> {
    var home = houses.findById(house).orElseThrow();
@@ -478,19 +492,9 @@ class EnvironmentMonitoringIntegrationTest {
    assertThat(created.path("robotId").asLong()).isEqualTo(robot);
    var createdData = created.path("data");
    long alertId = createdData.path("alertId").asLong();
-   assertThat(createdData.path("severity").asText()).isEqualTo("WARNING");
+   assertThat(createdData.path("severity").asText()).isEqualTo("HIGH");
    assertThat(createdData.path("locationStatus").asText()).isEqualTo("RESOLVED");
    assertThat(createdData.path("zoneNameSnapshot").asText()).isEqualTo("Nhà bếp");
-
-   gasReading(start.plusSeconds(6), start.plusSeconds(6), "2200");
-   byte[] escalatedMessage = messages.poll(3, TimeUnit.SECONDS);
-   assertThat(escalatedMessage).isNotNull();
-   var escalated = json.readTree(escalatedMessage);
-   assertThat(escalated.path("eventType").asText()).isEqualTo("alert.updated");
-   assertThat(escalated.path("data").path("alertId").asLong()).isEqualTo(alertId);
-   assertThat(escalated.path("data").path("reason").asText()).isEqualTo("ESCALATED");
-   assertThat(escalated.path("data").path("severity").asText()).isEqualTo("CRITICAL");
-   assertThat(alerts.findById(alertId).orElseThrow().getZoneNameSnapshot()).isEqualTo("Nhà bếp");
 
    gasReading(start.plusSeconds(7), start.plusSeconds(7), "850");
    gasReading(start.plusSeconds(12), start.plusSeconds(12), "850");
@@ -583,177 +587,177 @@ class EnvironmentMonitoringIntegrationTest {
  // ---------- Phase C: alert state machine ----------
 
  @Test void anUnconfiguredMetricIsDisplayedButNeverJudged(){
-  monitoring.evaluate(robot,List.of(smoke("LIVE","9000")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","9000")),t0.plusSeconds(60));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","900")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","900")),t0.plusSeconds(60));
   assertThat(episode()).as("no enabled threshold means no episode and no invented hazard").isNull();
-  assertThat(smokeAlerts()).isZero();
+  assertThat(humidityAlerts()).isZero();
  }
 
  @Test void aThresholdWithTheWrongUnitIsNotJudgedEither(){
-  threshold("SMOKE","CELSIUS","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","500")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","500")),t0.plusSeconds(60));
+  threshold("HUMIDITY","CELSIUS","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","50")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","50")),t0.plusSeconds(60));
   assertThat(episode()).isNull();
  }
 
  @Test void aBreachMustSurviveTheDebounceWindowBeforeItNotifies(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
-  assertThat(smokeAlerts()).as("no notification inside the debounce window").isZero();
-  monitoring.evaluate(robot,List.of(smoke("LIVE","420")),t0.plusSeconds(4));
+  assertThat(humidityAlerts()).as("no notification inside the debounce window").isZero();
+  monitoring.evaluate(robot,List.of(humidity("LIVE","42")),t0.plusSeconds(4));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
-  assertThat(smokeAlerts()).isZero();
-  monitoring.evaluate(robot,List.of(smoke("LIVE","450")),t0.plusSeconds(5));
+  assertThat(humidityAlerts()).isZero();
+  monitoring.evaluate(robot,List.of(humidity("LIVE","45")),t0.plusSeconds(5));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
   assertThat(episode().getSeverity()).isEqualTo("HIGH");
-  assertThat(smokeAlerts()).isEqualTo(1);
-  var alert=mine("SMOKE_DETECTED").getFirst();
+  assertThat(humidityAlerts()).isEqualTo(1);
+  var alert=mine("HUMIDITY_HIGH").getFirst();
   assertThat(houseOf(alert.getAlertId())).isEqualTo(house);
   assertThat(recipients.countByAlertAlertId(alert.getAlertId())).as("the owner receives it").isEqualTo(1);
  }
 
  @Test void aBreachThatClearsInsideTheDebounceWindowNeverNotifies(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(2));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(2));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.NORMAL);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(60));
-  assertThat(smokeAlerts()).isZero();
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(60));
+  assertThat(humidityAlerts()).isZero();
  }
 
  @Test void aSustainedBreachNotifiesOnceNotOncePerSample(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  for(int second=0;second<=120;second+=2) monitoring.evaluate(robot,List.of(smoke("LIVE","500")),t0.plusSeconds(second));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  for(int second=0;second<=120;second+=2) monitoring.evaluate(robot,List.of(humidity("LIVE","50")),t0.plusSeconds(second));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  assertThat(smokeAlerts()).as("61 abnormal samples, one notification").isEqualTo(1);
+  assertThat(humidityAlerts()).as("61 abnormal samples, one notification").isEqualTo(1);
  }
 
  @Test void risingSeverityDuringAnEpisodeDoesNotBuyAnExtraNotification(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
   assertThat(episode().getSeverity()).isEqualTo("HIGH");
-  monitoring.evaluate(robot,List.of(smoke("LIVE","900")),t0.plusSeconds(7));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","90")),t0.plusSeconds(7));
   assertThat(episode().getSeverity()).as("severity follows the reading").isEqualTo("CRITICAL");
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  assertThat(smokeAlerts()).as("severity is not part of the cooldown key").isEqualTo(1);
+  assertThat(humidityAlerts()).as("severity is not part of the cooldown key").isEqualTo(1);
  }
 
  @Test void recoveryNeedsTheHysteresisBandHeldForTheRecoveryDuration(){
-  threshold("SMOKE","ADC_COUNT","300","600","50");
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
+  threshold("HUMIDITY","PERCENT","30","60","5");
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  // 280 is below the 300 warning but still inside the 250..300 hysteresis band: not a recovery.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","280")),t0.plusSeconds(6));
+  // 28 is below the 30 warning but still inside the 25..30 hysteresis band: not a recovery.
+  monitoring.evaluate(robot,List.of(humidity("LIVE","28")),t0.plusSeconds(6));
   assertThat(episode().getRecoverySince()).isNull();
-  monitoring.evaluate(robot,List.of(smoke("LIVE","200")),t0.plusSeconds(7));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","20")),t0.plusSeconds(7));
   assertThat(episode().getRecoverySince()).isNotNull();
-  monitoring.evaluate(robot,List.of(smoke("LIVE","200")),t0.plusSeconds(16));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","20")),t0.plusSeconds(16));
   assertThat(episode().getState()).as("the recovery window is not over yet").isEqualTo(EnvironmentEpisode.ACTIVE);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","200")),t0.plusSeconds(17));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","20")),t0.plusSeconds(17));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.RECOVERED);
   assertThat(episode().getClosedAt()).isNotNull();
   assertThat(alerts.findById(episode().getAlertId()).orElseThrow().getStatus()).isEqualTo("RESOLVED");
  }
 
  @Test void aBreachInterruptingTheRecoveryWindowRestartsIt(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(6));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(6));
   assertThat(episode().getRecoverySince()).isNotNull();
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(10));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(10));
   assertThat(episode().getRecoverySince()).isNull();
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(20));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(29));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(20));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(29));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(31));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(31));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.RECOVERED);
  }
 
  @Test void staleAndUnavailableDataNeitherActivatesNorConfirmsRecovery(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("STALE","9000")),t0);
-  monitoring.evaluate(robot,List.of(smoke("UNAVAILABLE",null)),t0.plusSeconds(30));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("STALE","900")),t0);
+  monitoring.evaluate(robot,List.of(humidity("UNAVAILABLE",null)),t0.plusSeconds(30));
   assertThat(episode()).as("non-measured data never opens an episode").isNull();
-  assertThat(smokeAlerts()).isZero();
+  assertThat(humidityAlerts()).isZero();
 
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(60));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(65));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(60));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(65));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(66));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(66));
   assertThat(episode().getRecoverySince()).isNotNull();
   // A sensor that goes silent must not be read as "the hazard is over".
-  monitoring.evaluate(robot,List.of(smoke("UNAVAILABLE",null)),t0.plusSeconds(67));
+  monitoring.evaluate(robot,List.of(humidity("UNAVAILABLE",null)),t0.plusSeconds(67));
   assertThat(episode().getRecoverySince()).isNull();
-  monitoring.evaluate(robot,List.of(smoke("STALE","100")),t0.plusSeconds(200));
+  monitoring.evaluate(robot,List.of(humidity("STALE","10")),t0.plusSeconds(200));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
  }
 
  @Test void aRecurrenceInsideTheCooldownIsActiveWithoutASecondNotification(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(6));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(17));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(6));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(17));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.RECOVERED);
-  assertThat(smokeAlerts()).isEqualTo(1);
+  assertThat(humidityAlerts()).isEqualTo(1);
   // Second episode, 100 s after the notification: the cooldown is 600 s.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(100));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(106));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(100));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(106));
   assertThat(episode().getState()).as("the user still sees ACTIVE").isEqualTo(EnvironmentEpisode.ACTIVE);
-  assertThat(smokeAlerts()).as("but no duplicate notification").isEqualTo(1);
+  assertThat(humidityAlerts()).as("but no duplicate notification").isEqualTo(1);
   // Third episode, past the cooldown.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(700));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(712));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(700));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(712));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.RECOVERED);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(800));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(806));
-  assertThat(smokeAlerts()).as("past the cooldown a new episode notifies again").isEqualTo(2);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(800));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(806));
+  assertThat(humidityAlerts()).as("past the cooldown a new episode notifies again").isEqualTo(2);
  }
 
  @Test void episodeAndCooldownStateSurviveARestartAndDoNotResendTheNotification(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
-  assertThat(smokeAlerts()).isEqualTo(1);
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
+  assertThat(humidityAlerts()).isEqualTo(1);
   Long alertId=episode().getAlertId();
   // Nothing about the state machine lives in memory: a restarted Backend reads this row back.
   var persisted=episode();
   assertThat(persisted.getLastNotifiedAt()).isNotNull();
   assertThat(persisted.getEpisodeSeq()).isEqualTo(1);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(30));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(30));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
   assertThat(episode().getAlertId()).isEqualTo(alertId);
-  assertThat(smokeAlerts()).as("a restart inside an ACTIVE episode does not re-notify").isEqualTo(1);
+  assertThat(humidityAlerts()).as("a restart inside an ACTIVE episode does not re-notify").isEqualTo(1);
  }
 
  @Test void twoSensorsBreachingKeepSeparateEpisodesAndSeparateAlerts(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  threshold("TEMPERATURE","CELSIUS","45","60",null);
-  var readings=List.of(smoke("LIVE","400"),new Reading("TEMPERATURE","LIVE",new BigDecimal("50")));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  threshold("TEMPERATURE","CELSIUS","4","6",null);
+  var readings=List.of(humidity("LIVE","40"),new Reading("TEMPERATURE","LIVE",new BigDecimal("5")));
   monitoring.evaluate(robot,readings,t0);
   monitoring.evaluate(robot,readings,t0.plusSeconds(5));
   assertThat(monitoring.episodes(house,robot)).hasSize(2);
   assertThat(monitoring.episodes(house,robot)).allMatch(e->EnvironmentEpisode.ACTIVE.equals(e.getState()));
   assertThat(mine("TEMPERATURE_HIGH").size()).isEqualTo(1);
-  assertThat(smokeAlerts()).isEqualTo(1);
+  assertThat(humidityAlerts()).isEqualTo(1);
  }
 
  @Test void theGlobalAlertCooldownIsNotConsultedAndNotChanged(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  threshold("TEMPERATURE","CELSIUS","45","60",null);
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  threshold("TEMPERATURE","CELSIUS","4","6",null);
   // Two different sensors inside the global 5-minute window: environment rate limiting is per sensor.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
-  monitoring.evaluate(robot,List.of(new Reading("TEMPERATURE","LIVE",new BigDecimal("50"))),t0.plusSeconds(10));
-  monitoring.evaluate(robot,List.of(new Reading("TEMPERATURE","LIVE",new BigDecimal("50"))),t0.plusSeconds(16));
-  assertThat(smokeAlerts()).isEqualTo(1);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
+  monitoring.evaluate(robot,List.of(new Reading("TEMPERATURE","LIVE",new BigDecimal("5"))),t0.plusSeconds(10));
+  monitoring.evaluate(robot,List.of(new Reading("TEMPERATURE","LIVE",new BigDecimal("5"))),t0.plusSeconds(16));
+  assertThat(humidityAlerts()).isEqualTo(1);
   assertThat(mine("TEMPERATURE_HIGH").size()).isEqualTo(1);
-  var alert=mine("SMOKE_DETECTED").getFirst();
-  assertThat(alert.getCooldownKey()).as("the stored key carries no severity").doesNotContain("HIGH").contains("SMOKE_DETECTED");
+  var alert=mine("HUMIDITY_HIGH").getFirst();
+  assertThat(alert.getCooldownKey()).as("the stored key carries no severity").endsWith("|HUMIDITY_HIGH");
   assertThat(alert.getCooldownUntil()).isEqualTo(java.time.LocalDateTime.ofInstant(t0.plusSeconds(5).plusSeconds(600),java.time.ZoneOffset.UTC));
  }
 
@@ -769,7 +773,7 @@ class EnvironmentMonitoringIntegrationTest {
   for(int second=70;second<=600;second+=10) monitoring.evaluate(robot,List.of(smoke("UNAVAILABLE",null)),t0.plusSeconds(second));
   assertThat(mine(EnvironmentMonitoringService.SENSOR_OFFLINE).size())
    .as("a silent sensor does not spam").isEqualTo(1);
-  assertThat(smokeAlerts()).as("an offline sensor never raises a hazardous-reading alert").isZero();
+  assertThat(mine("SMOKE_DETECTED")).as("an offline sensor never raises a hazardous-reading alert").isEmpty();
  }
 
  @Test void sensorOfflineStaysSilentWhenTheSwitchIsOff(){
@@ -800,7 +804,7 @@ class EnvironmentMonitoringIntegrationTest {
  }
 
  @Test void anEnvironmentAlertOnlyReachesTheOwningHouse(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
+  threshold("HUMIDITY","PERCENT","30","60",null);
   Long other=new TransactionTemplate(manager).execute(tx->{
    var a=new Account();a.setEmail(UUID.randomUUID()+"@example.com");a.setFullName("Other owner");
    a.setStatus(AccountStatus.ACTIVE);a.setEmailVerifiedAt(Instant.now());accounts.saveAndFlush(a);
@@ -808,9 +812,9 @@ class EnvironmentMonitoringIntegrationTest {
    var m=new HouseMember();m.setHouse(h);m.setAccount(a);m.setRole(MemberRole.OWNER);m.setStatus(MemberStatus.ACTIVE);
    m.setDisplayName("Other");members.saveAndFlush(m);
    return h.getHouseId();});
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
-  var alert=mine("SMOKE_DETECTED").getFirst();
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
+  var alert=mine("HUMIDITY_HIGH").getFirst();
   assertThat(houseOf(alert.getAlertId())).isEqualTo(house);
   assertThat(recipientHouses(alert.getAlertId()))
    .as("no recipient outside the robot's House").containsOnly(house).doesNotContain(other);
@@ -858,110 +862,110 @@ class EnvironmentMonitoringIntegrationTest {
  }
 
  @Test void anUnavailableSampleFromAnExplicitNullNeitherActivatesNorRecovers(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
+  threshold("HUMIDITY","PERCENT","30","60",null);
   // What RobotTelemetryService derives from environment:null is exactly this reading.
-  monitoring.evaluate(robot,List.of(smoke("UNAVAILABLE",null)),t0);
-  monitoring.evaluate(robot,List.of(smoke("UNAVAILABLE",null)),t0.plusSeconds(30));
+  monitoring.evaluate(robot,List.of(humidity("UNAVAILABLE",null)),t0);
+  monitoring.evaluate(robot,List.of(humidity("UNAVAILABLE",null)),t0.plusSeconds(30));
   assertThat(episode()).isNull();
-  assertThat(smokeAlerts()).isZero();
+  assertThat(humidityAlerts()).isZero();
  }
 
  // ---------- ENV-06A Fix 2: debounce needs one unbroken chain of valid observations ----------
 
  @Test void aStaleGapInsideTheDebounceWindowRestartsItInsteadOfCompletingIt(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(2));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(2));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
   // 30 s of stale data: the sensor was not actually observed to be abnormal during this time.
-  for(int second=5;second<=32;second+=3) monitoring.evaluate(robot,List.of(smoke("STALE","9000")),t0.plusSeconds(second));
+  for(int second=5;second<=32;second+=3) monitoring.evaluate(robot,List.of(humidity("STALE","900")),t0.plusSeconds(second));
   assertThat(episode().getState()).as("losing the chain returns the episode to NORMAL").isEqualTo(EnvironmentEpisode.NORMAL);
   assertThat(episode().getFirstBreachAt()).isNull();
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(35));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(36));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(35));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(36));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
-  assertThat(smokeAlerts()).as("2 s + 1 s of real breach must never add up to the 5 s debounce").isZero();
+  assertThat(humidityAlerts()).as("2 s + 1 s of real breach must never add up to the 5 s debounce").isZero();
  }
 
  @Test void aNullReadingBetweenTwoBreachesDoesNotCarryTheElapsedTimeForward(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(robot,List.of(smoke("UNAVAILABLE",null)),t0.plusSeconds(1));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(robot,List.of(humidity("UNAVAILABLE",null)),t0.plusSeconds(1));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.NORMAL);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(2));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(2));
   // Without the fix, firstBreachAt would still be t0 and this sample would activate at t0+5.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(5));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(5));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
-  assertThat(smokeAlerts()).isZero();
+  assertThat(humidityAlerts()).isZero();
   // The window completes only 5 s after the breach chain actually restarted.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(7));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(7));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  assertThat(smokeAlerts()).isEqualTo(1);
+  assertThat(humidityAlerts()).isEqualTo(1);
  }
 
  @Test void aRestartDuringPendingWithNoObservationsInBetweenRestartsTheWindow(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0);
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0);
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
   assertThat(episode().getLastObservedAt()).isNotNull();
   // The Backend is down for 10 minutes: the row survives but nothing observed the sensor. The next
   // sample must not be treated as the end of a 10-minute-long breach.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(600));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(600));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.PENDING);
-  assertThat(smokeAlerts()).as("a gap nobody watched cannot complete the debounce").isZero();
+  assertThat(humidityAlerts()).as("a gap nobody watched cannot complete the debounce").isZero();
   // From the restarted window, a continuous chain still activates normally.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(603));
-  assertThat(smokeAlerts()).isZero();
-  monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(606));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(603));
+  assertThat(humidityAlerts()).isZero();
+  monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(606));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  assertThat(smokeAlerts()).isEqualTo(1);
+  assertThat(humidityAlerts()).isEqualTo(1);
  }
 
  @Test void anUnbrokenFiveSecondBreachStillRaisesExactlyOneAlert(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  for(int second=0;second<=5;second++) monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(second));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  for(int second=0;second<=5;second++) monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(second));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  assertThat(smokeAlerts()).isEqualTo(1);
+  assertThat(humidityAlerts()).isEqualTo(1);
   assertThat(episode().getLastObservedAt()).isEqualTo(java.time.LocalDateTime.ofInstant(t0.plusSeconds(5),java.time.ZoneOffset.UTC));
  }
 
  @Test void anActiveEpisodeNeverRecoversThroughStaleOrUnavailableDataHoweverLong(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  for(int second=0;second<=5;second++) monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(second));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  for(int second=0;second<=5;second++) monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(second));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  for(int second=6;second<=300;second+=6) monitoring.evaluate(robot,List.of(smoke("STALE","100")),t0.plusSeconds(second));
+  for(int second=6;second<=300;second+=6) monitoring.evaluate(robot,List.of(humidity("STALE","10")),t0.plusSeconds(second));
   assertThat(episode().getState()).as("silence is not evidence the hazard ended").isEqualTo(EnvironmentEpisode.ACTIVE);
   assertThat(episode().getRecoverySince()).isNull();
-  for(int second=306;second<=320;second+=2) monitoring.evaluate(robot,List.of(smoke("UNAVAILABLE",null)),t0.plusSeconds(second));
+  for(int second=306;second<=320;second+=2) monitoring.evaluate(robot,List.of(humidity("UNAVAILABLE",null)),t0.plusSeconds(second));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
   // Only real measurements close it.
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(330));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(341));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(330));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(341));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.RECOVERED);
  }
 
  @Test void theCooldownStillHoldsAcrossBrokenChainsAndRestartedWindows(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  for(int second=0;second<=5;second++) monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(second));
-  assertThat(smokeAlerts()).isEqualTo(1);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(6));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(17));
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  for(int second=0;second<=5;second++) monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(second));
+  assertThat(humidityAlerts()).isEqualTo(1);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(6));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(17));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.RECOVERED);
   // A second episode inside the 600 s cooldown: ACTIVE for the user, no duplicate notification.
-  for(int second=100;second<=106;second++) monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(second));
+  for(int second=100;second<=106;second++) monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(second));
   assertThat(episode().getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
-  assertThat(smokeAlerts()).isEqualTo(1);
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(120));
-  monitoring.evaluate(robot,List.of(smoke("LIVE","100")),t0.plusSeconds(131));
+  assertThat(humidityAlerts()).isEqualTo(1);
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(120));
+  monitoring.evaluate(robot,List.of(humidity("LIVE","10")),t0.plusSeconds(131));
   // Past the cooldown, a fresh unbroken chain notifies again.
-  for(int second=700;second<=706;second++) monitoring.evaluate(robot,List.of(smoke("LIVE","400")),t0.plusSeconds(second));
-  assertThat(smokeAlerts()).isEqualTo(2);
+  for(int second=700;second<=706;second++) monitoring.evaluate(robot,List.of(humidity("LIVE","40")),t0.plusSeconds(second));
+  assertThat(humidityAlerts()).isEqualTo(2);
  }
 
  @Test void monitoringIgnoresAnUnknownRobotAndARobotWithoutAHouse(){
-  threshold("SMOKE","ADC_COUNT","300","600",null);
-  monitoring.evaluate(999999L,List.of(smoke("LIVE","400")),t0);
-  monitoring.evaluate(null,List.of(smoke("LIVE","400")),t0);
+  threshold("HUMIDITY","PERCENT","30","60",null);
+  monitoring.evaluate(999999L,List.of(humidity("LIVE","40")),t0);
+  monitoring.evaluate(null,List.of(humidity("LIVE","40")),t0);
   monitoring.evaluate(robot,List.of(),t0);
   assertThat(mine(null)).isEmpty();
   assertThat(episodes.findByHouseHouseIdAndRobotRobotIdOrderByMetric(house,robot)).isEmpty();

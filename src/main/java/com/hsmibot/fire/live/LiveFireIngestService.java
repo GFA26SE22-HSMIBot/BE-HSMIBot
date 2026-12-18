@@ -134,8 +134,7 @@ public class LiveFireIngestService {
         try {
             return environmentEpisodes.findByHouseHouseIdAndRobotRobotIdOrderByMetric(houseId, robotId).stream()
                     .anyMatch(ep -> com.hsmibot.environment.entity.EnvironmentEpisode.ACTIVE.equals(ep.getState())
-                            && ("SMOKE".equalsIgnoreCase(ep.getMetric())
-                            || "TEMPERATURE".equalsIgnoreCase(ep.getMetric())));
+                            && "TEMPERATURE".equalsIgnoreCase(ep.getMetric()));
         } catch (RuntimeException ignored) {
             return false;
         }

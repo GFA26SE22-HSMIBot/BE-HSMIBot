@@ -1,3 +1,9 @@
+> MQ monitoring (2026-12-17): existing MQTT v2 environment telemetry carries PROPANE_EQ and CO2_EQ
+> from the Pi. Current MQ alerts require fresh in-band verified ppm and configured House thresholds.
+> ADC remains available for diagnostics and older Workflow results. Smoke ADC no longer creates
+> hazards. GAS_LEAK_SUSPECTED (HIGH) and AIR_QUALITY_WARNING (WARNING) use capture-time locations.
+> AI fire remains CRITICAL and can include recent gas context from the same capture zone. No migration.
+
 > House mission speeds (2026-12-17, source): OWNER GET/PUT `/api/houses/{houseId}/navigation-speed`.
 > Linear 0.05–0.25 m/s, angular 0.10–0.50 rad/s; restricted ≤ unrestricted. Missing V88 row keeps
 > 0.20/0.50 and 0.15/0.50. Dispatch uses house speeds and sends optional MQTT `max_angular`.

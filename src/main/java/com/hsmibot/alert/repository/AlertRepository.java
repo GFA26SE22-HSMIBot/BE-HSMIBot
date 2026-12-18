@@ -52,7 +52,9 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +
             "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
-            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))) " +
+            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))"
+            + " or (:type in ('GAS', 'GAS_LEAK_SUSPECTED') and a.alertType in ('GAS', 'GAS_LEAK_SUSPECTED'))"
+            + " or (:type in ('AIR_QUALITY', 'AIR_QUALITY_WARNING') and a.alertType in ('AIR_QUALITY', 'AIR_QUALITY_WARNING'))) " +
             "and (:severity is null or a.severity = :severity) " +
             "and (:status is null or a.status = :status) " +
             "and (cast(:from as timestamp) is null or a.createdAt >= :from) " +
@@ -66,7 +68,9 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +
             "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
-            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))) " +
+            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))"
+            + " or (:type in ('GAS', 'GAS_LEAK_SUSPECTED') and a.alertType in ('GAS', 'GAS_LEAK_SUSPECTED'))"
+            + " or (:type in ('AIR_QUALITY', 'AIR_QUALITY_WARNING') and a.alertType in ('AIR_QUALITY', 'AIR_QUALITY_WARNING'))) " +
             "and (:severity is null or a.severity = :severity) " +
             "and (:status is null or a.status = :status) " +
             "and (cast(:from as timestamp) is null or a.createdAt >= :from) " +
@@ -81,7 +85,9 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +
             "and (:houseId is null or ar.houseMember.house.houseId = :houseId) " +
-            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))) " +
+            "and (:type is null or a.alertType = :type or (:type in ('FIRE', 'FIRE_DETECTED') and a.alertType in ('FIRE', 'FIRE_DETECTED'))"
+            + " or (:type in ('GAS', 'GAS_LEAK_SUSPECTED') and a.alertType in ('GAS', 'GAS_LEAK_SUSPECTED'))"
+            + " or (:type in ('AIR_QUALITY', 'AIR_QUALITY_WARNING') and a.alertType in ('AIR_QUALITY', 'AIR_QUALITY_WARNING'))) " +
             "and (:severity is null or a.severity = :severity) " +
             "and (:status is null or a.status = :status) " +
             "and (cast(:from as timestamp) is null or a.createdAt >= :from) " +

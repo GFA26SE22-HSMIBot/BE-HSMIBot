@@ -32,9 +32,7 @@ import java.util.Optional;
 public class SafetyEvaluationService {
     public static final String TEMPERATURE_UNAVAILABLE = "DHT22 temperature data is unavailable";
     public static final String HUMIDITY_UNAVAILABLE = "DHT22 humidity data is unavailable";
-    private static final String SMOKE = "SMOKE";
     private static final String TEMPERATURE = "TEMPERATURE";
-    private static final String ADC = "ADC_COUNT";
     private static final String CELSIUS = "CELSIUS";
 
     private final SafetyEvaluationRepository states;
@@ -132,42 +130,26 @@ public class SafetyEvaluationService {
             body = null;
         }
         if (body == null || !body.isObject()) return failure("Kết quả đọc môi trường không hợp lệ.");
-        boolean smokeRequested = requested(body, SMOKE);
         boolean temperatureRequested = requested(body, TEMPERATURE);
-        Reading smoke = smokeRequested ? reading(body, "smoke", houseId, SMOKE, ADC, rules.smoke()) : Reading.notRequested();
         Reading temperature = temperatureRequested ? reading(body, "temperature", houseId, TEMPERATURE, CELSIUS, rules.temperature()) : Reading.notRequested();
         List<Notice> notices = new ArrayList<>();
-        if (smoke.unavailable()) notices.add(unavailable(SMOKE, "Không có giá trị khói trong kết quả đọc."));
         if (temperature.unavailable()) notices.add(unavailable(TEMPERATURE, "Không có giá trị nhiệt độ trong kết quả đọc."));
-        boolean smokeHit = smoke.warning();
-        boolean temperatureHit = temperature.warning();
-        if (smokeHit && temperatureHit) {
-            boolean critical = smoke.critical() || temperature.critical();
-            notices.add(new Notice("FIRE_RISK_DETECTED", critical ? "CRITICAL" : "HIGH", "Nguy cơ cháy",
-                    "Khói " + smoke.value() + " ADC và nhiệt độ " + temperature.value() + " °C cùng vượt ngưỡng trong một lần đo.",
-                    null, "FIRE", null, null));
-        } else if (smokeHit) {
-            notices.add(new Notice("SMOKE_DETECTED", smoke.critical() ? "CRITICAL" : "HIGH", "Phát hiện khói",
-                    "Khói " + smoke.value() + " ADC vượt ngưỡng " + smoke.warningThreshold() + " ADC.",
-                    null, SMOKE, smoke.value(), ADC));
-        } else if (temperatureHit) {
+        if (temperature.warning()) {
             notices.add(new Notice("TEMPERATURE_HIGH", temperature.critical() ? "CRITICAL" : "HIGH", "Nhiệt độ cao",
                     "Nhiệt độ " + temperature.value() + " °C vượt ngưỡng " + temperature.warningThreshold() + " °C.",
                     null, TEMPERATURE, temperature.value(), CELSIUS));
         }
-        boolean judged = smoke.judged() || temperature.judged();
+        boolean judged = temperature.judged();
         String outcome = notices.isEmpty() ? (judged ? SafetyEvaluation.NORMAL : SafetyEvaluation.UNEVALUATED) : SafetyEvaluation.ALERTED;
-        return new Decision(outcome, describe(smoke, temperature), List.copyOf(notices));
+        return new Decision(outcome, describe(temperature), List.copyOf(notices));
     }
 
     private static Notice unavailable(String sensor, String message) {
         return new Notice("SENSOR_UNAVAILABLE", "HIGH", "Cảm biến không đọc được", message, null, sensor, null, null);
     }
 
-    private static String describe(Reading smoke, Reading temperature) {
+    private static String describe(Reading temperature) {
         List<String> parts = new ArrayList<>();
-        if (smoke.judged()) parts.add("Khói " + smoke.value() + " ADC, " + (smoke.warning() ? "vượt ngưỡng." : "trong ngưỡng."));
-        else if (smoke.requested()) parts.add("Khói chưa có ngưỡng ADC_COUNT nên không được đánh giá.");
         if (temperature.judged()) parts.add("Nhiệt độ " + temperature.value() + " °C, " + (temperature.warning() ? "vượt ngưỡng." : "trong ngưỡng."));
         else if (temperature.requested()) parts.add("Nhiệt độ chưa có ngưỡng CELSIUS nên không được đánh giá.");
         return String.join(" ", parts);

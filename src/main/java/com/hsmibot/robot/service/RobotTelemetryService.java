@@ -72,10 +72,10 @@ public class RobotTelemetryService {
             @Schema(description="Metric tương ứng trong sensor_threshold.",allowableValues={"SMOKE","AIR_QUALITY","TEMPERATURE","HUMIDITY"},example="SMOKE") String metric,
             @Schema(description="Tuổi hiệu dụng (ms) = thời gian Backend giữ mẫu + ageMs robot báo; null khi UNAVAILABLE.",example="1420",nullable=true) Long ageMs) {}
     @Schema(name="RobotGasEstimate") public record GasEstimate(
-            @Schema(description="RELATIVE_RESPONSE là phản hồi tương đối. Robot phiên bản cũ có thể gửi tên khí mục tiêu của mô hình.",example="RELATIVE_RESPONSE") String gas,
+            @Schema(description="PROPANE_EQ và CO2_EQ là tên mô hình ước lượng. RELATIVE_RESPONSE là phản hồi tương đối.",example="RELATIVE_RESPONSE") String gas,
             @Schema(description="Vòng đời hiệu chuẩn R0. READY (legacy) = CALIBRATED + measurement READY.",
                     allowableValues={"READY","CALIBRATED","UNCALIBRATED","WARMING_UP","INVALID","MISSING_HARDWARE_CONFIG","INVALID_ADC","OUT_OF_RANGE","BELOW_RANGE"},example="UNCALIBRATED") String calibrationStatus,
-            @Schema(description="Trường tương thích với Robot phiên bản cũ. Telemetry phản hồi tương đối trả null.",nullable=true) BigDecimal ppm,
+            @Schema(description="ppm ước lượng do robot tính. Null khi chưa có phép quy đổi hợp lệ.",nullable=true) BigDecimal ppm,
             @Schema(description="Điện trở cảm biến Rs (ohm) nếu Robot gửi.",nullable=true) BigDecimal rsOhm,
             @Schema(description="Tỷ lệ Rs/R0 nếu Robot gửi.",nullable=true) BigDecimal rsOverR0,
             @Schema(description="READY = trong dải; BELOW_RANGE/OUT_OF_RANGE = ngoại suy (độ tin cậy thấp). Null trên Robot cũ.",nullable=true,
@@ -332,7 +332,7 @@ public class RobotTelemetryService {
         var mq2 = rawGasReading("SMOKE", view.mq2RawAdc(), online, sampledAt);
         var mq135 = rawGasReading("AIR_QUALITY", view.mq135RawAdc(), online, sampledAt);
         return List.of(mq2, mq135, reading(view.temperatureC(), sampledAt), reading(view.humidityPct(), sampledAt),
-                ppmReading("LPG_PPM", "LPG", mq2, view.mq2(), ppmFresh),
+                ppmReading("LPG_PPM", "PROPANE_EQ", mq2, view.mq2(), ppmFresh),
                 ppmReading("AIR_QUALITY_PPM", "CO2_EQ", mq135, view.mq135(), ppmFresh));
     }
 
@@ -353,8 +353,9 @@ public class RobotTelemetryService {
         boolean verified = ppmFresh && raw.live() && estimate != null && model.equals(estimate.gas())
                 && "CALIBRATED".equals(estimate.calibrationStatus()) && "READY".equals(estimate.measurementStatus())
                 && estimate.ppm() != null && estimate.rsOverR0() != null
-                && estimate.ppm().compareTo(BigDecimal.valueOf("LPG".equals(model) ? 200 : 10)) >= 0
-                && estimate.ppm().compareTo(BigDecimal.valueOf(10000)) <= 0;
+                && estimate.ppm().signum() > 0
+                && (!"PROPANE_EQ".equals(model) || (estimate.ppm().compareTo(BigDecimal.valueOf(300)) >= 0
+                && estimate.ppm().compareTo(BigDecimal.valueOf(10000)) <= 0));
         String status = verified ? LIVE : (STALE.equals(raw.status()) ? STALE : UNAVAILABLE);
         return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(
                 metric, status, verified ? estimate.ppm() : null, ppmFresh ? raw.sampledAt() : null);
