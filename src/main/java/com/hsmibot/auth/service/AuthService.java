@@ -200,7 +200,13 @@ public class AuthService {
         if (!passwordMatches(request.currentPassword(), account.getPasswordHash())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "CURRENT_PASSWORD_INCORRECT", "Mật khẩu hiện tại không đúng.");
         }
-        account.setPasswordHash(passwords.encode(request.newPassword()));
+        resetVerifiedPassword(account, request.newPassword());
+    }
+
+    // Caller holds the account row lock and verified the password or the recovery OTP.
+    void resetVerifiedPassword(Account account, String newPassword) {
+        Long id = account.getAccountId();
+        account.setPasswordHash(passwords.encode(newPassword));
         account.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
         accounts.saveAndFlush(account);
         refreshTokens.revokeAccount(id, clock.instant());

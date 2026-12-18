@@ -83,6 +83,7 @@ class OpenApiIntegrationTest {
                 assertThat(operation.path("tags").isEmpty()).isFalse();
                 boolean publicEndpoint = java.util.Set.of("/api/auth/register", "/api/auth/login",
                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/google", "/api/auth/email/otp/request", "/api/auth/email/verify",
+                    "/api/auth/email/password/request", "/api/auth/email/password/reset",
                     "/api/accounts/avatars/{fileKey}").contains(entry.getKey());
                 boolean gatewayEndpoint = entry.getKey().startsWith("/api/gateway/");
                 if (gatewayEndpoint && (entry.getKey().contains("/configuration-sync/") || entry.getKey().contains("/mapping/")))

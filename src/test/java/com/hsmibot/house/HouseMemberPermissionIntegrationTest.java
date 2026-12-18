@@ -72,6 +72,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class HouseMemberPermissionIntegrationTest {
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    org.springframework.messaging.simp.SimpMessagingTemplate broker;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
     @Autowired JwtService jwt;
@@ -267,6 +269,14 @@ class HouseMemberPermissionIntegrationTest {
                                 "\"workflowManageEnabled\":false,\"revision\":0}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("POLICY_REVISION_CONFLICT"));
+
+        // The committed update is announced once. Rejected changes emit nothing.
+        var event = org.mockito.ArgumentCaptor.forClass(com.hsmibot.realtime.RealtimeEvent.class);
+        org.mockito.Mockito.verify(broker).convertAndSend(
+                org.mockito.ArgumentMatchers.eq("/topic/houses/" + houseId + "/members"), event.capture());
+        assertThat(event.getValue().eventType()).isEqualTo("permissions.changed");
+        assertThat(event.getValue().houseId()).isEqualTo(houseId);
+        assertThat(event.getValue().data()).isEmpty();
 
         // Member inspects own effective permissions
         mvc.perform(get("/api/houses/{houseId}/member-permissions/me", houseId).header("Authorization", memberAToken))
