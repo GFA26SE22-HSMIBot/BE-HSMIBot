@@ -72,10 +72,10 @@ public class RobotTelemetryService {
             @Schema(description="Metric tương ứng trong sensor_threshold.",allowableValues={"SMOKE","AIR_QUALITY","TEMPERATURE","HUMIDITY"},example="SMOKE") String metric,
             @Schema(description="Tuổi hiệu dụng (ms) = thời gian Backend giữ mẫu + ageMs robot báo; null khi UNAVAILABLE.",example="1420",nullable=true) Long ageMs) {}
     @Schema(name="RobotGasEstimate") public record GasEstimate(
-            @Schema(description="RELATIVE_RESPONSE là phản hồi tương đối. Robot phiên bản cũ có thể gửi tên khí mục tiêu của mô hình.",example="RELATIVE_RESPONSE") String gas,
+            @Schema(description="PROPANE_EQ và CO2_EQ là tên mô hình ước lượng. RELATIVE_RESPONSE là phản hồi tương đối.",example="RELATIVE_RESPONSE") String gas,
             @Schema(description="Vòng đời hiệu chuẩn R0. READY (legacy) = CALIBRATED + measurement READY.",
                     allowableValues={"READY","CALIBRATED","UNCALIBRATED","WARMING_UP","INVALID","MISSING_HARDWARE_CONFIG","INVALID_ADC","OUT_OF_RANGE","BELOW_RANGE"},example="UNCALIBRATED") String calibrationStatus,
-            @Schema(description="Trường tương thích với Robot phiên bản cũ. Telemetry phản hồi tương đối trả null.",nullable=true) BigDecimal ppm,
+            @Schema(description="ppm ước lượng do robot tính. Null khi chưa có phép quy đổi hợp lệ.",nullable=true) BigDecimal ppm,
             @Schema(description="Điện trở cảm biến Rs (ohm) nếu Robot gửi.",nullable=true) BigDecimal rsOhm,
             @Schema(description="Tỷ lệ Rs/R0 nếu Robot gửi.",nullable=true) BigDecimal rsOverR0,
             @Schema(description="READY = trong dải; BELOW_RANGE/OUT_OF_RANGE = ngoại suy (độ tin cậy thấp). Null trên Robot cũ.",nullable=true,
@@ -186,8 +186,6 @@ public class RobotTelemetryService {
     private final Map<Long, ZoneReading> zonePositions = new ConcurrentHashMap<>();
     private final Map<Long, Long> locationEpochs = new ConcurrentHashMap<>();
     private final Map<Long, Long> processedLocationEpochs = new java.util.HashMap<>();
-    // Owned by the telemetry worker. Empty records a successfully cleared current_zone_id.
-    private final Map<Long, java.util.Optional<Long>> persistedZones = new java.util.HashMap<>();
     /** Published from the telemetry worker (never the MQTT callback thread) for every accepted sample with a non-null mode. */
     public record ModeObserved(Long robotId, Mode mode) {}
     /** Robots whose telemetry has carried the optional environment field at least once. */
@@ -251,6 +249,7 @@ public class RobotTelemetryService {
             Instant boundary = snapshot.sentAt().isBefore(snapshot.receivedAt())
                     ? snapshot.sentAt() : snapshot.receivedAt();
             poseHistory.invalidate(robotId, boundary);
+            zoneResolver.invalidateHistory(robotId, boundary);
             zonePositions.remove(robotId);
         }
         // Alert location reads this in-memory history even when the I/O worker is backlogged.
@@ -323,7 +322,7 @@ public class RobotTelemetryService {
             boolean ppmFresh = sampledAt != null && !sampledAt.isBefore(now.minusSeconds(environment.getStaleSeconds()))
                     && !sampledAt.isAfter(now.plusSeconds(environment.getStaleSeconds()));
             monitoring.evaluate(robotId,
-                    environmentReadings(sample, view.online(), newPacket && ppmFresh ? sampledAt : null, ppmFresh), now);
+                    environmentReadings(sample, view.online(), ppmFresh ? sampledAt : null, newPacket && ppmFresh), now);
         } catch (RuntimeException e) {
             log.warn("Environment monitoring deferred ({})", e.getClass().getSimpleName());
         }
@@ -332,8 +331,8 @@ public class RobotTelemetryService {
             Environment view, boolean online, Instant sampledAt, boolean ppmFresh) {
         var mq2 = rawGasReading("SMOKE", view.mq2RawAdc(), online, sampledAt);
         var mq135 = rawGasReading("AIR_QUALITY", view.mq135RawAdc(), online, sampledAt);
-        return List.of(mq2, mq135, reading(view.temperatureC()), reading(view.humidityPct()),
-                ppmReading("LPG_PPM", "LPG", mq2, view.mq2(), ppmFresh),
+        return List.of(mq2, mq135, reading(view.temperatureC(), sampledAt), reading(view.humidityPct(), sampledAt),
+                ppmReading("LPG_PPM", "PROPANE_EQ", mq2, view.mq2(), ppmFresh),
                 ppmReading("AIR_QUALITY_PPM", "CO2_EQ", mq135, view.mq135(), ppmFresh));
     }
 
@@ -354,14 +353,15 @@ public class RobotTelemetryService {
         boolean verified = ppmFresh && raw.live() && estimate != null && model.equals(estimate.gas())
                 && "CALIBRATED".equals(estimate.calibrationStatus()) && "READY".equals(estimate.measurementStatus())
                 && estimate.ppm() != null && estimate.rsOverR0() != null
-                && estimate.ppm().compareTo(BigDecimal.valueOf("LPG".equals(model) ? 200 : 10)) >= 0
-                && estimate.ppm().compareTo(BigDecimal.valueOf(10000)) <= 0;
+                && estimate.ppm().signum() > 0
+                && (!"PROPANE_EQ".equals(model) || (estimate.ppm().compareTo(BigDecimal.valueOf(300)) >= 0
+                && estimate.ppm().compareTo(BigDecimal.valueOf(10000)) <= 0));
         String status = verified ? LIVE : (STALE.equals(raw.status()) ? STALE : UNAVAILABLE);
         return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(
-                metric, status, verified ? estimate.ppm() : null, raw.sampledAt());
+                metric, status, verified ? estimate.ppm() : null, ppmFresh ? raw.sampledAt() : null);
     }
-    private static com.hsmibot.environment.service.EnvironmentMonitoringService.Reading reading(Reading r) {
-        return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(r.metric(), r.status(), r.value());
+    private static com.hsmibot.environment.service.EnvironmentMonitoringService.Reading reading(Reading r, Instant sampledAt) {
+        return new com.hsmibot.environment.service.EnvironmentMonitoringService.Reading(r.metric(), r.status(), r.value(), sampledAt);
     }
     private static String tuple(Environment e) {
         return e.mq2RawAdc().status() + "/" + e.mq135RawAdc().status() + "/"
@@ -426,7 +426,6 @@ public class RobotTelemetryService {
                 if (snapshot != null && houseId != null)
                     realtime.robot(houseId, view(robotId, snapshot, online(snapshot)), "robot.position.updated");
             }
-            persistZone(robotId, position);
             environmentSweep(robotId);
         });
     }
@@ -463,10 +462,7 @@ public class RobotTelemetryService {
     private void trackZone(Long robotId, Long houseId, Snapshot snapshot, PoseSample pose, long epoch) {
         if (epoch != locationEpochs.getOrDefault(robotId, 0L)) return;
         if (!Objects.equals(processedLocationEpochs.put(robotId, epoch), epoch)) zoneResolver.resetTracking(robotId);
-        if (!localizationReady(snapshot)) {
-            persistZone(robotId, null);
-            return;
-        }
+        if (!localizationReady(snapshot)) return;
         if (pose != null && freshLocation(pose.at())) {
             try {
                 var position = zoneResolver.track(robotId, houseId, pose);
@@ -480,26 +476,12 @@ public class RobotTelemetryService {
                 log.warn("Robot zone resolution deferred ({})", e.getClass().getSimpleName());
             }
         }
-        persistZone(robotId, recentZonePosition(robotId));
     }
 
     private ZonePosition recentZonePosition(Long robotId) {
         var reading = zonePositions.get(robotId);
         return reading != null && reading.epoch() == locationEpochs.getOrDefault(robotId, 0L)
                 && freshLocation(reading.position().at()) ? reading.position() : null;
-    }
-
-    private void persistZone(Long robotId, ZonePosition position) {
-        Long zoneId = position == null ? null : position.zoneId();
-        var value = java.util.Optional.ofNullable(zoneId);
-        if (value.equals(persistedZones.get(robotId))) return;
-        try {
-            if (zoneId == null) robots.clearCurrentZone(robotId);
-            else robots.setCurrentZone(robotId, zoneId, position.mapId());
-            persistedZones.put(robotId, value);
-        } catch (RuntimeException e) {
-            log.warn("Robot zone persistence deferred ({})", e.getClass().getSimpleName());
-        }
     }
 
     private CurrentZone currentZone(Long robotId, Snapshot snapshot, boolean online) {
@@ -531,8 +513,8 @@ public class RobotTelemetryService {
         try {
             var s = latest.get(robotId);
             if (s != null && !s.receivedAt().isBefore(cutoff)) { offline.remove(robotId); return; }
-            persistZone(robotId, null);
             tx.executeWithoutResult(status -> robots.findById(robotId).ifPresent(robot -> {
+                robot.setCurrentZoneId(null);
                 if (robot.getHouse() != null) houses.put(robotId, robot.getHouse().getHouseId());
                 var seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
                 if ("ONLINE".equals(robot.getStatus()) && (seen == null || seen.isBefore(cutoff) || s != null)) robot.setStatus("OFFLINE");
@@ -545,6 +527,7 @@ public class RobotTelemetryService {
     }
 
     private void apply(Robot robot, Snapshot s) {
+        robot.setCurrentZoneId(null); // Legacy field. The live zone is kept in memory.
         robot.setLastSeenAt(LocalDateTime.ofInstant(s.receivedAt(), ZoneOffset.UTC));
         // Only the availability states owned by telemetry are replaced; other operator states remain.
         if (robot.getStatus() == null || Set.of("ONLINE", "OFFLINE").contains(robot.getStatus())) robot.setStatus("ONLINE");

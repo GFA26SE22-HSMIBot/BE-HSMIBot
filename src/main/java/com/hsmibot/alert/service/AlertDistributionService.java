@@ -1,6 +1,7 @@
 package com.hsmibot.alert.service;
 
 import com.hsmibot.alert.api.AlertDispatchResponse;
+import com.hsmibot.alert.engine.AlertLocationResolver;
 import com.hsmibot.alert.entity.*;
 import com.hsmibot.alert.repository.*;
 import com.hsmibot.common.api.ApiException;
@@ -14,9 +15,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 
 
 @Service
@@ -33,6 +37,7 @@ public class AlertDistributionService {
 
     private final Duration cooldown;
     private final com.hsmibot.realtime.HouseRealtimePublisher realtime;
+    private final AlertLocationResolver locations;
 
     @Autowired
     public AlertDistributionService(AlertRepository alerts, AlertRecipientRepository recipients,
@@ -43,12 +48,14 @@ public class AlertDistributionService {
                                     AlertEvidenceRepository evidenceRepo,
                                     MediaRepository mediaRepo,
                                     org.springframework.jdbc.core.JdbcTemplate jdbc,
+                                    @Lazy AlertLocationResolver locations,
                                     @Value("${app.alert.cooldown:PT5M}") Duration cooldown) {
         this.alerts = alerts; this.recipients = recipients; this.members = members; this.events = events; this.access = access; this.policies = policies;
         this.realtime = realtime;
         this.evidenceRepo = evidenceRepo;
         this.mediaRepo = mediaRepo;
         this.jdbc = jdbc;
+        this.locations = locations;
         this.cooldown = cooldown == null || cooldown.isNegative() ? Duration.ZERO : cooldown;
     }
 
@@ -82,11 +89,13 @@ public class AlertDistributionService {
             return result(existing.get(), house.getHouseId(), true, false);
 
         Alert alert = new Alert();
-        alert.setMissionEvent(event); alert.setZone(event.getDetectedZone());
+        alert.setMissionEvent(event);
         alert.setAlertType(event.getEventType()); alert.setSeverity(event.getSeverity());
         alert.setTitle(event.getTitle()); alert.setMessage(event.getDescription()); alert.setSource(event.getSource());
         alert.setStatus("OPEN"); alert.setCreatedAt(LocalDateTime.now()); alert.setHouse(house); alert.setDedupeKey("mission-event:" + missionEventId);
         alert.setCooldownKey(cooldownKey(event.getEventType(), event.getSeverity(), house.getHouseId())); alert.setCooldownUntil(LocalDateTime.now().plus(cooldown));
+        var occurredAt = event.getOccurredAt() == null ? Instant.now() : event.getOccurredAt().toInstant(ZoneOffset.UTC);
+        locations.initialize(alert, house.getHouseId(), event.getMission().getRobot().getRobotId(), occurredAt, event.getMission());
         alerts.save(alert);
         linkEvidence(alert, mediaIds, true);
 
@@ -145,7 +154,7 @@ public class AlertDistributionService {
             String severity, String title, String message, String dedupeKey, String cooldownKey,
             LocalDateTime cooldownUntil) {
         return distributeEnvironmentAlert(robot, type, severity, title, message, dedupeKey, cooldownKey,
-                LocalDateTime.now(), cooldownUntil, List.of());
+                LocalDateTime.now(ZoneOffset.UTC), cooldownUntil, List.of());
     }
 
     @Transactional
@@ -153,7 +162,7 @@ public class AlertDistributionService {
             String severity, String title, String message, String dedupeKey, String cooldownKey,
             LocalDateTime cooldownUntil, List<Long> mediaIds) {
         return distributeEnvironmentAlert(robot, type, severity, title, message, dedupeKey, cooldownKey,
-                LocalDateTime.now(), cooldownUntil, mediaIds);
+                LocalDateTime.now(ZoneOffset.UTC), cooldownUntil, mediaIds);
     }
 
     @Transactional
@@ -170,7 +179,16 @@ public class AlertDistributionService {
             String severity, String title, String message, String dedupeKey, String cooldownKey,
             LocalDateTime now, LocalDateTime cooldownUntil, List<Long> mediaIds) {
         return distributeEnvironmentAlert(robot, type, severity, title, message, dedupeKey, cooldownKey,
-                now, cooldownUntil, mediaIds, alert -> {});
+                now, cooldownUntil, mediaIds, now.toInstant(ZoneOffset.UTC));
+    }
+
+    @Transactional
+    public AlertDispatchResponse distributeEnvironmentAlert(com.hsmibot.robot.entity.Robot robot, String type,
+            String severity, String title, String message, String dedupeKey, String cooldownKey,
+            LocalDateTime now, LocalDateTime cooldownUntil, List<Long> mediaIds, Instant observedAt) {
+        return distributeEnvironmentAlert(robot, type, severity, title, message, dedupeKey, cooldownKey,
+                now, cooldownUntil, mediaIds,
+                alert -> locations.initialize(alert, robot.getHouse().getHouseId(), robot.getRobotId(), observedAt, null));
     }
 
     @Transactional
@@ -305,6 +323,7 @@ public class AlertDistributionService {
             if (a.isHasAiFire() || a.isHasSmoke() || a.isHasTemperature()) return;
             a.setStatus("RESOLVED"); a.setResolvedAt(resolvedAt);
             if ("GAS".equals(a.getAlertType()) || "AIR_QUALITY".equals(a.getAlertType())
+                    || "GAS_LEAK_SUSPECTED".equals(a.getAlertType()) || "AIR_QUALITY_WARNING".equals(a.getAlertType())
                     || "ENVIRONMENT_SENSOR_SATURATED".equals(a.getAlertType())) {
                 realtime.alertUpdated(a, a.getHouse().getHouseId(), a.getSeverity(), a.getSeverity(), "RESOLVED");
             }

@@ -610,24 +610,24 @@ class Fr37SafetyAlertFunctionalTest extends BaseFunctionalTest {
         var house = createHouse(owner, "Debounce House");
         var robot = createRobot(house, "DebounceBot");
 
-        putJsonAs(owner.getAccountId(), "/api/houses/" + house.getHouseId() + "/sensor-thresholds/SMOKE",
-                Map.of("warningThreshold", 300, "criticalThreshold", 600, "unit", "ADC_COUNT", "enabled", true))
+        putJsonAs(owner.getAccountId(), "/api/houses/" + house.getHouseId() + "/sensor-thresholds/HUMIDITY",
+                Map.of("warningThreshold", 30, "criticalThreshold", 60, "unit", "PERCENT", "enabled", true))
                 .andExpect(status().isOk());
 
         Instant t0 = Instant.parse("2026-12-01T10:00:00Z");
         envService.evaluate(robot.getRobotId(),
-                List.of(new EnvironmentMonitoringService.Reading("SMOKE", "LIVE", BigDecimal.valueOf(650))), t0);
+                List.of(new EnvironmentMonitoringService.Reading("HUMIDITY", "LIVE", BigDecimal.valueOf(65))), t0);
 
         EnvironmentEpisode ep = episodeRepo.findByHouseHouseIdAndRobotRobotIdAndMetricAndAnomalyType(
-                house.getHouseId(), robot.getRobotId(), "SMOKE", "SMOKE_DETECTED").orElseThrow();
+                house.getHouseId(), robot.getRobotId(), "HUMIDITY", "HUMIDITY_HIGH").orElseThrow();
         assertThat(ep.getState()).isEqualTo(EnvironmentEpisode.PENDING);
 
         envService.evaluate(robot.getRobotId(),
-                List.of(new EnvironmentMonitoringService.Reading("SMOKE", "LIVE", BigDecimal.valueOf(660))),
+                List.of(new EnvironmentMonitoringService.Reading("HUMIDITY", "LIVE", BigDecimal.valueOf(66))),
                 t0.plus(envSettings.getDebounce()).plusSeconds(1));
 
         ep = episodeRepo.findByHouseHouseIdAndRobotRobotIdAndMetricAndAnomalyType(
-                house.getHouseId(), robot.getRobotId(), "SMOKE", "SMOKE_DETECTED").orElseThrow();
+                house.getHouseId(), robot.getRobotId(), "HUMIDITY", "HUMIDITY_HIGH").orElseThrow();
         assertThat(ep.getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
 
         performAs(owner.getAccountId(), get("/api/alerts/unread-count"))
@@ -642,36 +642,36 @@ class Fr37SafetyAlertFunctionalTest extends BaseFunctionalTest {
         var house = createHouse(owner, "Recovery House");
         var robot = createRobot(house, "RecoveryBot");
 
-        putJsonAs(owner.getAccountId(), "/api/houses/" + house.getHouseId() + "/sensor-thresholds/SMOKE",
-                Map.of("warningThreshold", 300, "criticalThreshold", 600, "unit", "ADC_COUNT", "enabled", true))
+        putJsonAs(owner.getAccountId(), "/api/houses/" + house.getHouseId() + "/sensor-thresholds/HUMIDITY",
+                Map.of("warningThreshold", 30, "criticalThreshold", 60, "unit", "PERCENT", "enabled", true))
                 .andExpect(status().isOk());
 
         Instant t0 = Instant.parse("2026-12-01T11:00:00Z");
         envService.evaluate(robot.getRobotId(),
-                List.of(new EnvironmentMonitoringService.Reading("SMOKE", "LIVE", BigDecimal.valueOf(500))), t0);
+                List.of(new EnvironmentMonitoringService.Reading("HUMIDITY", "LIVE", BigDecimal.valueOf(50))), t0);
         envService.evaluate(robot.getRobotId(),
-                List.of(new EnvironmentMonitoringService.Reading("SMOKE", "STALE", null)), t0.plusSeconds(2));
+                List.of(new EnvironmentMonitoringService.Reading("HUMIDITY", "STALE", null)), t0.plusSeconds(2));
 
         var afterStale = episodeRepo.findByHouseHouseIdAndRobotRobotIdAndMetricAndAnomalyType(
-                house.getHouseId(), robot.getRobotId(), "SMOKE", "SMOKE_DETECTED").orElseThrow();
+                house.getHouseId(), robot.getRobotId(), "HUMIDITY", "HUMIDITY_HIGH").orElseThrow();
         assertThat(afterStale.getState()).isEqualTo(EnvironmentEpisode.NORMAL);
 
         Instant t1 = t0.plusSeconds(20);
         envService.evaluate(robot.getRobotId(),
-                List.of(new EnvironmentMonitoringService.Reading("SMOKE", "LIVE", BigDecimal.valueOf(500))), t1);
+                List.of(new EnvironmentMonitoringService.Reading("HUMIDITY", "LIVE", BigDecimal.valueOf(50))), t1);
         envService.evaluate(robot.getRobotId(),
-                List.of(new EnvironmentMonitoringService.Reading("SMOKE", "LIVE", BigDecimal.valueOf(500))),
+                List.of(new EnvironmentMonitoringService.Reading("HUMIDITY", "LIVE", BigDecimal.valueOf(50))),
                 t1.plus(envSettings.getDebounce()).plusSeconds(1));
 
         Instant tRecStart = t1.plus(envSettings.getDebounce()).plusSeconds(2);
         envService.evaluate(robot.getRobotId(),
-                List.of(new EnvironmentMonitoringService.Reading("SMOKE", "LIVE", BigDecimal.valueOf(120))), tRecStart);
+                List.of(new EnvironmentMonitoringService.Reading("HUMIDITY", "LIVE", BigDecimal.valueOf(12))), tRecStart);
         envService.evaluate(robot.getRobotId(),
-                List.of(new EnvironmentMonitoringService.Reading("SMOKE", "LIVE", BigDecimal.valueOf(110))),
+                List.of(new EnvironmentMonitoringService.Reading("HUMIDITY", "LIVE", BigDecimal.valueOf(11))),
                 tRecStart.plus(envSettings.getRecovery()).plusSeconds(1));
 
         var recovered = episodeRepo.findByHouseHouseIdAndRobotRobotIdAndMetricAndAnomalyType(
-                house.getHouseId(), robot.getRobotId(), "SMOKE", "SMOKE_DETECTED").orElseThrow();
+                house.getHouseId(), robot.getRobotId(), "HUMIDITY", "HUMIDITY_HIGH").orElseThrow();
         assertThat(recovered.getState()).isEqualTo(EnvironmentEpisode.RECOVERED);
     }
 

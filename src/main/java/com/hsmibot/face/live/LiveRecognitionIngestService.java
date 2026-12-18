@@ -349,8 +349,9 @@ public class LiveRecognitionIngestService {
                             "Phát hiện người lạ",
                             "Camera robot nhận diện khuôn mặt chưa có trong gallery.",
                             dedupe, cooldownKey,
+                            LocalDateTime.now(ZoneOffset.UTC),
                             LocalDateTime.ofInstant(Instant.now().plus(cooldown), ZoneOffset.UTC),
-                            evidenceMediaId != null ? List.of(evidenceMediaId) : List.of()));
+                            evidenceMediaId != null ? List.of(evidenceMediaId) : List.of(), observedAt));
                     if (dispatch != null) {
                         alertId = dispatch.alertId();
                         event.setAlertId(alertId);
@@ -453,8 +454,8 @@ public class LiveRecognitionIngestService {
             } else {
                 var dispatch = alertTransaction.execute(tx -> alerts.distributeEnvironmentAlert(robot, "UNKNOWN_PERSON", "HIGH",
                         "Phát hiện người lạ", "Camera robot nhận diện khuôn mặt chưa có trong gallery.", dedupe, cooldownKey,
-                        LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),
-                        event.getMediaId() == null ? List.of() : List.of(event.getMediaId())));
+                        LocalDateTime.now(ZoneOffset.UTC), LocalDateTime.now(ZoneOffset.UTC).plus(cooldown),
+                        event.getMediaId() == null ? List.of() : List.of(event.getMediaId()), observedAt));
                 if (dispatch != null) {
                     event.setAlertId(dispatch.alertId());
                     events.save(event);

@@ -46,7 +46,8 @@ class AlertLocationCoordinatorTest {
         var recipient = new AlertRecipient();
         when(recipients.findByAlertAlertId(1L)).thenReturn(List.of(recipient));
 
-        when(resolver.fromTelemetry(10L, 1L, alert.getObservationTimestamp(), true))
+        when(resolver.retention(null)).thenReturn(java.time.Duration.ofSeconds(60));
+        when(resolver.retry(alert, 10L, alert.getObservationTimestamp()))
                 .thenReturn(LocationResolution.unknown(null));
         service.enrichPendingAlerts();
         assertThat(alert.getLocationStatus()).isEqualTo("PENDING");
@@ -57,7 +58,7 @@ class AlertLocationCoordinatorTest {
         var zone = new Zone();
         zone.setZoneId(29L);
         zone.setZoneName("Kitchen");
-        when(resolver.fromTelemetry(10L, 1L, at, true))
+        when(resolver.retry(alert, 10L, at))
                 .thenReturn(new LocationResolution(20L, "1", zone, "Kitchen", null, null, null,
                         pose.at(), "RESOLVED", "POSE_ZONE", "fire:10:1:zone:29"));
 
@@ -75,15 +76,22 @@ class AlertLocationCoordinatorTest {
     @Test
     void missingPoseExpiresWhenCaptureLeavesHistory() {
         var alert = alert(NOW.minusSeconds(61));
+        when(resolver.retention(null)).thenReturn(java.time.Duration.ofSeconds(60));
         service.enrichPendingAlerts();
         assertThat(alert.getLocationStatus()).isEqualTo("UNKNOWN");
-        verifyNoInteractions(resolver, operations, recipients);
+        verifyNoInteractions(operations, recipients);
     }
 
     @Test
     void idleAlertWaitsForScanInsteadOfUsingTheOldAmclPose() {
         var alert = alert(NOW.minusSeconds(16));
         alert.setLocationSource(AlertLocationResolver.IDLE_SCAN_PENDING);
+        var second = alert(NOW.minusSeconds(2));
+        second.setAlertId(2L);
+        second.setLocationSource(AlertLocationResolver.IDLE_SCAN_PENDING);
+        when(alerts.findByLocationStatusOrderByObservationTimestampAscAlertIdAsc(eq("PENDING"), any()))
+                .thenReturn(List.of(alert))
+                .thenReturn(List.of(alert, second));
         var map = new RobotMap();
         map.setMapId(20L);
         map.setStatus("READY");
@@ -114,6 +122,7 @@ class AlertLocationCoordinatorTest {
 
         assertThat(alert.getLocationSource()).isEqualTo("SCAN_MATCHING");
         assertThat(alert.getZoneNameSnapshot()).isEqualTo("Kitchen");
+        assertThat(second.getZoneNameSnapshot()).isEqualTo("Kitchen");
         verifyNoInteractions(resolver);
         verify(operations).locateAlert(anyLong(), anyLong(), any());
         verify(realtime).alertUpdated(alert, 10L, "CRITICAL", "CRITICAL", "LOCATION");

@@ -8,6 +8,8 @@ import com.hsmibot.alert.repository.AlertObservationRepository;
 import com.hsmibot.alert.repository.AlertRepository;
 import com.hsmibot.alert.repository.AlertSeverityHistoryRepository;
 import com.hsmibot.alert.service.AlertDistributionService;
+import com.hsmibot.environment.entity.EnvironmentEpisode;
+import com.hsmibot.environment.repository.EnvironmentEpisodeRepository;
 import com.hsmibot.realtime.HouseRealtimePublisher;
 import com.hsmibot.robot.entity.Robot;
 import com.hsmibot.robot.repository.RobotRepository;
@@ -21,6 +23,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Multi-source alert correlator. Backend is the sole severity authority for FIRE_SAFETY /
@@ -38,6 +41,7 @@ public class AlertEngineService {
     private final AlertLocationResolver locationResolver;
     private final RobotRepository robots;
     private final HouseRealtimePublisher realtime;
+    private final EnvironmentEpisodeRepository environmentEpisodes;
     @org.springframework.beans.factory.annotation.Value("${app.fire.live.incident-correlation-window:PT10M}")
     private java.time.Duration liveFireWindow = java.time.Duration.ofMinutes(10);
 
@@ -45,7 +49,7 @@ public class AlertEngineService {
                               AlertObservationRepository observations, AlertSeverityHistoryRepository history,
                               AlertDistributionService distribution, AlertLocationResolver locationResolver,
                               RobotRepository robots,
-                              HouseRealtimePublisher realtime) {
+                              HouseRealtimePublisher realtime, EnvironmentEpisodeRepository environmentEpisodes) {
         this.settings = settings;
         this.alerts = alerts;
         this.observations = observations;
@@ -54,6 +58,7 @@ public class AlertEngineService {
         this.locationResolver = locationResolver;
         this.robots = robots;
         this.realtime = realtime;
+        this.environmentEpisodes = environmentEpisodes;
     }
 
     public boolean enabled() {
@@ -135,6 +140,7 @@ public class AlertEngineService {
         String title = ai ? "Phát hiện dấu hiệu cháy"
                 : (obs.title() != null ? obs.title() : "Cảnh báo cháy / nhiệt");
         String message = buildFireMessage(severity, zonePrefix(location), ai, smoke, temp, obs.message());
+        if (obs.sourceType() == AlertSourceType.AI_FIRE) message += gasContext(obs, location);
         // Keep caller observationKey as Alert.dedupeKey so episode/live resume paths stay compatible.
         String dedupe = obs.observationKey();
         LocalDateTime cooldownUntil = obs.notificationCooldownUntil() == null
@@ -187,9 +193,11 @@ public class AlertEngineService {
             alert.setTitle("Phát hiện dấu hiệu cháy");
         }
         if (escalated) alert.setSeverity(severity);
-        alert.setMessage(buildFireMessage(alert.getSeverity(),
+        String message = buildFireMessage(alert.getSeverity(),
                 zonePrefix(alert.getLocationStatus(), alert.getZoneNameSnapshot()),
-                alert.isHasAiFire(), alert.isHasSmoke(), alert.isHasTemperature(), obs.message()));
+                alert.isHasAiFire(), alert.isHasSmoke(), alert.isHasTemperature(), obs.message());
+        if (obs.sourceType() == AlertSourceType.AI_FIRE) message += gasContext(obs, location);
+        alert.setMessage(message);
         // Keep original location snapshot; do not overwrite first-detection pose.
         alerts.save(alert);
         persistObservation(alert, obs, location);
@@ -308,35 +316,8 @@ public class AlertEngineService {
     }
 
     private void initializeAlert(Alert alert, Robot robot, AlertObservation observation, LocationResolution location) {
-        applyLocation(alert, location, observation);
         alert.setCategory(observation.category().name());
-        alert.setRobotId(robot.getRobotId());
-        if (!"UNKNOWN".equals(location.locationStatus()) || "POSE_OUTSIDE_ZONE".equals(location.locationSource())) return;
-        Instant now = Instant.now();
-        Instant at = observation.observedAt();
-        if (!at.isBefore(now.minus(settings.getPoseHistoryRetention()))
-                && !at.isAfter(now.plus(settings.getMaxPoseInterpolationGap()))) {
-            alert.setLocationStatus("PENDING");
-        }
-    }
-
-    private void applyLocation(Alert alert, LocationResolution location, AlertObservation obs) {
-        if (alert.getFirstDetectedAt() == null) {
-            alert.setFirstDetectedAt(obs.observedAt());
-            alert.setObservationTimestamp(obs.observedAt());
-            alert.setMapId(location.mapId());
-            alert.setMapVersion(location.mapVersion());
-            alert.setZone(location.zone());
-            alert.setZoneNameSnapshot(location.zoneNameSnapshot());
-            alert.setPositionX(location.positionX());
-            alert.setPositionY(location.positionY());
-            alert.setRobotYaw(location.robotYaw());
-            alert.setPoseTimestamp(location.poseTimestamp());
-            alert.setLocationStatus(location.locationStatus());
-            alert.setLocationSource(location.locationSource());
-            alert.setCorrelationKey(location.correlationKey());
-        }
-        alert.setLastDetectedAt(obs.observedAt());
+        locationResolver.initialize(alert, robot.getRobotId(), observation.observedAt(), location);
     }
 
     private void persistObservation(Alert alert, AlertObservation obs, LocationResolution location) {
@@ -382,6 +363,28 @@ public class AlertEngineService {
         return sb.isEmpty() ? "bằng chứng mới" : sb.toString();
     }
 
+    private String gasContext(AlertObservation fire, LocationResolution location) {
+        if (location.zone() == null) return "";
+        Instant after = fire.observedAt().minus(settings.getSensorMaxAge());
+        String evidence = environmentEpisodes.findByHouseHouseIdAndRobotRobotIdOrderByMetric(fire.houseId(), fire.robotId())
+                .stream()
+                .filter(ep -> EnvironmentEpisode.ACTIVE.equals(ep.getState()) && ep.getRecoverySince() == null
+                        && ep.getLastValue() != null && ep.getLastObservedAt() != null)
+                .filter(ep -> "GAS_LEAK_SUSPECTED".equals(ep.getAnomalyType())
+                        || "AIR_QUALITY_WARNING".equals(ep.getAnomalyType()))
+                .filter(ep -> {
+                    Instant sampledAt = ep.getLastObservedAt().toInstant(ZoneOffset.UTC);
+                    if (sampledAt.isBefore(after) || sampledAt.isAfter(fire.observedAt())) return false;
+                    var sensorLocation = locationResolver.atCapture(fire.houseId(), fire.robotId(), sampledAt);
+                    return sensorLocation.zone() != null
+                            && location.zone().getZoneId().equals(sensorLocation.zone().getZoneId());
+                })
+                .map(ep -> ("LPG_PPM".equals(ep.getMetric()) ? "Propane tương đương " : "CO₂ tương đương ")
+                        + ep.getLastValue().stripTrailingZeros().toPlainString() + " ppm")
+                .collect(Collectors.joining(", "));
+        return evidence.isEmpty() ? "" : " Dữ liệu môi trường cùng khu vực: " + evidence + ".";
+    }
+
     private static String buildFireMessage(String severity, String locationPrefix,
                                            boolean ai, boolean smoke, boolean temp, String detail) {
         StringBuilder sb = new StringBuilder(locationPrefix);
@@ -405,7 +408,7 @@ public class AlertEngineService {
         return switch (status == null ? "UNKNOWN" : status) {
             case "ESTIMATED" -> "Khu vực ước tính theo Mission: " + zoneName + ". ";
             case "RESOLVED" -> "Khu vực robot ghi nhận: " + zoneName + ". ";
-            case "UNNAMED" -> "Khu vực robot ghi nhận: khu vực chưa được đặt tên. ";
+            case "UNNAMED", "TRANSITION" -> "";
             default -> "Khu vực robot ghi nhận: chưa xác định. ";
         };
     }

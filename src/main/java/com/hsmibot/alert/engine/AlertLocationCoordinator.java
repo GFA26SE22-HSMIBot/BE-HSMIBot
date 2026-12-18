@@ -77,13 +77,15 @@ public class AlertLocationCoordinator {
             if (needsScan(alert) || !"PENDING".equals(alert.getLocationStatus())) continue;
             Instant at = alert.getObservationTimestamp();
             Long houseId = alert.getHouse().getHouseId();
-            if (at == null || at.isBefore(now.minus(settings.getPoseHistoryRetention()))
+            if (at == null || at.isBefore(now.minus(resolver.retention(alert.getLocationSource())))
                     || at.isAfter(now.plus(settings.getMaxPoseInterpolationGap()))) {
                 expire(alert);
                 continue;
             }
-            var location = resolver.fromTelemetry(houseId, alert.getRobotId(), at, true);
-            if (!"UNKNOWN".equals(location.locationStatus())) update(alert, houseId, location);
+            var location = resolver.retry(alert, houseId, at);
+            if (!"UNKNOWN".equals(location.locationStatus()) || CurrentZoneTracker.SOURCE.equals(location.locationSource())) {
+                update(alert, houseId, location);
+            }
         }
     }
 
@@ -167,23 +169,13 @@ public class AlertLocationCoordinator {
     }
 
     private void update(Alert alert, Long houseId, LocationResolution location) {
-        alert.setMapId(location.mapId());
-        alert.setMapVersion(location.mapVersion());
-        alert.setZone(location.zone());
-        alert.setZoneNameSnapshot(location.zoneNameSnapshot());
-        alert.setPositionX(location.positionX());
-        alert.setPositionY(location.positionY());
-        alert.setRobotYaw(location.robotYaw());
-        alert.setPoseTimestamp(location.poseTimestamp());
-        alert.setLocationStatus(location.locationStatus());
-        alert.setLocationSource(location.locationSource());
-        alert.setCorrelationKey(location.correlationKey());
-
+        AlertLocationResolver.apply(alert, location);
+        String unknownPrefix = AlertEngineService.zonePrefix("UNKNOWN", null);
+        String message = alert.getMessage() == null ? "" : alert.getMessage();
+        if (message.startsWith(unknownPrefix)) alert.setMessage(message.substring(unknownPrefix.length()));
         if ("RESOLVED".equals(location.locationStatus())) {
-            String unknownPrefix = AlertEngineService.zonePrefix("UNKNOWN", null);
-            String message = alert.getMessage() == null ? "" : alert.getMessage();
-            if (message.startsWith(unknownPrefix)) message = message.substring(unknownPrefix.length());
-            alert.setMessage(AlertEngineService.zonePrefix(location.locationStatus(), location.zoneNameSnapshot()) + message);
+            alert.setMessage(AlertEngineService.zonePrefix(location.locationStatus(), location.zoneNameSnapshot())
+                    + (alert.getMessage() == null ? "" : alert.getMessage()));
             var snapshot = AlertLocationSnapshot.from(alert);
             recipients.findByAlertAlertId(alert.getAlertId()).forEach(row -> row.setLocationSnapshot(snapshot));
         }

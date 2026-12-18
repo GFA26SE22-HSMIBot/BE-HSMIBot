@@ -54,11 +54,9 @@ public class EnvironmentMonitoringService {
 
     /** Metric -> the unit its threshold must declare, the hazard direction and the anomaly it raises. */
     private static final Map<String, Metric> METRICS = Map.ofEntries(
-            Map.entry("SMOKE", new Metric("ADC_COUNT", "SMOKE_DETECTED", "Phát hiện khói", "ADC")),
-            Map.entry("AIR_QUALITY", new Metric("ADC_COUNT", "AIR_QUALITY_POOR", "Chất lượng không khí xấu", "ADC")),
             // PPM metrics are separate from ADC: never reuse ADC_COUNT thresholds for ppm values.
-            Map.entry(LPG_PPM, new Metric("PPM", "GAS", "Nồng độ LPG ước tính cao", "ppm")),
-            Map.entry(AIR_QUALITY_PPM, new Metric("PPM", "AIR_QUALITY", "Chỉ số CO₂ tương đương cao", "ppm")),
+            Map.entry(LPG_PPM, new Metric("PPM", "GAS_LEAK_SUSPECTED", "Nghi ngờ rò rỉ khí gas", "ppm")),
+            Map.entry(AIR_QUALITY_PPM, new Metric("PPM", "AIR_QUALITY_WARNING", "Không khí bất thường", "ppm")),
             Map.entry("TEMPERATURE", new Metric("CELSIUS", "TEMPERATURE_HIGH", "Nhiệt độ cao", "°C")),
             Map.entry("HUMIDITY", new Metric("PERCENT", "HUMIDITY_HIGH", "Độ ẩm cao", "%")));
 
@@ -105,28 +103,40 @@ public class EnvironmentMonitoringService {
         var configured = thresholds.findByHouseHouseIdOrderByMetric(houseId).stream()
                 .filter(EnvironmentMonitoringService::enabledThreshold)
                 .collect(Collectors.toMap(SensorThreshold::getMetric, Function.identity()));
-        boolean lpgEnabled = configured.containsKey(LPG_PPM);
-        boolean airPpmEnabled = configured.containsKey(AIR_QUALITY_PPM);
+        String jointContext = jointGasContext(readings, configured);
         for (Reading reading : readings) {
-            Metric metric = METRICS.get(reading.metric());
-            if (metric == null) continue;
+            String key = reading.metric();
             try {
-                String key = reading.metric();
-                switch (key) {
-                    case LPG_PPM, AIR_QUALITY_PPM -> threshold(houseId, reading, metric, robot, now, configured.get(key));
-                    default -> {
-                        boolean ppmSelected = ("SMOKE".equals(key) && lpgEnabled)
-                                || ("AIR_QUALITY".equals(key) && airPpmEnabled);
-                        threshold(houseId, reading, metric, robot, now, ppmSelected ? null
-                                : configured.get(key));
-                        if ("SMOKE".equals(key) || "AIR_QUALITY".equals(key)) saturation(houseId, reading, robot, now);
-                        if (!SATURATED.equals(reading.status())) offline(houseId, reading, robot, now);
-                    }
+                Metric metric = METRICS.get(key);
+                if (metric != null) {
+                    threshold(houseId, reading, metric, robot, now, configured.get(key), jointContext);
+                }
+                // Keep signal diagnostics for both MQ channels, independently of gas estimates.
+                if ("SMOKE".equals(key) || "AIR_QUALITY".equals(key)) {
+                    saturation(houseId, reading, robot, now);
+                    if (!SATURATED.equals(reading.status())) offline(houseId, reading, robot, now);
+                } else if ("TEMPERATURE".equals(key) || "HUMIDITY".equals(key)) {
+                    offline(houseId, reading, robot, now);
                 }
             } catch (RuntimeException e) {
                 log.warn("Environment evaluation skipped for {} ({})", reading.metric(), e.getClass().getSimpleName());
             }
         }
+    }
+
+    private static String jointGasContext(List<Reading> readings, Map<String, SensorThreshold> configured) {
+        Reading lpg = breachedGas(readings, LPG_PPM, configured.get(LPG_PPM));
+        Reading air = breachedGas(readings, AIR_QUALITY_PPM, configured.get(AIR_QUALITY_PPM));
+        if (lpg == null || air == null || !lpg.sampledAt().equals(air.sampledAt())) return "";
+        return "Nguy cơ môi trường bất thường. Propane tương đương " + lpg.value()
+                + " ppm, CO₂ tương đương " + air.value() + " ppm. ";
+    }
+
+    private static Reading breachedGas(List<Reading> readings, String metric, SensorThreshold threshold) {
+        if (threshold == null) return null;
+        return readings.stream().filter(r -> metric.equals(r.metric()) && r.live() && r.sampledAt() != null
+                && r.value() != null && r.value().compareTo(threshold.getWarningValue()) >= 0)
+                .findFirst().orElse(null);
     }
 
     private static boolean enabledThreshold(SensorThreshold threshold) {
@@ -136,7 +146,7 @@ public class EnvironmentMonitoringService {
                 && threshold.getWarningValue().compareTo(threshold.getCriticalValue()) < 0;
     }
 
-    private void threshold(Long houseId, Reading reading, Metric metric, Robot robot, Instant now, SensorThreshold stored) {
+    private void threshold(Long houseId, Reading reading, Metric metric, Robot robot, Instant now, SensorThreshold stored, String jointContext) {
         if (stored == null) return;
         boolean ppm = "PPM".equals(metric.unit());
         boolean usable = reading.live() && reading.value() != null;
@@ -186,7 +196,7 @@ public class EnvironmentMonitoringService {
             episode.setRecoverySince(null); episode.setClosedAt(null); episode.setActivatedAt(null);
             episode.setLastValue(reading.value());
             episode.setSeverity(severity(reading, stored, direction));
-            if (immediate) activate(episode, robot, reading, metric, stored, now);
+            if (immediate) activate(episode, robot, reading, metric, stored, now, jointContext);
             else save(episode, now);
             return;
         }
@@ -199,7 +209,7 @@ public class EnvironmentMonitoringService {
             }
             episode.setSeverity(severity(reading, stored, direction));
             if (immediate) {
-                activate(episode, robot, reading, metric, stored, now);
+                activate(episode, robot, reading, metric, stored, now, jointContext);
                 return;
             }
             // A gap between two valid observations breaks the chain just as a stale sample does.
@@ -211,7 +221,7 @@ public class EnvironmentMonitoringService {
                 return;
             }
             if (instant(episode.getFirstBreachAt()).plus(settings.getDebounce()).isAfter(observed)) { save(episode, now); return; }
-            activate(episode, robot, reading, metric, stored, now);
+            activate(episode, robot, reading, metric, stored, now, jointContext);
             return;
         }
         if (EnvironmentEpisode.ACTIVE.equals(state)) {
@@ -224,14 +234,14 @@ public class EnvironmentMonitoringService {
             }
             if (breach || !cleared) {
                 episode.setRecoverySince(null);
-                // Even while the episode notification cooldown is active, feed smoke/temperature into
+                // Even while the episode notification cooldown is active, feed temperature into
                 // the Alert Engine so an OPEN FIRE_SAFETY incident can escalate (TC52).
                 AlertEngineService eng = engine();
                 if (breach && ppm && eng != null && episode.getAlertId() != null) {
                     eng.updateGasAlert(episode.getAlertId(), observation(robot, reading, metric, stored, episode,
-                            ppmMessage(reading, metric, stored, severity), dedupeKey(episode) + ":" + observed, observed, severity));
+                            jointContext + ppmMessage(reading, metric, stored), dedupeKey(episode) + ":" + observed, observed, severity));
                 } else if (breach && eng != null && eng.enabled()
-                        && ("SMOKE".equals(reading.metric()) || "TEMPERATURE".equals(reading.metric()))) {
+                        && "TEMPERATURE".equals(reading.metric())) {
                     feedActiveSensorEvidence(robot, reading, metric, stored, episode, now);
                 }
                 save(episode, now);
@@ -251,7 +261,7 @@ public class EnvironmentMonitoringService {
     }
 
     private void activate(EnvironmentEpisode episode, Robot robot, Reading reading, Metric metric,
-                          SensorThreshold stored, Instant now) {
+                          SensorThreshold stored, Instant now, String jointContext) {
         episode.setState(EnvironmentEpisode.ACTIVE);
         episode.setActivatedAt(stamp(now));
         episode.setRecoverySince(null);
@@ -260,7 +270,7 @@ public class EnvironmentMonitoringService {
                 && instant(episode.getLastNotifiedAt()).plus(settings.getCooldown()).isAfter(now);
         if ("PPM".equals(metric.unit())) episode.setAlertId(null);
         if (!cooled) {
-            String message = "PPM".equals(metric.unit()) ? ppmMessage(reading, metric, stored, episode.getSeverity())
+            String message = "PPM".equals(metric.unit()) ? jointContext + ppmMessage(reading, metric, stored)
                     : metric.title() + ": " + reading.value() + " " + metric.display()
                     + " vượt ngưỡng " + stored.getWarningValue() + " " + metric.display()
                     + " liên tục quá " + settings.getDebounce().toSeconds() + " giây.";
@@ -272,12 +282,8 @@ public class EnvironmentMonitoringService {
         save(episode, now);
     }
 
-    private static String ppmMessage(Reading reading, Metric metric, SensorThreshold stored, String severity) {
-        return metric.title() + ": " + reading.value() + " ppm, ngưỡng " + breachedThreshold(stored, severity) + " ppm.";
-    }
-
-    private static BigDecimal breachedThreshold(SensorThreshold threshold, String severity) {
-        return "WARNING".equals(severity) ? threshold.getWarningValue() : threshold.getCriticalValue();
+    private static String ppmMessage(Reading reading, Metric metric, SensorThreshold stored) {
+        return metric.title() + ": " + reading.value() + " ppm, ngưỡng " + stored.getWarningValue() + " ppm.";
     }
 
     private Long dispatchSensorAlert(Robot robot, Reading reading, Metric metric, SensorThreshold stored,
@@ -291,7 +297,8 @@ public class EnvironmentMonitoringService {
         }
         var dispatch = alerts.distributeEnvironmentAlert(robot, metric.anomaly(), episode.getSeverity(),
                 metric.title(), message, dedupeKey(episode), cooldownKey(episode),
-                stamp(now), stamp(now.plus(settings.getCooldown())));
+                stamp(now), stamp(now.plus(settings.getCooldown())), List.of(),
+                reading.sampledAt() == null ? now : reading.sampledAt());
         return dispatch.alertId();
     }
 
@@ -320,7 +327,8 @@ public class EnvironmentMonitoringService {
      */
     private Long feedEngine(AlertEngineService eng, Robot robot, Reading reading, Metric metric, SensorThreshold stored,
                             EnvironmentEpisode episode, String message, String observationKey) {
-        Instant observedAt = "PPM".equals(metric.unit()) ? reading.sampledAt() : Instant.now();
+        Instant observedAt = reading.sampledAt() != null || "PPM".equals(metric.unit())
+                ? reading.sampledAt() : Instant.now();
         return eng.accept(observation(robot, reading, metric, stored, episode, message, observationKey,
                 observedAt, episode.getSeverity())).alertId();
     }
@@ -329,20 +337,18 @@ public class EnvironmentMonitoringService {
                             EnvironmentEpisode episode, String message, String observationKey, Instant observedAt,
                             String severity) {
         AlertSourceType source = switch (reading.metric()) {
-            case "SMOKE" -> AlertSourceType.SMOKE_SENSOR;
             case LPG_PPM -> AlertSourceType.MQ2_LPG_SENSOR;
             case AIR_QUALITY_PPM -> AlertSourceType.MQ135_CO2_EQ_SENSOR;
             case "TEMPERATURE" -> AlertSourceType.TEMPERATURE_SENSOR;
             case "HUMIDITY" -> AlertSourceType.HUMIDITY_SENSOR;
             default -> AlertSourceType.ENVIRONMENT_SENSOR;
         };
-        AlertCategory category = (source == AlertSourceType.SMOKE_SENSOR || source == AlertSourceType.TEMPERATURE_SENSOR)
+        AlertCategory category = source == AlertSourceType.TEMPERATURE_SENSOR
                 ? AlertCategory.FIRE_SAFETY : AlertCategory.ENVIRONMENTAL;
         return new AlertObservation(
                 category, source, robot.getRobotId(), robot.getHouse().getHouseId(),
                 observationKey, observedAt, metric.anomaly(), metric.title(), message,
-                null, reading.value(), metric.unit(), "PPM".equals(metric.unit())
-                        ? breachedThreshold(stored, severity) : stored.getWarningValue(),
+                null, reading.value(), metric.unit(), stored.getWarningValue(),
                 List.of(), "PPM".equals(metric.unit()) ? null : cooldownKey(episode), observedAt.plus(settings.getCooldown()),
                 severity);
     }
@@ -375,7 +381,7 @@ public class EnvironmentMonitoringService {
                     "Tín hiệu " + sensor + " bão hòa",
                     sensor + " đang ở biên ADC (" + reading.value() + "). Chưa có số đo ppm hợp lệ.",
                     dedupeKey(episode), null, stamp(now), stamp(now.plus(settings.getCooldown())), List.of(),
-                    alert -> alert.setRobotId(robot.getRobotId()));
+                    reading.sampledAt());
             episode.setAlertId(dispatch.alertId());
             if (dispatch.alertId() != null) episode.setLastNotifiedAt(stamp(now));
         }
@@ -465,20 +471,17 @@ public class EnvironmentMonitoringService {
     }
 
     private String severity(Reading reading, SensorThreshold stored, SafetyRules.Comparison direction) {
-        boolean severe = SafetyEvaluationService.hits(reading.value(), stored.getCriticalValue(), direction);
-        return switch (reading.metric()) {
-            case LPG_PPM -> severe ? "CRITICAL" : "WARNING";
-            case AIR_QUALITY_PPM -> severe ? "HIGH" : "WARNING";
-            default -> severe ? "CRITICAL" : "HIGH";
-        };
+        if (LPG_PPM.equals(reading.metric())) return "HIGH";
+        if (AIR_QUALITY_PPM.equals(reading.metric())) return "WARNING";
+        return SafetyEvaluationService.hits(reading.value(), stored.getCriticalValue(), direction) ? "CRITICAL" : "HIGH";
     }
 
     private SafetyRules.Comparison direction(String metric) {
         return switch (metric) {
             case "TEMPERATURE" -> rules.temperature();
             case LPG_PPM, AIR_QUALITY_PPM -> SafetyRules.Comparison.GTE;
-            // MQ-2 and MQ-135 both forward a raw ADC count whose hazard direction is the smoke one.
-            default -> rules.smoke();
+            case "HUMIDITY" -> rules.smoke();
+            default -> SafetyRules.Comparison.GTE;
         };
     }
 

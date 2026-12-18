@@ -92,7 +92,7 @@ class EnvAlertEngineLiveClockTest {
             r.setStatus("OFFLINE");
             r.setSerialNumber(UUID.randomUUID().toString());
             robot = robots.saveAndFlush(r).getRobotId();
-            saveThreshold(h, "SMOKE", "ADC_COUNT", "MQ2", "300", "600");
+            saveThreshold(h, "TEMPERATURE", "CELSIUS", "DHT22", "30", "60");
             saveThreshold(h, "AIR_QUALITY_PPM", "PPM", "MQ135", "1000", "2000");
         });
         settings.setDebounce(Duration.ofSeconds(5));
@@ -114,17 +114,17 @@ class EnvAlertEngineLiveClockTest {
     }
 
     @Test
-    void smokeActivationWithFrozenDebounceClockStillCreatesFireAlert() {
-        monitoring.evaluate(robot, List.of(new Reading("SMOKE", "LIVE", new BigDecimal("400"))), t0);
-        monitoring.evaluate(robot, List.of(new Reading("SMOKE", "LIVE", new BigDecimal("400"))), t0.plusSeconds(5));
+    void temperatureActivationWithFrozenDebounceClockStillCreatesFireAlert() {
+        monitoring.evaluate(robot, List.of(new Reading("TEMPERATURE", "LIVE", new BigDecimal("40"))), t0);
+        monitoring.evaluate(robot, List.of(new Reading("TEMPERATURE", "LIVE", new BigDecimal("40"))), t0.plusSeconds(5));
         var ep = episodes.findByHouseHouseIdAndRobotRobotIdAndMetricAndAnomalyType(
-                house, robot, "SMOKE", "SMOKE_DETECTED").orElseThrow();
+                house, robot, "TEMPERATURE", "TEMPERATURE_HIGH").orElseThrow();
         assertThat(ep.getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
         assertThat(ep.getAlertId()).isNotNull();
         assertThat(ep.getLastNotifiedAt()).isNotNull();
         assertThat(alerts.findById(ep.getAlertId())).isPresent().get()
                 .extracting(a -> a.getAlertType(), a -> a.getCategory())
-                .containsExactly("SMOKE_DETECTED", "FIRE_SAFETY");
+                .containsExactly("TEMPERATURE_HIGH", "FIRE_SAFETY");
     }
 
     @Test
@@ -133,11 +133,11 @@ class EnvAlertEngineLiveClockTest {
         var next = t0.plusSeconds(5);
         monitoring.evaluate(robot, List.of(new Reading("AIR_QUALITY_PPM", "LIVE", new BigDecimal("2000"), next)), next);
         var ep = episodes.findByHouseHouseIdAndRobotRobotIdAndMetricAndAnomalyType(
-                house, robot, "AIR_QUALITY_PPM", "AIR_QUALITY").orElseThrow();
+                house, robot, "AIR_QUALITY_PPM", "AIR_QUALITY_WARNING").orElseThrow();
         assertThat(ep.getState()).isEqualTo(EnvironmentEpisode.ACTIVE);
         assertThat(ep.getAlertId()).isNotNull();
         assertThat(alerts.findById(ep.getAlertId())).isPresent().get()
                 .extracting(a -> a.getAlertType(), a -> a.getCategory(), a -> a.getSeverity())
-                .containsExactly("AIR_QUALITY", "ENVIRONMENTAL", "HIGH");
+                .containsExactly("AIR_QUALITY_WARNING", "ENVIRONMENTAL", "WARNING");
     }
 }

@@ -7,7 +7,6 @@ import com.hsmibot.mapping.repository.ZoneRepository;
 import com.hsmibot.mapping.service.ActiveMaps;
 import com.hsmibot.mapping.service.MapGeometry;
 import com.hsmibot.mapping.service.MapLayoutChanged;
-import com.hsmibot.robot.service.RobotTelemetryService.PlanPoint;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.locationtech.jts.geom.Coordinate;
@@ -42,6 +41,7 @@ public class ZoneResolverService {
     private final ActiveMaps activeMaps;
     private final MapGeometry geometry;
     private final AlertEngineSettings settings;
+    private final CurrentZoneTracker tracker;
     private final JsonMapper json;
     private final GeometryFactory factory = new GeometryFactory();
     private final Map<Long, Tracking> tracking = new HashMap<>();
@@ -52,17 +52,22 @@ public class ZoneResolverService {
     private record ZonePolygon(Zone zone, Polygon polygon) {}
     private static final class Tracking {
         Layout layout;
-        final ZoneTransition transition = new ZoneTransition();
+        final ZoneTransition transition;
         PoseHistoryService.ZonePosition position;
+
+        Tracking(AlertEngineSettings settings) {
+            transition = new ZoneTransition(settings.getZoneBoundaryToleranceM(), settings.getZoneConfirmationTime());
+        }
     }
 
     /** Only the telemetry worker calls this method. Map geometry is refreshed independently of alert traffic. */
     public PoseHistoryService.ZonePosition track(Long robotId, Long houseId,
             PoseHistoryService.PoseSample pose) {
-        var state = tracking.computeIfAbsent(robotId, id -> new Tracking());
+        var state = tracking.computeIfAbsent(robotId, id -> new Tracking(settings));
         var layout = loadLayout(houseId);
         if (layout == null || !matchesReportedMap(layout.map(), pose)) {
             resetTracking(robotId);
+            invalidateHistory(robotId, pose.at());
             return null;
         }
         if (state.layout != layout && (state.layout == null || !sameLayout(state.layout, layout))) {
@@ -73,14 +78,33 @@ public class ZoneResolverService {
         if (state.position != null && !pose.at().isAfter(state.position.at())) return state.position;
         var point = factory.createPoint(new Coordinate(pose.x(), pose.y()));
         var containing = containingZone(layout.zones(), point);
+        Long containingId = containing == null ? null : containing.getZoneId();
         var previousZone = layout.zones().stream()
                 .filter(zone -> Objects.equals(zone.zone().getZoneId(), state.transition.current())).findFirst();
         double distance = previousZone.map(zone -> zone.polygon().distance(point)).orElse(Double.POSITIVE_INFINITY);
-        Long zoneId = state.transition.accept(containing == null ? null : containing.getZoneId(), distance, pose.at());
+        Long zoneId = state.transition.accept(containingId, distance, pose.at());
         String name = layout.zones().stream().filter(zone -> Objects.equals(zone.zone().getZoneId(), zoneId))
                 .findFirst().map(zone -> zone.zone().getZoneName()).orElse(null);
         state.position = new PoseHistoryService.ZonePosition(layout.map().getMapId(), zoneId, name, pose.at());
+        if (pose.mapKey() != null && pose.mapHash() != null) {
+            boolean atBoundary = containing == null && layout.zones().stream()
+                    .anyMatch(zone -> zone.polygon().isWithinDistance(point, settings.getZoneBoundaryToleranceM()));
+            String status = atBoundary || !Objects.equals(containingId, zoneId) ? "TRANSITION"
+                    : containing == null ? "UNNAMED" : "RESOLVED";
+            var zone = "RESOLVED".equals(status) ? containing : null;
+            var key = correlationKey(houseId, robotId, zone);
+            tracker.record(robotId, houseId, pose.at(), new LocationResolution(
+                    layout.map().getMapId(), layout.map().getMapVersion(), zone,
+                    zone == null ? null : zone.getZoneName(), null, null, null, pose.at(),
+                    status, CurrentZoneTracker.SOURCE, key));
+        } else {
+            invalidateHistory(robotId, pose.at());
+        }
         return state.position;
+    }
+
+    public void invalidateHistory(Long robotId, Instant at) {
+        tracker.record(robotId, null, at, null);
     }
 
     public void resetTracking(Long robotId) {
@@ -90,6 +114,7 @@ public class ZoneResolverService {
     @TransactionalEventListener
     public void layoutChanged(MapLayoutChanged event) {
         layouts.invalidate(event.houseId());
+        tracker.discardLayout(event.houseId());
     }
 
     void warm(Long houseId) {
@@ -123,12 +148,13 @@ public class ZoneResolverService {
     }
 
     public ZoneResolverService(ZoneRepository zones, ActiveMaps activeMaps, MapGeometry geometry,
-                               AlertEngineSettings settings, JsonMapper json) {
+                               AlertEngineSettings settings, JsonMapper json, CurrentZoneTracker tracker) {
         this.zones = zones;
         this.activeMaps = activeMaps;
         this.geometry = geometry;
         this.settings = settings;
         this.json = json;
+        this.tracker = tracker;
     }
 
     public LocationResolution resolve(Long houseId, Long robotId, Instant observedAt,
@@ -169,14 +195,6 @@ public class ZoneResolverService {
         return resolvePoint(layout, houseId, robotId, x, y, yaw, at, source);
     }
 
-    Zone routeZone(RobotMap map, Long houseId, List<PlanPoint> points) {
-        if (points.size() < 2) return null;
-        var layout = matchingLayout(map, houseId);
-        if (layout == null) return null;
-        return containingZone(layout.zones(), factory.createLineString(points.stream()
-                .map(p -> new Coordinate(p.x(), p.y())).toArray(Coordinate[]::new)));
-    }
-
     private Layout matchingLayout(RobotMap map, Long houseId) {
         var layout = loadLayout(houseId);
         return layout != null && Objects.equals(layout.map().getMapId(), map.getMapId())
@@ -190,7 +208,7 @@ public class ZoneResolverService {
         Long mapId = map.getMapId();
         String mapVersion = map.getMapVersion();
         if (hit != null) {
-            String key = "fire:" + houseId + ":" + robotId + ":zone:" + hit.getZoneId();
+            String key = correlationKey(houseId, robotId, hit);
             return new LocationResolution(mapId, mapVersion, hit, hit.getZoneName(),
                     bd(x), bd(y), bd(yaw), at,
                     "RESOLVED", source == null ? "POSE_ZONE" : source, key);
@@ -204,6 +222,10 @@ public class ZoneResolverService {
         return new LocationResolution(mapId, mapVersion, null, null,
                 bd(x), bd(y), bd(yaw), at,
                 "UNNAMED", source == null ? "POSE_OUTSIDE_ZONE" : source, key);
+    }
+
+    static String correlationKey(Long houseId, Long robotId, Zone zone) {
+        return "fire:" + houseId + ":" + robotId + (zone == null ? ":unknown" : ":zone:" + zone.getZoneId());
     }
 
     private List<ZonePolygon> polygons(Long mapId) {

@@ -71,27 +71,27 @@ class SafetyEvaluationServiceTest {
         when(thresholds.findByHouseHouseIdAndMetric(any(), any())).thenReturn(Optional.empty());
     }
 
-    @Test void oneAbnormalSmokeReadingAlertsBeforeAnythingElse() {
+    @Test void legacySmokeReadingDoesNotCreateAnAlert() {
         threshold("SMOKE", "ADC_COUNT", 500, 700);
         threshold("TEMPERATURE", "CELSIUS", 50, 65);
         service.afterStep(step("COMPLETED", output(550, 30), null));
-        assertThat(published).containsExactly("SMOKE_DETECTED:SMOKE");
-        assertThat(rows).singleElement().extracting(SafetyEvaluation::getOutcome).isEqualTo(SafetyEvaluation.ALERTED);
+        assertThat(published).isEmpty();
+        assertThat(rows).singleElement().extracting(SafetyEvaluation::getOutcome).isEqualTo(SafetyEvaluation.NORMAL);
     }
 
-    @Test void smokeAndTemperatureTogetherBecomeOneFireAlert() {
+    @Test void legacySmokeDoesNotUpgradeTemperatureToFire() {
         threshold("SMOKE", "ADC_COUNT", 500, 700);
         threshold("TEMPERATURE", "CELSIUS", 50, 65);
         service.afterStep(step("COMPLETED", output(750, 70), null));
-        assertThat(published).containsExactly("FIRE_RISK_DETECTED:FIRE");
+        assertThat(published).containsExactly("TEMPERATURE_HIGH:TEMPERATURE");
     }
 
     @Test void repeatedStepResultDoesNotAlertTwice() {
-        threshold("SMOKE", "ADC_COUNT", 500, 700);
-        MissionStep step = step("COMPLETED", output(800, 20), null);
+        threshold("TEMPERATURE", "CELSIUS", 50, 65);
+        MissionStep step = step("COMPLETED", output(800, 70), null);
         service.afterStep(step);
         service.afterStep(step);
-        assertThat(published).containsExactly("SMOKE_DETECTED:SMOKE");
+        assertThat(published).containsExactly("TEMPERATURE_HIGH:TEMPERATURE");
     }
 
     @Test void temperatureFailureAlertsImmediatelyAndDoesNotInventSmoke() {
@@ -118,11 +118,11 @@ class SafetyEvaluationServiceTest {
     }
 
     @Test void abnormalMissionDoesNotSendAllClear() {
-        threshold("SMOKE", "ADC_COUNT", 500, 700);
-        MissionStep step = step("COMPLETED", output(900, 25), null);
+        threshold("TEMPERATURE", "CELSIUS", 50, 65);
+        MissionStep step = step("COMPLETED", output(900, 70), null);
         service.afterStep(step);
         service.onMissionCompleted(step.getMissionTask().getMission());
-        assertThat(published).containsExactly("SMOKE_DETECTED:SMOKE");
+        assertThat(published).containsExactly("TEMPERATURE_HIGH:TEMPERATURE");
     }
 
     @Test void missingThresholdDoesNotAlertOrClaimNormal() {
@@ -140,8 +140,8 @@ class SafetyEvaluationServiceTest {
     }
 
     @Test void wrongUnitIsNotCompared() {
-        threshold("SMOKE", "PPM", 10, 20);
-        service.afterStep(step("COMPLETED", output(900, 20), null));
+        threshold("TEMPERATURE", "PPM", 10, 20);
+        service.afterStep(step("COMPLETED", output(900, 80), null));
         service.onMissionCompleted(rows.getFirst().getMission());
         assertThat(published).isEmpty();
         assertThat(rows).singleElement().extracting(SafetyEvaluation::getOutcome).isEqualTo(SafetyEvaluation.UNEVALUATED);
@@ -149,21 +149,21 @@ class SafetyEvaluationServiceTest {
 
     @Test void disabledThresholdIsIgnored() {
         var threshold = new SensorThreshold();
-        threshold.setUnit("ADC_COUNT");
-        threshold.setWarningValue(new BigDecimal("100"));
-        threshold.setCriticalValue(new BigDecimal("200"));
+        threshold.setUnit("CELSIUS");
+        threshold.setWarningValue(new BigDecimal("50"));
+        threshold.setCriticalValue(new BigDecimal("65"));
         threshold.setEnabled(false);
-        when(thresholds.findByHouseHouseIdAndMetric(10L, "SMOKE")).thenReturn(Optional.of(threshold));
-        service.afterStep(step("COMPLETED", output(900, 20), null));
+        when(thresholds.findByHouseHouseIdAndMetric(10L, "TEMPERATURE")).thenReturn(Optional.of(threshold));
+        service.afterStep(step("COMPLETED", output(900, 80), null));
         assertThat(published).isEmpty();
     }
 
-    @Test void smokeThenTemperatureOnLaterMissionsStaySeparateAlerts() {
+    @Test void onlyTemperatureAlertsAfterLegacySmokeReading() {
         threshold("SMOKE", "ADC_COUNT", 500, 700);
         threshold("TEMPERATURE", "CELSIUS", 50, 65);
         service.afterStep(step("COMPLETED", output(800, 25), null));
         service.afterStep(step("COMPLETED", output(100, 70), null));
-        assertThat(published).containsExactly("SMOKE_DETECTED:SMOKE", "TEMPERATURE_HIGH:TEMPERATURE");
+        assertThat(published).containsExactly("TEMPERATURE_HIGH:TEMPERATURE");
     }
 
     @Test void aStepThatIsNotEnvironmentDoesNotChangeSafetyState() {

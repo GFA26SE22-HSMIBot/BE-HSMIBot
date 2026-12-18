@@ -117,7 +117,7 @@ public class PersonEventService {
                             List.of(mediaId), cooldownKey, dispatchedAt.plusSeconds(60), null))
                     : alerts.distributeEnvironmentAlert(robot, "PERSON_DETECTED", "WARNING", title, message,
                             dedupeKey, cooldownKey, LocalDateTime.ofInstant(dispatchedAt, ZoneOffset.UTC),
-                            LocalDateTime.ofInstant(dispatchedAt.plusSeconds(60), ZoneOffset.UTC), List.of(mediaId));
+                            LocalDateTime.ofInstant(dispatchedAt.plusSeconds(60), ZoneOffset.UTC), List.of(mediaId), detectedAt);
             Long alertId = dispatch.alertId();
             m.setAlert(alertRepo.findById(alertId).orElseThrow());
             media.save(m);

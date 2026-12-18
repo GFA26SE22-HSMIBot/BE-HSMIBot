@@ -79,12 +79,11 @@ có nguồn, để Backend cũ vẫn chấp nhận payload.
 | `mq135RawAdc` | integer | 0..65535 | có | `analogRead(A1)` nguyên bản, không scale |
 | `temperatureC` | number | −50..150 | có | DHT22 `readTemperature()`, °C |
 | `humidityPct` | number | 0..100 | có | DHT22 `readHumidity()`, % |
-| `mq2` / `mq135` | object | — | **tùy chọn** | Ước tính ppm từ Robot. Cảnh báo theo ppm yêu cầu `gas=LPG` hoặc `CO2_EQ` tương ứng, `calibrationStatus=CALIBRATED`, `measurementStatus=READY`, `ppm` trong dải và tỷ số `rsOverR0`. Token hiệu chuẩn `READY` cũ vẫn được đọc để tương thích. |
+| `mq2` / `mq135` | object | — | **tùy chọn** | Ước tính ppm từ Robot. Cảnh báo theo ppm yêu cầu `gas=PROPANE_EQ` hoặc `CO2_EQ` tương ứng, `calibrationStatus=CALIBRATED`, `measurementStatus=READY`, `ppm` trong dải và tỷ số `rsOverR0`. Token hiệu chuẩn `READY` cũ vẫn được đọc để tương thích. |
 
 OWNER dùng API `PUT /api/houses/{houseId}/sensor-thresholds/{metricType}` để đặt
 `LPG_PPM` và `AIR_QUALITY_PPM` với `unit: "PPM"` và trường tùy chọn `hysteresis`.
-Mỗi kênh xét ADC khi cấu hình ppm tương ứng chưa bật. Sau khi bật, Backend xét
-ngưỡng bằng ppm ước tính còn mới. Mẫu lỗi và mẫu lặp không xác nhận hồi phục.
+Hai kênh MQ dùng ppm còn mới từ mô hình đã kiểm chứng để xét ngưỡng. ADC dành cho chẩn đoán tín hiệu và tương thích dữ liệu cũ. Mẫu lỗi và mẫu lặp không xác nhận hồi phục.
 Quy trình kiểm chứng và cấu hình trên Pi nằm trong
 [hướng dẫn MQ](../../../HSMIBot/docs/mq-gas-ppm-conversion.md).
 
@@ -185,8 +184,7 @@ STOMP `/ws`, topic `/topic/houses/{houseId}/robot`, envelope `RealtimeEvent` hi�
   `alert.created`, `data = {alertId, type, severity, title, status}`. Không thêm số đo hay thông tin
   người nhận vào event này — đúng privacy model đang dùng. Chi tiết theo từng người nhận lấy qua
   REST alert/notification đã có quyền.
-- `alertType` môi trường: `SMOKE_DETECTED`, `AIR_QUALITY_POOR`, `TEMPERATURE_HIGH`, `HUMIDITY_HIGH`,
-  và (tùy chọn) `ENVIRONMENT_SENSOR_OFFLINE`.
+- `alertType` môi trường: `GAS_LEAK_SUSPECTED`, `AIR_QUALITY_WARNING`, `TEMPERATURE_HIGH`, `HUMIDITY_HIGH`, cùng các cảnh báo chẩn đoán `ENVIRONMENT_SENSOR_SATURATED` và `ENVIRONMENT_SENSOR_OFFLINE` (tùy chọn).
 
 Khi reconnect, FE đọc lại `GET /api/houses/{houseId}/robots/status` để có snapshot mới nhất.
 
@@ -289,15 +287,15 @@ Dùng bảng `sensor_threshold` hiện có. Một metric chỉ được đánh g
 
 | metric | unit bắt buộc | sensor | hướng nguy hiểm |
 |---|---|---|---|
-| `SMOKE` | `ADC_COUNT` | MQ-2 | `app.safety.smoke-comparison` (GTE) |
-| `AIR_QUALITY` | `ADC_COUNT` | MQ-135 | `app.safety.smoke-comparison` (GTE) |
+| `LPG_PPM` | `PPM` | MQ-2 | GTE |
+| `AIR_QUALITY_PPM` | `PPM` | MQ-135 | GTE |
 | `TEMPERATURE` | `CELSIUS` | DHT22 | `app.safety.temperature-comparison` (GTE) |
 | `HUMIDITY` | `PERCENT` | DHT22 | `app.safety.smoke-comparison` (GTE) |
 
 **Thiếu ngưỡng ⇒ evaluation bị vô hiệu cho metric đó, nhưng raw reading vẫn hiển thị đầy đủ.**
 Backend **không** hard-code ngưỡng nguy hiểm cho MQ-2/MQ-135 vì chưa có calibration được xác minh.
 
-Severity: `CRITICAL` nếu vượt `critical_value`, ngược lại `HIGH`.
+LPG dùng mức `HIGH`, CO₂ tương đương dùng `WARNING`. Nhiệt độ và độ ẩm dùng `CRITICAL` khi chạm ngưỡng trên, hoặc `HIGH` khi chạm ngưỡng cảnh báo.
 
 Khi OWNER thay đổi giá trị, đơn vị hoặc trạng thái bật/tắt qua API, các episode ngưỡng đang
 `PENDING` của metric trong House được đưa về `NORMAL`; quan sát tiếp theo bắt đầu debounce mới.
