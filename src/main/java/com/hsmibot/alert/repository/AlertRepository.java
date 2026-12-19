@@ -28,39 +28,6 @@ public interface AlertRepository extends JpaRepository<Alert, Long> {
                                              @Param("correlationKey") String correlationKey,
                                              @Param("since") java.time.Instant since);
 
-    /**
-     * Open AI-fire incidents for one robot. Uses cooldown/dedupe prefixes so it works before
-     * Alert Engine columns (robot_id/category) are migrated.
-     */
-    @Query("""
-            select a from Alert a
-            where a.house.houseId = :houseId
-              and a.alertType in ('FIRE', 'FIRE_DETECTED')
-              and a.status in ('OPEN', 'ACKNOWLEDGED')
-              and a.createdAt >= :since
-              and (
-                   a.cooldownKey like concat('live-fire:', :robotId, ':%')
-                or a.dedupeKey like concat('live-fire-event:', :robotId, ':%')
-              )
-            order by a.createdAt desc
-            """)
-    java.util.List<Alert> findOpenFireForRobot(@Param("houseId") Long houseId,
-                                               @Param("robotId") String robotId,
-                                               @Param("since") java.time.LocalDateTime since);
-
-    @Query("""
-            select a from Alert a
-            where a.house.houseId = :houseId
-              and a.alertType = 'UNKNOWN_PERSON'
-              and a.status in ('OPEN', 'ACKNOWLEDGED')
-              and a.createdAt >= :since
-              and a.robotId = :robotId
-            order by a.createdAt desc
-            """)
-    java.util.List<Alert> findOpenUnknownForRobot(@Param("houseId") Long houseId,
-                                                   @Param("robotId") Long robotId,
-                                                   @Param("since") java.time.LocalDateTime since);
-
     @EntityGraph(attributePaths = {"zone.map.house", "missionEvent.mission.robot"})
     @Query("select distinct a from Alert a join AlertRecipient ar on ar.alert = a " +
             "where ar.houseMember.account.accountId = :accountId " +

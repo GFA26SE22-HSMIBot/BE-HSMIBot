@@ -74,7 +74,9 @@ public class LiveFireGatewayController {
             @Parameter(description = "Provisioned Robot ID", required = true, example = "9") @PathVariable Long robotId,
             @Parameter(description = "Gateway shared secret", required = true)
             @RequestHeader(value = "X-Robot-Gateway-Key", required = false) String key,
-            @RequestPart("eventKey") String eventKey,
+            @RequestPart(value = "eventKey", required = false) String eventKey,
+            @Parameter(description = "Stable client event ID; eventKey is its legacy alias")
+            @RequestPart(value = "eventId", required = false) String eventId,
             @RequestPart("label") String label,
             @RequestPart("confidence") String confidence,
             @RequestPart(value = "bboxJson", required = false) String bboxJson,
@@ -94,11 +96,22 @@ public class LiveFireGatewayController {
             @RequestPart(value = "evidence", required = false) MultipartFile evidence,
             @RequestPart(value = "thumbnail", required = false) MultipartFile thumbnail) {
         credentials.validateKey(key);
-        return ApiResponse.of(service.ingest(robotId, eventKey, label, parseDouble(confidence),
+        if (eventId != null && !eventId.isBlank()) {
+            if (eventKey != null && !eventKey.isBlank() && !eventId.trim().equals(eventKey.trim())) {
+                throw com.hsmibot.house.service.HouseAccess.error(400, "INVALID_REQUEST", "eventId và eventKey không khớp.");
+            }
+            eventKey = eventId;
+        }
+        long started = System.nanoTime();
+        var result = service.ingest(robotId, eventKey, label, parseDouble(confidence),
                 bboxJson, detectionsJson, modelVersion, parseInteger(latencyMs), parseInstant(capturedAt),
                 parseInstant(detectedAt), frameId, episodeId, lifecycle,
                 parseInteger(srcWidth), parseInteger(srcHeight), parseInteger(tensorWidth), parseInteger(tensorHeight),
-                inputMode, evidence, thumbnail));
+                inputMode, evidence, thumbnail);
+        org.slf4j.LoggerFactory.getLogger(LiveFireGatewayController.class).info(
+                "FIRE_HTTP_READY eventKey={} eventId={} alertId={} elapsedMs={}", eventKey,
+                result.eventId(), result.alertId(), (System.nanoTime() - started) / 1_000_000);
+        return ApiResponse.of(result);
     }
 
     @Operation(operationId = "attachLiveFireVideo",

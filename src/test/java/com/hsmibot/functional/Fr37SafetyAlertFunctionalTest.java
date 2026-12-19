@@ -68,6 +68,11 @@ class Fr37SafetyAlertFunctionalTest extends BaseFunctionalTest {
     @Autowired private MediaUploadAdmission uploadAdmission;
     @Autowired private MediaUploadReadiness uploadReadiness;
     @Autowired private MqttInbound inbound;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @Autowired @org.springframework.beans.factory.annotation.Qualifier("brokerChannel")
+    private org.springframework.messaging.SubscribableChannel brokerChannel;
+    @Autowired private com.hsmibot.fire.live.repository.LiveFireEventRepository fireEvents;
+    @Autowired private com.hsmibot.alert.repository.AlertRecipientRepository alertRecipients;
 
     @BeforeEach
     void stubFaceAiSuccessByDefault() {
@@ -719,7 +724,7 @@ class Fr37SafetyAlertFunctionalTest extends BaseFunctionalTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.acceptedTracks").value(1));
 
-        mvc.perform(multipart("/api/gateway/robots/" + robot.getRobotId() + "/live-fire/events")
+        var ingest = mvc.perform(multipart("/api/gateway/robots/" + robot.getRobotId() + "/live-fire/events")
                         .file(textPart("eventKey", "fire-evt-" + UUID.randomUUID()))
                         .file(textPart("label", "fire"))
                         .file(textPart("confidence", "0.94"))
@@ -731,6 +736,11 @@ class Fr37SafetyAlertFunctionalTest extends BaseFunctionalTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.label").value("fire"))
                 .andExpect(jsonPath("$.data.alertId").isNumber());
+        long eventId = dataNode(ingest).path("eventId").asLong();
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).untilAsserted(() -> {
+            var event = fireEvents.findById(eventId).orElseThrow();
+            assertThat(mediaRepo.findById(event.getMediaId()).orElseThrow().getUploadStatus()).isEqualTo("AVAILABLE");
+        });
     }
 
     @Test
@@ -777,6 +787,10 @@ class Fr37SafetyAlertFunctionalTest extends BaseFunctionalTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].eventId").value(eventId));
 
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).untilAsserted(() -> {
+            var event = fireEvents.findById(eventId).orElseThrow();
+            assertThat(mediaRepo.findById(event.getMediaId()).orElseThrow().getUploadStatus()).isEqualTo("AVAILABLE");
+        });
         performAs(owner.getAccountId(),
                 get("/api/houses/" + house.getHouseId() + "/live-fire/events/" + eventId + "/evidence"))
                 .andExpect(status().isOk());
@@ -816,6 +830,106 @@ class Fr37SafetyAlertFunctionalTest extends BaseFunctionalTest {
 
         performAs(intruder.getAccountId(), get("/api/houses/" + house.getHouseId() + "/live-fire/events"))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void independentFireEventsCreateIndependentAlertsAndDurableEvidence() throws Exception {
+        Account owner = createActiveUser("Independent Fire Owner");
+        var house = createHouse(owner, "Independent Fire House");
+        var robot = createRobot(house, "Independent Fire Robot");
+        mqttSettings.setRobotDatabaseId(robot.getRobotId());
+        String first = UUID.randomUUID().toString();
+        String second = UUID.randomUUID().toString();
+        var messages = new java.util.concurrent.LinkedBlockingQueue<byte[]>();
+        String topic = com.hsmibot.realtime.StompDestinations.topic(house.getHouseId(), "alerts");
+        org.springframework.messaging.MessageHandler capture = message -> {
+            if (topic.equals(message.getHeaders().get("simpDestination"))
+                    && message.getPayload() instanceof byte[] bytes
+                    && new String(bytes, StandardCharsets.UTF_8).contains("alert.created")) {
+                messages.add(bytes);
+            }
+        };
+        assertThat(brokerChannel.subscribe(capture)).isTrue();
+        try {
+            var firstResult = mvc.perform(multipart("/api/gateway/robots/" + robot.getRobotId() + "/live-fire/events")
+                            .file(textPart("eventKey", first))
+                            .file(textPart("label", "fire"))
+                            .file(textPart("confidence", "0.91"))
+                            .file(new MockMultipartFile("evidence", "fire.jpg", "image/jpeg", distinctFaceJpeg(95)))
+                            .file(new MockMultipartFile("thumbnail", "thumbnail.jpg", "image/jpeg", distinctFaceJpeg(96)))
+                            .header("X-Robot-Gateway-Key", GATEWAY_KEY))
+                    .andExpect(status().isOk());
+            long firstAlert = dataNode(firstResult).path("alertId").asLong();
+            var secondResult = mvc.perform(multipart("/api/gateway/robots/" + robot.getRobotId() + "/live-fire/events")
+                            .file(textPart("eventId", second))
+                            .file(textPart("label", "fire"))
+                            .file(textPart("confidence", "0.92"))
+                            .header("X-Robot-Gateway-Key", GATEWAY_KEY))
+                    .andExpect(status().isOk());
+            long secondAlert = dataNode(secondResult).path("alertId").asLong();
+            assertThat(secondAlert).isPositive().isNotEqualTo(firstAlert);
+            assertThat(alertRecipients.countByAlertAlertId(firstAlert)).isPositive();
+            assertThat(alertRecipients.countByAlertAlertId(secondAlert)).isPositive();
+            mvc.perform(multipart("/api/gateway/robots/" + robot.getRobotId() + "/live-fire/events")
+                            .file(textPart("eventKey", first))
+                            .file(textPart("label", "fire"))
+                            .file(textPart("confidence", "0.91"))
+                            .header("X-Robot-Gateway-Key", GATEWAY_KEY))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.duplicate").value(true))
+                    .andExpect(jsonPath("$.data.alertId").value(firstAlert));
+            var published = new java.util.HashSet<String>();
+            for (int i = 0; i < 2; i++) {
+                byte[] message = messages.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(message).isNotNull();
+                var payload = json.readTree(message);
+                assertThat(payload.path("eventType").asText()).isEqualTo("alert.created");
+                assertThat(payload.path("data").path("severity").asText()).isEqualTo("CRITICAL");
+                published.add(payload.path("data").path("eventKey").asText());
+            }
+            assertThat(published).containsExactlyInAnyOrder(first, second);
+            assertThat(messages.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS)).isNull();
+            var event = fireEvents.findByEventKey(first).orElseThrow();
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).untilAsserted(() -> {
+                assertThat(mediaRepo.findById(event.getMediaId()).orElseThrow().getUploadStatus()).isEqualTo("AVAILABLE");
+                assertThat(mediaRepo.findById(event.getThumbnailMediaId()).orElseThrow().getUploadStatus()).isEqualTo("AVAILABLE");
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM fire_media_upload_queue WHERE event_key = ?", Integer.class, first)).isZero();
+            });
+        } finally {
+            brokerChannel.unsubscribe(capture);
+        }
+    }
+
+    @Test
+    void fireAlertAndRecipientsCommitEvenWhenBothUploadsFail() throws Exception {
+        Account owner = createActiveUser("Fire Upload Owner");
+        var house = createHouse(owner, "Fire Upload House");
+        var robot = createRobot(house, "Fire Upload Robot");
+        mqttSettings.setRobotDatabaseId(robot.getRobotId());
+        String key = UUID.randomUUID().toString();
+        doThrow(new IOException("test storage failure"))
+                .when(mediaStorage).stage(anyString(), any(), org.mockito.ArgumentMatchers.anyLong());
+        var result = mvc.perform(multipart("/api/gateway/robots/" + robot.getRobotId() + "/live-fire/events")
+                        .file(textPart("eventKey", key))
+                        .file(textPart("label", "fire"))
+                        .file(textPart("confidence", "0.92"))
+                        .file(new MockMultipartFile("evidence", "fire.jpg", "image/jpeg", distinctFaceJpeg(95)))
+                        .file(new MockMultipartFile("thumbnail", "thumbnail.jpg", "image/jpeg", distinctFaceJpeg(96)))
+                        .header("X-Robot-Gateway-Key", GATEWAY_KEY))
+                .andExpect(status().isOk());
+        long alertId = dataNode(result).path("alertId").asLong();
+        assertThat(alertRecipients.countByAlertAlertId(alertId)).isPositive();
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(jdbc.queryForObject("""
+                        SELECT count(*) FROM fire_media_upload_queue
+                        WHERE event_key = ? AND attempts > 0 AND last_error IS NOT NULL
+                        """, Integer.class, key)).isEqualTo(2));
+        var event = fireEvents.findByEventKey(key).orElseThrow();
+        assertThat(event.getAlertId()).isEqualTo(alertId);
+        assertThat(alertRecipients.countByAlertAlertId(alertId)).isPositive();
+        // The retained payloads are an intentional failure fixture; keep them parked for other cases.
+        jdbc.update("UPDATE fire_media_upload_queue SET available_at = ? WHERE event_key = ?",
+                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusDays(1), key);
     }
 
     @Test

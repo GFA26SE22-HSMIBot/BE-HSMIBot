@@ -221,10 +221,18 @@ public class AlertDistributionService {
         alert.setHouse(house); alert.setDedupeKey(dedupeKey);
         alert.setCooldownKey(cooldownKey); alert.setCooldownUntil(cooldownUntil);
         initialize.accept(alert);
+        long alertStarted = System.nanoTime();
         alerts.save(alert);
         var primaryEvidence = linkEvidence(alert, mediaIds, true);
 
+        long recipientsStarted = System.nanoTime();
         int recipientCount = insertLiveRecipients(alert, house.getHouseId());
+        if (dedupeKey != null && dedupeKey.startsWith("live-fire-event:")) {
+            org.slf4j.LoggerFactory.getLogger(AlertDistributionService.class).info(
+                    "FIRE_NOTIFICATION_SAVED dedupeKey={} alertId={} alertMs={} recipients={} recipientMs={}",
+                    dedupeKey, alert.getAlertId(), (recipientsStarted - alertStarted) / 1_000_000,
+                    recipientCount, (System.nanoTime() - recipientsStarted) / 1_000_000);
+        }
         realtime.alertCreated(alert, house.getHouseId(), primaryEvidence);
         return new AlertDispatchResponse(alert.getAlertId(), house.getHouseId(), recipientCount, false, false,
                 alert.getCooldownUntil());
