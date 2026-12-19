@@ -109,6 +109,11 @@ public class AlertEngineService {
             var byRobot = alerts.findOpenFireForRobot(houseId, Long.toString(obs.robotId()),
                     LocalDateTime.ofInstant(Instant.now().minus(liveFireWindow), ZoneOffset.UTC));
             if (!byRobot.isEmpty()) target = byRobot.getFirst();
+            if (target == null) {
+                var unknown = alerts.findOpenUnknownForRobot(houseId, obs.robotId(),
+                        LocalDateTime.ofInstant(Instant.now().minus(liveFireWindow), ZoneOffset.UTC));
+                if (!unknown.isEmpty()) target = unknown.getFirst();
+            }
         }
         boolean trustedLocation = target != null && ("RESOLVED".equals(location.locationStatus())
                 || "UNNAMED".equals(location.locationStatus()));
@@ -182,6 +187,16 @@ public class AlertEngineService {
                                               String severity) {
         String previous = alert.getSeverity();
         boolean escalated = FireSeverityMatrix.isEscalation(previous, severity);
+        boolean wasUnknown = "UNKNOWN_PERSON".equals(alert.getAlertType())
+                || AlertCategory.INTRUSION.name().equals(alert.getCategory());
+        String unknownContext = wasUnknown ? alert.getMessage() : null;
+        if (wasUnknown) {
+            alert.setCategory(AlertCategory.FIRE_SAFETY.name());
+            alert.setAlertType("FIRE");
+            alert.setTitle("Người lạ và dấu hiệu cháy");
+            alert.setSeverity(FireSeverityMatrix.severity(true, false, false));
+            escalated = true;
+        }
         alert.setHasAiFire(alert.isHasAiFire() || ai);
         alert.setHasSmoke(alert.isHasSmoke() || smoke);
         alert.setHasTemperature(alert.isHasTemperature() || temp);
@@ -196,6 +211,9 @@ public class AlertEngineService {
         String message = buildFireMessage(alert.getSeverity(),
                 zonePrefix(alert.getLocationStatus(), alert.getZoneNameSnapshot()),
                 alert.isHasAiFire(), alert.isHasSmoke(), alert.isHasTemperature(), obs.message());
+        if (wasUnknown && unknownContext != null && !unknownContext.isBlank()) {
+            message = unknownContext + " Đồng thời camera phát hiện dấu hiệu cháy.";
+        }
         if (obs.sourceType() == AlertSourceType.AI_FIRE) message += gasContext(obs, location);
         alert.setMessage(message);
         // Keep original location snapshot; do not overwrite first-detection pose.
@@ -221,6 +239,32 @@ public class AlertEngineService {
         LocalDateTime cooldownUntil = obs.notificationCooldownUntil() == null
                 ? LocalDateTime.ofInstant(Instant.now().plusSeconds(60), ZoneOffset.UTC)
                 : LocalDateTime.ofInstant(obs.notificationCooldownUntil(), ZoneOffset.UTC);
+
+        var openFire = alerts.findOpenFireForRobot(houseId, Long.toString(robot.getRobotId()),
+                LocalDateTime.ofInstant(Instant.now().minus(liveFireWindow), ZoneOffset.UTC));
+        if (!openFire.isEmpty()) {
+            Alert alert = openFire.getFirst();
+            String previous = alert.getSeverity();
+            alert.setCategory(AlertCategory.FIRE_SAFETY.name());
+            alert.setAlertType("FIRE");
+            alert.setSeverity("CRITICAL");
+            alert.setTitle("Người lạ và dấu hiệu cháy");
+            String unknownMessage = obs.message() == null
+                    ? "AI Face Recognition phát hiện người chưa đăng ký."
+                    : obs.message();
+            alert.setMessage(zonePrefix(location) + unknownMessage
+                    + " Đồng thời camera phát hiện dấu hiệu cháy.");
+            alert.setCooldownUntil(cooldownUntil);
+            alert.setLastDetectedAt(obs.observedAt());
+            alerts.save(alert);
+            distribution.linkEvidenceToAlert(alert.getAlertId(), obs.mediaIds());
+            persistObservation(alert, obs, location);
+            recordHistory(alert, previous, "CRITICAL", "Liên kết người lạ vào sự cố cháy đang mở", obs);
+            realtime.alertUpdated(alert, houseId, previous, "CRITICAL", "CORRELATED");
+            return new AlertEngineResult(alert.getAlertId(), "CRITICAL", false, true, false, false,
+                    location.locationStatus(), location.zoneNameSnapshot());
+        }
+
         String title = obs.title() != null ? obs.title() : "Phát hiện người lạ";
         String message = zonePrefix(location) + (obs.message() != null ? obs.message()
                 : "AI Face Recognition phát hiện người chưa đăng ký. Robot tiếp tục tuần tra.");
