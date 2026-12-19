@@ -113,7 +113,16 @@ public class HouseRealtimePublisher {
         putLocation(data, alert);
         Long missionId = alert.getMissionEvent() == null || alert.getMissionEvent().getMission() == null
                 ? null : alert.getMissionEvent().getMission().getMissionId();
-        afterCommit(() -> send(houseId, StompDestinations.ALERTS, "alert.created", missionId, alert.getRobotId(), data));
+        String dedupeKey = alert.getDedupeKey();
+        boolean fire = dedupeKey != null && dedupeKey.startsWith("live-fire-event:");
+        if (fire) data.put("eventKey", dedupeKey.substring(dedupeKey.indexOf(':', "live-fire-event:".length()) + 1));
+        afterCommit(() -> {
+            send(houseId, StompDestinations.ALERTS, "alert.created", missionId, alert.getRobotId(), data);
+            if (fire) {
+                org.slf4j.LoggerFactory.getLogger(HouseRealtimePublisher.class).info(
+                        "FIRE_STOMP_PUBLISHED eventKey={} alertId={}", data.get("eventKey"), alert.getAlertId());
+            }
+        });
     }
 
     /** Severity, evidence or location update for an existing alert (same alertId). */

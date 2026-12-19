@@ -315,5 +315,13 @@
    "87"
   ],
   "reason": "Adds only the house_navigation_speed table. Older V87 images ignore the new table and keep the current 0.20/0.50 and 0.15/0.50 mission speeds."
+ },
+ "V89__fire_media_upload_queue.sql": {
+  "sha256": "5dca2413f9c362b03b24b7a666b18049678f0c4765c2648161b1d448cb2af8f7",
+  "backward_compatible": true,
+  "compatible_from": [
+   "88"
+  ],
+  "reason": "Adds a durable queue for fire evidence; older releases ignore it. Event, media and alert schemas remain compatible."
  }
 }
