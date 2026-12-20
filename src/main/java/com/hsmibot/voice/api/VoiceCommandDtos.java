@@ -10,6 +10,14 @@ import java.util.List;
 public final class VoiceCommandDtos {
     private VoiceCommandDtos() {}
 
+    @Schema(name = "AssistantActivity", description = "Trạng thái robot khi mở trợ lý. Chỉ người được xem nhật ký mới nhận chi tiết nhiệm vụ.")
+    public record Activity(
+            @Schema(description = "Robot có nhiệm vụ chưa kết thúc", example = "true", requiredMode = Schema.RequiredMode.REQUIRED) boolean busy,
+            @Schema(description = "Nhiệm vụ hiện tại nếu được phép xem", nullable = true) com.hsmibot.mission.api.MissionDtos.View mission) {}
+
+    @Schema(name = "AssistantActivityResponse")
+    public record ActivityResponse(Activity data) {}
+
     @Schema(description = "Transcript đã được Web nhận dạng; robotId và workflowId tùy chọn để Backend tạo và bắt đầu Mission qua MissionService.")
     public record Request(
             @NotBlank @Size(max = 1000) @Schema(description = "Câu lệnh đã nhận dạng", example = "tuần tra phòng ngủ số một") String transcript,

@@ -64,6 +64,14 @@ public class VoiceCommandService {
         this.policies = policies;
     }
 
+    @Transactional(readOnly = true)
+    public VoiceCommandDtos.Activity activity(Long accountId, Long houseId, Long robotId) {
+        // This lookup checks ROBOT_COMMAND and the robot's house. A greeting never sends a command.
+        var current = missions.activeVoiceMission(accountId, houseId, robotId);
+        boolean visible = current.isPresent() && policies.hasPermission(accountId, houseId, HousePolicyService.Permission.HISTORY);
+        return new VoiceCommandDtos.Activity(current.isPresent(), visible ? current.get() : null);
+    }
+
     @Transactional
     public VoiceCommandDtos.Response analyze(Long accountId, Long houseId, VoiceCommandDtos.Request request) {
         VoiceCommandDtos.Response result = analyzeInternal(accountId, houseId, request);

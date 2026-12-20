@@ -103,6 +103,22 @@ class HouseMemberPermissionIntegrationTest {
     private Long houseId, robotId, mapId, activeWorkflowId;
     private Robot robot;
 
+    @Test
+    void assistantReportsActivityWithoutRevealingHistoryOrStartingACommand() {
+        assertThat(voice.activity(ownerId, houseId, robotId).busy()).isFalse();
+        assertThatThrownBy(() -> voice.activity(memberAId, houseId, robotId)).isInstanceOf(ApiException.class);
+        var created = missions.create(ownerId, houseId,
+                new MissionDtos.Create(robotId, "Owner patrol", "MANUAL", null, null, activeWorkflowId));
+        var rev = policies.updateMemberPermissions(ownerId, houseId, memberAMembershipId,
+                new HousePolicyService.MemberPermissionUpdate(false, false, false, false, false, true, false, 0)).revision();
+        assertThat(voice.activity(memberAId, houseId, robotId)).isEqualTo(new VoiceCommandDtos.Activity(true, null));
+        policies.updateMemberPermissions(ownerId, houseId, memberAMembershipId,
+                new HousePolicyService.MemberPermissionUpdate(false, true, false, false, false, true, false, rev));
+        assertThat(voice.activity(memberAId, houseId, robotId).mission().id()).isEqualTo(created.id());
+        assertThat(voice.activity(ownerId, houseId, robotId).mission().status()).isEqualTo("QUEUED");
+        assertThatThrownBy(() -> voice.activity(ownerId, houseId, Long.MAX_VALUE)).isInstanceOf(ApiException.class);
+    }
+
     @BeforeEach
     void setup() {
         ownerId = account("Owner");
