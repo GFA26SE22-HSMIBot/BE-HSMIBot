@@ -1,3 +1,10 @@
+> MQ ADC monitoring: Firmware with filtered MQ fields sends 10-bit `environment.mq2Adc` and
+> `mq135Adc` on the existing MQTT topic. Only the filtered pair feeds ADC alerts. Each House
+> configures separate directional warning, critical and clear limits through `/api/houses/{houseId}/mq-adc`.
+> No policy means alerts are disabled for that channel. V91 stores ADC state and seven days of
+> sampled history separately from legacy ppm. Apply V91 and deploy Backend before updating the
+> Pi gateway to send the new fields.
+
 > MQ monitoring (2026-12-17): existing MQTT v2 environment telemetry carries PROPANE_EQ and CO2_EQ
 > from the Pi. Current MQ alerts require fresh in-band verified ppm and configured House thresholds.
 > ADC remains available for diagnostics and older Workflow results. Smoke ADC no longer creates

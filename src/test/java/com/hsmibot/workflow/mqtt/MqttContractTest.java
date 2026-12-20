@@ -5,6 +5,23 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.assertj.core.api.Assertions.*;
 
 class MqttContractTest {
+    @Test void acceptsOnlyACompleteTenBitFilteredAdcPair() {
+        var contract = new MqttContract(new JsonMapper());
+        String packet = """
+                {"schemaVersion":2,"type":"TELEMETRY","robotId":"hsmibot",
+                "bootId":"00000000000000000000000000000001","sequence":1,"sentAt":"2026-12-20T08:00:00Z",
+                "pose":null,"batteryMillivolts":null,"navigation":null,"environment":{"ageMs":0,"mq2RawAdc":310,"mq135RawAdc":330,
+                "mq2Adc":300,"mq135Adc":320,"temperatureC":null,"humidityPct":null}}
+                """;
+        assertThat(contract.telemetry(packet.getBytes()).path("environment").path("mq2Adc").asInt()).isEqualTo(300);
+        assertThat(contract.telemetry(packet.replace("300", "null").getBytes())
+                .path("environment").path("mq2Adc").isNull()).isTrue();
+        for (String invalid : new String[]{packet.replace("300", "1024"), packet.replace("\"mq135Adc\":320,", "")}) {
+            assertThatThrownBy(() -> contract.telemetry(invalid.getBytes()))
+                    .isInstanceOf(com.hsmibot.common.api.ApiException.class);
+        }
+    }
+
     @Test void disabledByDefaultAndEnabledConfigurationRequiresTlsCredentialsAndExplicitRobot() {
         var s=new MqttSettings(); assertThat(s.isEnabled()).isFalse(); s.validate(); s.setEnabled(true);
         assertThatThrownBy(s::validate).isInstanceOf(IllegalStateException.class);

@@ -290,7 +290,8 @@ public class AlertEngineService {
             alert.setSeverity(severity);
             var location = locationResolver.atCapture(obs.houseId(), obs.robotId(), obs.observedAt());
             persistObservation(alert, obs, location);
-            recordHistory(alert, previous, severity, "Vượt ngưỡng " + obs.thresholdValue() + " ppm", obs);
+            String unit = "ADC".equals(obs.unit()) ? "ADC" : "ppm";
+            recordHistory(alert, previous, severity, "Vượt ngưỡng " + obs.thresholdValue() + " " + unit, obs);
             distribution.reopenForRecipients(alertId);
             realtime.alertUpdated(alert, obs.houseId(), previous, severity, "ESCALATED");
         }

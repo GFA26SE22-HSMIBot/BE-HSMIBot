@@ -49,10 +49,22 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - name: Build and test
+      - name: Initialize the Maven Wrapper
+        env:
+          MVNW_VERBOSE: 'true'
         run: |
           chmod +x mvnw
-          ./mvnw -B -ntp test
+          for attempt in 1 2 3; do
+            if timeout 90s ./mvnw -B -ntp --version; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$((attempt * 5))"
+            fi
+          done
+          exit 1
+      - name: Build and test
+        run: ./mvnw -B -ntp test
 
   # Tier 1 of the PostgreSQL integration suite: the Flyway migration classes. H2 cannot validate
   # these -- dialect, constraints, indexes and the migration history table all behave differently
