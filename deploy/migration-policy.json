@@ -323,5 +323,13 @@
    "88"
   ],
   "reason": "Adds a durable queue for fire evidence; older releases ignore it. Event, media and alert schemas remain compatible."
+ },
+ "V90__alert_location_resolution_metadata.sql": {
+  "sha256": "acfe8224222d663ccbd6ded64d194966c4c7d917edf5f457faa38a6f9eb4a42c",
+  "backward_compatible": true,
+  "compatible_from": [
+   "89"
+  ],
+  "reason": "Adds nullable capture location metadata independently of older Alert writers."
  }
 }

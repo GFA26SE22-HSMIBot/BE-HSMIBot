@@ -7,7 +7,7 @@ import com.hsmibot.mapping.repository.ZoneRepository;
 import com.hsmibot.mapping.service.ActiveMaps;
 import com.hsmibot.mapping.service.MapGeometry;
 import com.hsmibot.mapping.service.MapLayoutChanged;
-import com.hsmibot.mission.route.MissionEndpointTracking;
+import com.hsmibot.robot.service.RobotTelemetryService;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.locationtech.jts.geom.Coordinate;
@@ -122,26 +122,30 @@ public class ZoneResolverService {
         loadLayout(houseId);
     }
 
-    boolean matchesCachedMap(Long houseId, Long mapId, String mapKey, String mapHash) {
-        var cached = layouts.getIfPresent(houseId);
-        return cached != null && cached.filter(layout -> Objects.equals(layout.map().getMapId(), mapId)
-                && mapKey.equals(layout.map().getRobotMapKey()) && mapHash.equals(layout.map().getImageSha256())).isPresent();
+    LocationResolution estimateFromRoute(Long houseId, Long robotId, Long mapId,
+                                         RobotTelemetryService.Mode mode, List<RobotTelemetryService.PlanPoint> points,
+                                         Instant at) {
+        var line = factory.createLineString(points.stream()
+                .map(point -> new Coordinate(point.x(), point.y())).toArray(Coordinate[]::new));
+        return estimate(houseId, robotId, mapId, mode, line, at);
     }
 
-    LocationResolution resolveConfirmedEndpoint(Long houseId, Long robotId, MissionEndpointTracking.Capture endpoint,
-                                                String mapKey, String mapHash) {
-        var confirmation = endpoint.confirmation();
-        if (confirmation.endpointId() == null || confirmation.endpointZoneId() == null) return null;
-        var map = activeMaps.find(houseId).orElse(null);
-        if (map == null || !"READY".equals(map.getStatus()) || !Objects.equals(endpoint.mapId(), map.getMapId())
-                || (mapKey != null && !mapKey.equals(map.getRobotMapKey()))
-                || (mapHash != null && !mapHash.equals(map.getImageSha256()))) return null;
-        return zones.findByMapMapIdAndZoneId(map.getMapId(), confirmation.endpointZoneId())
-                .filter(zone -> "ACTIVE".equals(zone.getStatus()))
-                .map(zone -> new LocationResolution(map.getMapId(), map.getMapVersion(), zone,
-                        confirmation.zoneName() == null ? zone.getZoneName() : confirmation.zoneName(),
-                        null, null, null, confirmation.confirmedAt(), "ESTIMATED", "MISSION_ENDPOINT",
-                        correlationKey(houseId, robotId, zone))).orElse(null);
+    LocationResolution estimateFromDestination(Long houseId, Long robotId, Long mapId,
+                                               RobotTelemetryService.Mode mode, double x, double y, Instant at) {
+        if (!Double.isFinite(x) || !Double.isFinite(y)) return null;
+        return estimate(houseId, robotId, mapId, mode, factory.createPoint(new Coordinate(x, y)), at);
+    }
+
+    private LocationResolution estimate(Long houseId, Long robotId, Long mapId, RobotTelemetryService.Mode mode,
+                                        Geometry evidence, Instant at) {
+        var layout = loadLayout(houseId);
+        if (layout == null || !Objects.equals(mapId, layout.map().getMapId())
+                || mode.activeMap() == null || !mode.activeMap().equals(layout.map().getRobotMapKey())
+                || mode.activeMapSha256() == null || !mode.activeMapSha256().equals(layout.map().getImageSha256())) return null;
+        var zone = containingZone(layout.zones(), evidence);
+        return zone == null ? null : new LocationResolution(mapId, layout.map().getMapVersion(), zone,
+                zone.getZoneName(), null, null, null, at, "ESTIMATED", "MISSION_ESTIMATE",
+                correlationKey(houseId, robotId, zone), layout.map().getImageSha256());
     }
 
     private Layout loadLayout(Long houseId) {
@@ -190,7 +194,7 @@ public class ZoneResolverService {
         if (!pose.localizationReady() || !Double.isFinite(pose.x()) || !Double.isFinite(pose.y())
                 || !Double.isFinite(pose.yaw()) || pose.at() == null || observedAt == null
                 || pose.at().isAfter(observedAt)
-                || pose.at().plus(settings.getMaxPoseInterpolationGap()).isBefore(observedAt)) {
+                || pose.at().plus(settings.getPoseMaxAge()).isBefore(observedAt)) {
             return LocationResolution.unknown(fallbackKey);
         }
         // A cold or refreshing cache must not hold up alert delivery.
@@ -232,21 +236,11 @@ public class ZoneResolverService {
         var map = layout.map();
         Long mapId = map.getMapId();
         String mapVersion = map.getMapVersion();
-        if (hit == null) {
-            double tolerance = Math.clamp(settings.getZoneBoundaryToleranceM(), 0, 0.05);
-            var near = layout.zones().stream()
-                    .filter(zone -> zone.polygon().isWithinDistance(point, tolerance)).limit(2).toList();
-            if (near.size() > 1) {
-                return new LocationResolution(mapId, mapVersion, null, null, bd(x), bd(y), bd(yaw), at,
-                        "TRANSITION", source == null ? "POSE_ZONE" : source, correlationKey(houseId, robotId, null));
-            }
-            if (!near.isEmpty()) hit = near.getFirst().zone();
-        }
         if (hit != null) {
             String key = correlationKey(houseId, robotId, hit);
             return new LocationResolution(mapId, mapVersion, hit, hit.getZoneName(),
                     bd(x), bd(y), bd(yaw), at,
-                    "RESOLVED", source == null ? "POSE_ZONE" : source, key);
+                    "RESOLVED", source == null ? "POSE_ZONE" : source, key, map.getImageSha256());
         }
 
         // Outside all zones: keep coordinates; correlate by spatial bucket.
@@ -256,7 +250,7 @@ public class ZoneResolverService {
         String key = "fire:" + houseId + ":" + robotId + ":pose:" + mapId + ":" + bx + ":" + by;
         return new LocationResolution(mapId, mapVersion, null, null,
                 bd(x), bd(y), bd(yaw), at,
-                "UNNAMED", source == null ? "POSE_OUTSIDE_ZONE" : source, key);
+                "UNNAMED", source == null ? "POSE_OUTSIDE_ZONE" : source, key, map.getImageSha256());
     }
 
     static String correlationKey(Long houseId, Long robotId, Zone zone) {

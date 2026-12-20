@@ -42,6 +42,8 @@ public class Alert extends AuditableEntity {
     @Column(name = "correlation_key") private String correlationKey;
     @Column(name = "map_id") private Long mapId;
     @Column(name = "map_version") private String mapVersion;
+    @Column(name = "location_map_hash", length = 64) private String locationMapHash;
+    @Column(name = "location_resolved_at") private Instant locationResolvedAt;
     @Column(name = "zone_name_snapshot") private String zoneNameSnapshot;
     @Column(name = "position_x", precision = 38, scale = 18) private BigDecimal positionX;
     @Column(name = "position_y", precision = 38, scale = 18) private BigDecimal positionY;

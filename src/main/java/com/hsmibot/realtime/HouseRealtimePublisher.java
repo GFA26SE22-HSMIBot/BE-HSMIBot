@@ -147,6 +147,11 @@ public class HouseRealtimePublisher {
         if (alert.getLocationStatus() != null) data.put("locationStatus", alert.getLocationStatus());
         if (alert.getLocationSource() != null) data.put("locationSource", alert.getLocationSource());
         if (alert.getPoseTimestamp() != null) data.put("locationTimestamp", alert.getPoseTimestamp().toString());
+        if (alert.getObservationTimestamp() != null) data.put("eventAt", alert.getObservationTimestamp().toString());
+        if (alert.getLocationResolvedAt() != null) data.put("locationResolvedAt", alert.getLocationResolvedAt().toString());
+        if (alert.getMapId() != null) data.put("mapId", alert.getMapId());
+        if (alert.getLocationMapHash() != null) data.put("mapHash", alert.getLocationMapHash());
+        if (alert.getZone() != null) data.put("zoneId", alert.getZone().getZoneId());
         if (alert.getPositionX() != null) data.put("positionX", alert.getPositionX());
         if (alert.getPositionY() != null) data.put("positionY", alert.getPositionY());
         if (alert.getRobotYaw() != null) data.put("robotYaw", alert.getRobotYaw());

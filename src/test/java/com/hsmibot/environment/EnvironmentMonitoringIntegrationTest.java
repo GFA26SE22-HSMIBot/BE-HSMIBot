@@ -235,7 +235,7 @@ class EnvironmentMonitoringIntegrationTest {
   var gapAt=at.plusMillis(1000);
   var gapPose=poses.nearest(robot,gapAt).orElseThrow();
   assertThat(new TransactionTemplate(manager).execute(tx->zoneResolver.resolve(house,robot,gapAt,gapPose))
-          .locationStatus()).isEqualTo("TRANSITION");
+          .locationStatus()).isEqualTo("UNNAMED");
 
   roomPose(6,at.plusMillis(2500),1.10,"UNVERIFIED");
   assertThat(status.status(owner,robot).currentZone()).isNull();
@@ -476,10 +476,10 @@ class EnvironmentMonitoringIntegrationTest {
   });
   var start = Instant.now().truncatedTo(ChronoUnit.MILLIS);
   startMission(start.minusSeconds(1));
-  zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(start.plusSeconds(4), mapId,
-          "environment_fixture", 2, 2, 0, true, "c".repeat(64)));
-  zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(start.plusSeconds(5), mapId,
-          "environment_fixture", 2, 2, 0, true, "c".repeat(64)));
+  var pose = new PoseHistoryService.PoseSample(start.plusSeconds(4), mapId,
+          "environment_fixture", 2, 2, 0, true, "c".repeat(64));
+  zoneResolver.track(robot, house, pose);
+  poses.record(robot, pose);
   var messages = new LinkedBlockingQueue<byte[]>();
   String topic = StompDestinations.topic(house, StompDestinations.ALERTS);
   MessageHandler capture = message -> {
@@ -501,6 +501,9 @@ class EnvironmentMonitoringIntegrationTest {
    assertThat(createdData.path("severity").asText()).isEqualTo("HIGH");
    assertThat(createdData.path("locationStatus").asText()).isEqualTo("RESOLVED");
    assertThat(createdData.path("zoneNameSnapshot").asText()).isEqualTo("Nhà bếp");
+   assertThat(createdData.path("mapHash").asText()).isEqualTo("c".repeat(64));
+   assertThat(createdData.path("eventAt").asText()).isEqualTo(start.plusSeconds(5).toString());
+   assertThat(createdData.path("locationResolvedAt").asText()).isNotBlank();
 
    gasReading(start.plusSeconds(7), start.plusSeconds(7), "850");
    gasReading(start.plusSeconds(12), start.plusSeconds(12), "850");

@@ -13,9 +13,10 @@
 > serial/model, CPU, memory and uptime. Status APIs expose `host` only while the Robot is online. No migration.
 > Deploy Backend before Robot. See docs/integration/robot-host-telemetry-v1.md.
 >
-> Alerts prefer verified MQTT poses at capture time and fall back to the existing Mission zone history.
-> Samples must match the active map, the Mission map when available, and the capture window. An alert
-> can reuse a verified preparation pose or request a stationary LiDAR match from an idle Robot.
+> Alerts prefer verified MQTT poses at capture time. Samples must match the active map, the Mission map
+> when available, and the capture window. A running Mission can estimate a zone from a Nav2 path or a
+> freshly completed step destination. An alert can reuse a verified preparation pose or request a
+> stationary LiDAR match from an idle Robot.
 > Both paths require the Robot's odometry to cover the capture. Pi telemetry can report optional
 > AMCL or ODOMETRY pose provenance. Deploy Backend before this Pi telemetry update.
 > Zone edits and map activation invalidate cached polygons after commit. Delivery proceeds immediately
