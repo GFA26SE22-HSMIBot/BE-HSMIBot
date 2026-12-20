@@ -137,7 +137,7 @@ public class AlertLocationCoordinator {
             Long missionId = resolver.captureMissionId(alert);
             if (missionId == null && AlertLocationResolver.MISSION_ZONE_PENDING.equals(alert.getLocationSource())) continue;
             boolean preparing = preparingMission != null && preparingMission > 0;
-            if (preparing && !preparingMission.equals(missionId)) continue;
+            if (preparing ? !preparingMission.equals(missionId) : missionId != null) continue;
             // Allow the normal telemetry interval to arrive before requesting an independent scan.
             if (!preparing && at.plus(settings.getMaxPoseInterpolationGap()).isAfter(now)) continue;
             Long houseId = alert.getHouse().getHouseId();
@@ -179,15 +179,16 @@ public class AlertLocationCoordinator {
     private void update(Alert alert, Long houseId, LocationResolution location) {
         if (!"PENDING".equals(alert.getLocationStatus())) return;
         AlertLocationResolver.apply(alert, location);
+        alert.setLocationResolvedAt(clock.instant());
         String unknownPrefix = AlertEngineService.zonePrefix("UNKNOWN", null);
         String message = alert.getMessage() == null ? "" : alert.getMessage();
         if (message.startsWith(unknownPrefix)) alert.setMessage(message.substring(unknownPrefix.length()));
         if (location.zone() != null && location.zoneNameSnapshot() != null) {
             alert.setMessage(AlertEngineService.zonePrefix(location.locationStatus(), location.zoneNameSnapshot())
                     + (alert.getMessage() == null ? "" : alert.getMessage()));
-            var snapshot = AlertLocationSnapshot.from(alert);
-            recipients.findByAlertAlertId(alert.getAlertId()).forEach(row -> row.setLocationSnapshot(snapshot));
         }
+        var snapshot = AlertLocationSnapshot.from(alert);
+        recipients.findByAlertAlertId(alert.getAlertId()).forEach(row -> row.setLocationSnapshot(snapshot));
         realtime.alertUpdated(alert, houseId, alert.getSeverity(), alert.getSeverity(), "LOCATION");
     }
 }

@@ -40,7 +40,7 @@ class PoseHistoryServiceTest {
     }
 
     @Test
-    void refusesOldPoseEvenIfRobotMayStillBeStationary() {
+    void allowsVerifiedPoseWithinTheCaptureAgeLimit() {
         AlertEngineSettings settings = new AlertEngineSettings(
                 true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(5),
                 Duration.ofMillis(500), 2.0, 64, Duration.ofMinutes(5));
@@ -48,12 +48,12 @@ class PoseHistoryServiceTest {
         Instant now = Instant.now();
         history.record(1L, new PoseHistoryService.PoseSample(now.minusSeconds(3), 15L, "home", 1, 1, 0, true));
 
-        assertThat(history.nearest(1L, now)).isEmpty();
+        assertThat(history.nearest(1L, now)).isPresent();
         assertThat(history.nearest(1L, now.plusSeconds(3))).isEmpty();
     }
 
     @Test
-    void rejectsPoseOutsideInterpolationGap() {
+    void rejectsPoseOutsideCaptureAgeLimit() {
         AlertEngineSettings settings = new AlertEngineSettings(
                 true, Duration.ofSeconds(120), Duration.ofSeconds(30), Duration.ofSeconds(1),
                 Duration.ofMillis(500), 2.0, 64, Duration.ofMinutes(5));

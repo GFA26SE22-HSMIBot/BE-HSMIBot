@@ -24,7 +24,8 @@ public record AlertResponse(Long id, String type, String severity, String title,
                             Instant locationTimestamp,
                             Instant firstDetectedAt,
                             Instant lastDetectedAt,
-                            List<AlertSeverityHistoryItem> severityHistory) {
+                            List<AlertSeverityHistoryItem> severityHistory,
+                            Instant eventAt, Instant locationResolvedAt, String mapHash) {
 
     public static AlertResponse from(Alert a, AlertRecipient r) {
         return from(a, r, List.of(), List.of());
@@ -46,6 +47,7 @@ public record AlertResponse(Long id, String type, String severity, String title,
                 a.getPositionX(), a.getPositionY(), a.getRobotYaw(),
                 a.getRobotId(), a.getPoseTimestamp(),
                 a.getFirstDetectedAt(), a.getLastDetectedAt(),
-                severityHistory == null ? List.of() : severityHistory);
+                severityHistory == null ? List.of() : severityHistory,
+                a.getObservationTimestamp(), a.getLocationResolvedAt(), a.getLocationMapHash());
     }
 }

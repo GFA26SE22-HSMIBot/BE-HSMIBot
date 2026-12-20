@@ -66,7 +66,7 @@ public class PoseHistoryService {
             var entry = ring.floorEntry(observationAt);
             if (entry == null || !entry.getValue().localizationReady()
                     || (notBefore != null && entry.getKey().isBefore(notBefore))
-                    || entry.getKey().plus(settings.getMaxPoseInterpolationGap()).isBefore(observationAt)) {
+                    || entry.getKey().plus(settings.getPoseMaxAge()).isBefore(observationAt)) {
                 return Optional.empty();
             }
             return Optional.of(entry.getValue());

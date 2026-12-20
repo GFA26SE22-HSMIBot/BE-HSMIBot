@@ -270,13 +270,13 @@ class MissionRoutePlanIntegrationTest {
           robot,house,UUID.randomUUID().toString(),capturedAt,"FIRE","Fire","Observation",0.99,
           null,null,null,List.of(),null,null,null));
   var alert=alerts.findById(result.alertId()).orElseThrow();
-  assertThat(alert.getLocationSource()).isEqualTo("MISSION_ENDPOINT");
-  assertThat(alert.getLocationStatus()).isEqualTo("ESTIMATED");
-  assertThat(alert.getZoneNameSnapshot()).isEqualTo("ZONE_A");
-  assertThat(alert.getPoseTimestamp()).isEqualTo(Instant.parse(travelling.path("confirmedAt").asText()));
+  assertThat(alert.getLocationSource()).isEqualTo("NONE");
+  assertThat(alert.getLocationStatus()).isEqualTo("UNKNOWN");
+  assertThat(alert.getZoneNameSnapshot()).isNull();
+  assertThat(alert.getPoseTimestamp()).isNull();
   assertThat(alert.getPositionX()).isNull();
   assertThat(recipients.findByAlertAlertId(result.alertId())).singleElement()
-          .satisfies(row->assertThat(row.getLocationSnapshot().getZoneName()).isEqualTo("ZONE_A"));
+          .satisfies(row->assertThat(row.getLocationSnapshot()).isNull());
  }
 
  @Test void returnToStartIsOptInAndCountedInTheBudget(){

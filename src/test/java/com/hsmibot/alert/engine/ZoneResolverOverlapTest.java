@@ -7,6 +7,7 @@ import com.hsmibot.mapping.service.ActiveMaps;
 import com.hsmibot.mapping.service.MapGeometry;
 import com.hsmibot.mapping.service.MapLayoutChanged;
 import com.hsmibot.mission.repository.MissionRepository;
+import com.hsmibot.robot.service.RobotTelemetryService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -91,10 +92,22 @@ class ZoneResolverOverlapTest {
         assertThat(resolver.resolve(10L, 1L, capture, history.nearest(1L, capture).orElseThrow())
                 .zoneNameSnapshot()).isEqualTo("Kitchen");
         assertThat(resolver.resolve(10L, 1L, after.at(), after).zoneNameSnapshot()).isEqualTo("Living room");
+        var mode = new RobotTelemetryService.Mode(
+                "NAVIGATION", "ACTIVE", "home", map.getImageSha256(), null, List.of(), null, null, null, 0, true);
+        var start = new RobotTelemetryService.PlanPoint(1, 1);
+        var inKitchen = new RobotTelemetryService.PlanPoint(1.5, 1);
+        var inLivingRoom = new RobotTelemetryService.PlanPoint(3, 1);
+        var route = resolver.estimateFromRoute(10L, 1L, 17L, mode, List.of(start, inKitchen), capture);
+        assertThat(route.zoneNameSnapshot()).isEqualTo("Kitchen");
+        assertThat(route.locationSource()).isEqualTo("MISSION_ESTIMATE");
+        assertThat(route.positionX()).isNull();
+        assertThat(resolver.estimateFromRoute(10L, 1L, 17L, mode, List.of(start, inLivingRoom), capture)).isNull();
+        assertThat(resolver.estimateFromDestination(10L, 1L, 17L, mode, 3, 1, capture)
+                .zoneNameSnapshot()).isEqualTo("Living room");
         var outside = new PoseHistoryService.PoseSample(capture, null, "home", 5, 1, 0, true, map.getImageSha256());
         assertThat(resolver.resolve(10L, 1L, capture, outside).locationSource()).isEqualTo("POSE_OUTSIDE_ZONE");
         var justOutside = new PoseHistoryService.PoseSample(capture, null, "home", -0.024, 1, 0, true, map.getImageSha256());
-        assertThat(resolver.resolve(10L, 1L, capture, justOutside).zoneNameSnapshot()).isEqualTo("Kitchen");
+        assertThat(resolver.resolve(10L, 1L, capture, justOutside).locationStatus()).isEqualTo("UNNAMED");
         var wrongHash = new PoseHistoryService.PoseSample(capture, null, "home", 1, 1, 0, true, "b".repeat(64));
         assertThat(resolver.resolve(10L, 1L, capture, wrongHash).zone()).isNull();
         var missingHash = new PoseHistoryService.PoseSample(capture, null, "home", 1, 1, 0, true);
