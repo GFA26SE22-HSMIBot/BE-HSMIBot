@@ -29,6 +29,33 @@ public class VoiceCommandController {
         this.accounts = accounts;
     }
 
+    @GetMapping("/activity")
+    @Operation(operationId = "getAssistantActivity", summary = "Kiểm tra robot có đang làm nhiệm vụ khi mở trợ lý")
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Chỉ trả chi tiết nếu có quyền xem nhật ký",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = VoiceCommandDtos.ActivityResponse.class),
+                examples = @ExampleObject(value = "{\"data\":{\"busy\":true,\"mission\":null}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Thiếu mã robot hoặc mã không hợp lệ",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"INVALID_REQUEST\",\"message\":\"Thông tin không hợp lệ.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Chưa đăng nhập",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"UNAUTHORIZED\",\"message\":\"Vui lòng đăng nhập lại.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Cần là gia chủ hoặc thành viên được ra lệnh cho robot",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"HOUSE_POLICY_DENIED\",\"message\":\"Bạn chưa được cấp quyền.\",\"fieldErrors\":{}}"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Không tìm thấy nhà hoặc robot trong nhà",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.hsmibot.common.api.ApiError.class),
+                examples = @ExampleObject(value = "{\"code\":\"ROBOT_NOT_FOUND\",\"message\":\"Không tìm thấy robot trong nhà.\",\"fieldErrors\":{}}")))
+    })
+    public ApiResponse<VoiceCommandDtos.Activity> activity(
+            @Parameter(hidden = true) Principal principal,
+            @Parameter(hidden = true) @RequestHeader(value = "X-Account-Id", required = false) Long accountHeader,
+            @Parameter(description = "Nhà đang sử dụng", example = "10") @PathVariable Long houseId,
+            @Parameter(description = "Robot thuộc nhà đang sử dụng", example = "7") @RequestParam Long robotId) {
+        return ApiResponse.of(service.activity(accounts.resolve(principal, accountHeader), houseId, robotId));
+    }
+
     @PostMapping
     @Operation(operationId = "analyzeHouseVoiceCommand", summary = "Phân tích lệnh giọng nói và tùy chọn tạo Mission theo quyền Mission")
     @ApiResponses({
