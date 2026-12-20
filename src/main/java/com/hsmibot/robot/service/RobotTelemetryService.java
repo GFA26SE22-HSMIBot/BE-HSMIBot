@@ -89,7 +89,12 @@ public class RobotTelemetryService {
             @Schema(description="DHT22 nhiệt độ, °C.") Reading temperatureC,
             @Schema(description="DHT22 độ ẩm, %.") Reading humidityPct,
             @Schema(description="Phản hồi tương đối MQ-2 và trạng thái hiệu chuẩn; null nếu không gửi.",nullable=true) GasEstimate mq2,
-            @Schema(description="Phản hồi tương đối MQ-135 và trạng thái hiệu chuẩn; null nếu không gửi.",nullable=true) GasEstimate mq135) {}
+            @Schema(description="Phản hồi tương đối MQ-135 và trạng thái hiệu chuẩn; null nếu không gửi.",nullable=true) GasEstimate mq135, Reading mq2Adc, Reading mq135Adc) {
+        public Environment(Instant receivedAt, Integer sampleAgeMs, Reading mq2RawAdc, Reading mq135RawAdc,
+                           Reading temperatureC, Reading humidityPct, GasEstimate mq2, GasEstimate mq135) {
+            this(receivedAt, sampleAgeMs, mq2RawAdc, mq135RawAdc, temperatureC, humidityPct, mq2, mq135, null, null);
+        }
+    }
     @Schema(name="RobotCurrentZone", description="Display zone from a recent pose on the active map.")
     public record CurrentZone(Long mapId, Long zoneId, String zoneName, Instant sampledAt) {}
     @Schema(name="RobotStatus") public record Status(
@@ -151,7 +156,7 @@ public class RobotTelemetryService {
     private record LocalizationSample(String status, String startPose, String amcl, int ageMs, Covariance covariance, Long missionId) {}
     /** One Arduino line as it arrived on the wire: every sensor shares ageMs, a null value is that sensor reporting nothing. */
     private record Sample(int ageMs, Integer mq2RawAdc, Integer mq135RawAdc, BigDecimal temperatureC, BigDecimal humidityPct,
-                          GasEstimate mq2, GasEstimate mq135) {}
+                          GasEstimate mq2, GasEstimate mq135, boolean filteredMq, Integer mq2Adc, Integer mq135Adc) {}
     /**
      * {@code environmentReported} is the wire distinction the contract makes: the key was present,
      * whether as an object or as an explicit null. A null {@code environment} with the flag set is a
@@ -179,6 +184,7 @@ public class RobotTelemetryService {
     private final Set<Long> offline = ConcurrentHashMap.newKeySet();
     private final com.hsmibot.environment.EnvironmentSettings environment;
     private final com.hsmibot.environment.service.EnvironmentMonitoringService monitoring;
+    private final com.hsmibot.environment.service.MqAdcMonitoring mqAdc;
     private final org.springframework.context.ApplicationEventPublisher events;
     private final PoseHistoryService poseHistory;
     private final ZoneResolverService zoneResolver;
@@ -206,12 +212,13 @@ public class RobotTelemetryService {
             com.hsmibot.realtime.HouseRealtimePublisher realtime,
             com.hsmibot.environment.EnvironmentSettings environment,
             com.hsmibot.environment.service.EnvironmentMonitoringService monitoring,
+            com.hsmibot.environment.service.MqAdcMonitoring mqAdc,
             org.springframework.context.ApplicationEventPublisher events,
             PoseHistoryService poseHistory,
             @org.springframework.context.annotation.Lazy ZoneResolverService zoneResolver,
             AlertEngineSettings locationSettings) {
         this.settings=settings; this.contract=contract; this.robots=robots; this.history=history; this.access=access; this.tx=new TransactionTemplate(tm);
-        this.realtime=realtime; this.environment=environment; this.monitoring=monitoring; this.events=events;
+        this.realtime=realtime; this.environment=environment; this.monitoring=monitoring; this.mqAdc=mqAdc; this.events=events;
         this.poseHistory = poseHistory;
         this.zoneResolver = zoneResolver;
         this.locationSettings = locationSettings;
@@ -317,18 +324,27 @@ public class RobotTelemetryService {
     }
 
     private void monitor(Long robotId, Status view, Snapshot snapshot, boolean newPacket) {
+        Environment sample = view.environment();
+        Instant now = Instant.now();
+        Instant sampledAt = sample.sampleAgeMs() == null ? null : snapshot.sentAt().minusMillis(sample.sampleAgeMs());
+        boolean fresh = sampledAt != null && !sampledAt.isBefore(now.minusSeconds(environment.getStaleSeconds()))
+                && !sampledAt.isAfter(now.plusSeconds(environment.getStaleSeconds()));
+        var wire = snapshot.environment();
+        if (newPacket && fresh && view.online() && wire != null && wire.filteredMq()) {
+            try {
+                mqAdc.accept(robotId, sampledAt, wire.mq2Adc(), wire.mq135Adc());
+            } catch (RuntimeException e) {
+                log.warn("MQ ADC monitoring deferred ({})", e.getClass().getSimpleName());
+            }
+        }
         try {
-            Environment sample = view.environment();
-            Instant now = Instant.now();
-            Instant sampledAt = sample.sampleAgeMs() == null ? null : snapshot.sentAt().minusMillis(sample.sampleAgeMs());
-            boolean ppmFresh = sampledAt != null && !sampledAt.isBefore(now.minusSeconds(environment.getStaleSeconds()))
-                    && !sampledAt.isAfter(now.plusSeconds(environment.getStaleSeconds()));
             monitoring.evaluate(robotId,
-                    environmentReadings(sample, view.online(), ppmFresh ? sampledAt : null, newPacket && ppmFresh), now);
+                    environmentReadings(sample, view.online(), fresh ? sampledAt : null, newPacket && fresh), now);
         } catch (RuntimeException e) {
             log.warn("Environment monitoring deferred ({})", e.getClass().getSimpleName());
         }
     }
+
     static List<com.hsmibot.environment.service.EnvironmentMonitoringService.Reading> environmentReadings(
             Environment view, boolean online, Instant sampledAt, boolean ppmFresh) {
         var mq2 = rawGasReading("SMOKE", view.mq2RawAdc(), online, sampledAt);
@@ -642,7 +658,9 @@ public class RobotTelemetryService {
                 reading(status, "TEMPERATURE", "CELSIUS", sample == null ? null : sample.temperatureC(), age),
                 reading(status, "HUMIDITY", "PERCENT", sample == null ? null : sample.humidityPct(), age),
                 sample == null ? null : sample.mq2(),
-                sample == null ? null : sample.mq135());
+                sample == null ? null : sample.mq135(),
+                reading(status, "MQ2", "ADC", sample == null ? null : decimal(sample.mq2Adc()), age),
+                reading(status, "MQ135", "ADC", sample == null ? null : decimal(sample.mq135Adc()), age));
     }
     /** A sensor that reported nothing is UNAVAILABLE on its own, whatever the sample's freshness is. */
     private static Reading reading(String sampleStatus, String metric, String unit, BigDecimal value, Long ageMs) {
@@ -705,7 +723,10 @@ public class RobotTelemetryService {
                 e.path("mq135RawAdc").isNull() ? null : e.path("mq135RawAdc").asInt(),
                 e.path("temperatureC").isNull() ? null : e.path("temperatureC").decimalValue(),
                 e.path("humidityPct").isNull() ? null : e.path("humidityPct").decimalValue(),
-                gasEstimate(e.path("mq2")), gasEstimate(e.path("mq135")));
+                e.has("mq2Adc") ? null : gasEstimate(e.path("mq2")),
+                e.has("mq135Adc") ? null : gasEstimate(e.path("mq135")), e.has("mq2Adc"),
+                e.path("mq2Adc").isIntegralNumber() ? e.path("mq2Adc").asInt() : null,
+                e.path("mq135Adc").isIntegralNumber() ? e.path("mq135Adc").asInt() : null);
     }
     private static GasEstimate gasEstimate(JsonNode n) {
         if (n.isMissingNode() || n.isNull()) return null;

@@ -331,5 +331,13 @@
    "89"
   ],
   "reason": "Adds nullable capture location metadata independently of older Alert writers."
+ },
+ "V91__mq_adc_monitoring.sql": {
+  "sha256": "d0f420abd996451003eb25620a426d2f287f8f54ee12e8fd8f36019fb1ca86e9",
+  "backward_compatible": true,
+  "compatible_from": [
+   "90"
+  ],
+  "reason": "Adds independent ADC policies, states, and history without modifying legacy readings or thresholds."
  }
 }

@@ -45,7 +45,7 @@ public class MqttContract {
     public static final int ENVIRONMENT_RAW_MAX = 65535;
     private static final Set<String> ENVIRONMENT = Set.of("ageMs","mq2RawAdc","mq135RawAdc","temperatureC","humidityPct");
     /** Additive MQ ppm estimates; omit when the Robot has no calibration config. */
-    private static final Set<String> ENVIRONMENT_OPTIONAL = Set.of("mq2","mq135");
+    private static final Set<String> ENVIRONMENT_OPTIONAL = Set.of("mq2","mq135","mq2Adc","mq135Adc");
     private static final Set<String> GAS_ESTIMATE = Set.of("gas","calibrationStatus","ppm");
     private static final Set<String> GAS_ESTIMATE_OPTIONAL = Set.of(
             "rsOhm","rsOverR0","measurementStatus");
@@ -373,6 +373,9 @@ public class MqttContract {
                     || !integer(env.path("ageMs"), 0, 60000, false)
                     || !integer(env.path("mq2RawAdc"), 0, ENVIRONMENT_RAW_MAX, true)
                     || !integer(env.path("mq135RawAdc"), 0, ENVIRONMENT_RAW_MAX, true)
+                    || env.has("mq2Adc") != env.has("mq135Adc")
+                    || env.has("mq2Adc") && (!integer(env.path("mq2Adc"), 0, 1023, true)
+                        || !integer(env.path("mq135Adc"), 0, 1023, true))
                     || !number(env.path("temperatureC"), -50, 150, true)
                     || !number(env.path("humidityPct"), 0, 100, true)
                     || !gasEstimate(env.path("mq2")) || !gasEstimate(env.path("mq135")))) throw invalid();
