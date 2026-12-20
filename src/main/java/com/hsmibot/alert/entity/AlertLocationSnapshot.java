@@ -53,7 +53,7 @@ public class AlertLocationSnapshot {
         s.frameId = zone.getFrameId() != null ? zone.getFrameId() : map == null ? null : map.getFrameId();
         s.zoneId = zone.getZoneId();
         s.zoneKey = zone.getZoneKey();
-        s.zoneName = zone.getZoneName();
+        s.zoneName = alert.getZoneNameSnapshot() == null ? zone.getZoneName() : alert.getZoneNameSnapshot();
         s.boundaryData = zone.getBoundaryData();
         return s;
     }

@@ -16,6 +16,7 @@ import com.hsmibot.realtime.HouseRealtimePublisher;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -83,12 +84,16 @@ class AlertLocationCoordinatorTest {
     }
 
     @Test
-    void idleAlertWaitsForScanInsteadOfUsingTheOldAmclPose() {
+    void idleAlertWithoutCaptureTelemetryCanUseASharedStationaryScan() {
         var alert = alert(NOW.minusSeconds(16));
         alert.setLocationSource(AlertLocationResolver.IDLE_SCAN_PENDING);
         var second = alert(NOW.minusSeconds(2));
         second.setAlertId(2L);
         second.setLocationSource(AlertLocationResolver.IDLE_SCAN_PENDING);
+        when(resolver.retention(AlertLocationResolver.IDLE_SCAN_PENDING)).thenReturn(Duration.ofSeconds(60));
+        when(resolver.captureMissionId(any(Alert.class))).thenReturn(null);
+        when(resolver.retry(any(Alert.class), eq(10L), any(Instant.class)))
+                .thenReturn(LocationResolution.unknown(null));
         when(alerts.findByLocationStatusOrderByObservationTimestampAscAlertIdAsc(eq("PENDING"), any()))
                 .thenReturn(List.of(alert))
                 .thenReturn(List.of(alert, second));
@@ -123,18 +128,67 @@ class AlertLocationCoordinatorTest {
         assertThat(alert.getLocationSource()).isEqualTo("SCAN_MATCHING");
         assertThat(alert.getZoneNameSnapshot()).isEqualTo("Kitchen");
         assertThat(second.getZoneNameSnapshot()).isEqualTo("Kitchen");
-        verifyNoInteractions(resolver);
         verify(operations).locateAlert(anyLong(), anyLong(), any());
         verify(realtime).alertUpdated(alert, 10L, "CRITICAL", "CRITICAL", "LOCATION");
     }
 
     @Test
-    void stationaryScanIsNotRequestedForAnExpiredCapture() {
+    void scanWindowDoesNotExpireAnAlertThatCanStillFindCaptureTelemetry() {
         var alert = alert(NOW.minusSeconds(21));
         alert.setLocationSource(AlertLocationResolver.IDLE_SCAN_PENDING);
+        when(resolver.retention(AlertLocationResolver.IDLE_SCAN_PENDING)).thenReturn(Duration.ofSeconds(60));
+        when(resolver.retry(alert, 10L, alert.getObservationTimestamp())).thenReturn(LocationResolution.unknown(null));
+        when(telemetry.recentlyOnline(1L)).thenReturn(true);
         service.enrichPendingAlerts();
-        assertThat(alert.getLocationStatus()).isEqualTo("UNKNOWN");
-        verifyNoInteractions(operations, resolver);
+        assertThat(alert.getLocationStatus()).isEqualTo("PENDING");
+        verifyNoInteractions(operations);
+    }
+
+    @Test
+    void stationaryPreparationResultCanResolveAlertsOnlyInThatMission() {
+        var alert = alert(NOW.minusSeconds(4));
+        alert.setLocationSource(AlertLocationResolver.MISSION_ZONE_PENDING);
+        var other = alert(NOW.minusSeconds(3));
+        other.setAlertId(2L);
+        other.setLocationSource(AlertLocationResolver.MISSION_ZONE_PENDING);
+        when(alerts.findByLocationStatusOrderByObservationTimestampAscAlertIdAsc(eq("PENDING"), any()))
+                .thenReturn(List.of(alert, other));
+        when(resolver.retention(AlertLocationResolver.MISSION_ZONE_PENDING)).thenReturn(Duration.ofSeconds(120));
+        when(resolver.retry(any(Alert.class), eq(10L), any(Instant.class))).thenReturn(LocationResolution.unknown(null));
+        when(resolver.captureMissionId(alert)).thenReturn(217L);
+        when(resolver.captureMissionId(other)).thenReturn(218L);
+        when(telemetry.localizingMissionId(1L)).thenReturn(217L);
+        when(telemetry.recentlyOnline(1L)).thenReturn(true);
+
+        var map = new RobotMap();
+        map.setMapId(20L);
+        map.setStatus("READY");
+        map.setRobotMapKey("home");
+        map.setImageSha256("a".repeat(64));
+        when(maps.find(10L)).thenReturn(Optional.of(map));
+        when(resolver.matchesCaptureMap(alert, map)).thenReturn(true);
+        when(operations.locateAlertDuringPreparation(10L, 1L, alert.getObservationTimestamp())).thenReturn(
+                new LocalizationRequestView("scan", "AUTO_LOCALIZE", "SENT", null, NOW, null));
+        service.enrichPendingAlerts();
+
+        var details = JsonMapper.builder().build().createObjectNode()
+                .put("mapKey", "home").put("mapSha256", map.getImageSha256()).put("source", "AMCL")
+                .put("localizedAt", NOW.toString()).put("x", 1).put("y", -1).put("yaw", 0);
+        when(operations.find("scan")).thenReturn(Optional.of(new LocalizationRequestView(
+                "scan", "AUTO_LOCALIZE", "ACCEPTED", "ALERT_LOCATION_RESOLVED", NOW, NOW)));
+        when(operations.alertLocationResult("scan")).thenReturn(Optional.of(details));
+        var zone = new Zone();
+        zone.setZoneId(29L);
+        zone.setZoneName("Kitchen");
+        when(zones.resolveOnMap(map, 10L, 1L, 1, -1, 0, NOW, "AMCL")).thenReturn(
+                new LocationResolution(20L, "1", zone, "Kitchen", java.math.BigDecimal.ONE, null, null, NOW,
+                        "RESOLVED", "AMCL", null));
+        service.enrichPendingAlerts();
+
+        assertThat(alert.getLocationStatus()).isEqualTo("RESOLVED");
+        assertThat(alert.getPositionX()).isEqualByComparingTo("1");
+        assertThat(other.getLocationStatus()).isEqualTo("PENDING");
+        verify(operations, never()).locateAlert(anyLong(), anyLong(), any());
     }
 
     private Alert alert(Instant at) {

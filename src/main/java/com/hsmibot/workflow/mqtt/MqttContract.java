@@ -349,7 +349,10 @@ public class MqttContract {
         try { java.time.Instant.parse(n.path("sentAt").asText()); } catch (Exception e) { throw invalid(); }
         var pose = n.path("pose");
         if (!pose.isNull()) {
-            if (!pose.isObject() || !pose.propertyNames().equals(Set.of("frameId","x","y","yaw","ageMs"))
+            var poseFields = new java.util.HashSet<>(pose.propertyNames());
+            poseFields.remove("source");
+            if (!pose.isObject() || !poseFields.equals(Set.of("frameId","x","y","yaw","ageMs"))
+                    || (pose.has("source") && !text(pose.path("source"), Set.of("AMCL", "ODOMETRY")))
                     || !"map".equals(pose.path("frameId").asText())
                     || !bounded(pose.path("x"), 1000) || !bounded(pose.path("y"), 1000) || !bounded(pose.path("yaw"), Math.PI + 1e-6)
                     || !pose.path("ageMs").isIntegralNumber() || pose.path("ageMs").asLong() < 0 || pose.path("ageMs").asLong() > 60000)

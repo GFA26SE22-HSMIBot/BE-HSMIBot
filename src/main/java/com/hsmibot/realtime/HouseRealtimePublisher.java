@@ -146,6 +146,10 @@ public class HouseRealtimePublisher {
         if (alert.getZoneNameSnapshot() != null) data.put("zoneNameSnapshot", alert.getZoneNameSnapshot());
         if (alert.getLocationStatus() != null) data.put("locationStatus", alert.getLocationStatus());
         if (alert.getLocationSource() != null) data.put("locationSource", alert.getLocationSource());
+        if (alert.getPoseTimestamp() != null) data.put("locationTimestamp", alert.getPoseTimestamp().toString());
+        if (alert.getPositionX() != null) data.put("positionX", alert.getPositionX());
+        if (alert.getPositionY() != null) data.put("positionY", alert.getPositionY());
+        if (alert.getRobotYaw() != null) data.put("robotYaw", alert.getRobotYaw());
         if (alert.getCategory() != null) data.put("category", alert.getCategory());
     }
 

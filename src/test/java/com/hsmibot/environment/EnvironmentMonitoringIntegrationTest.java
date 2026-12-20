@@ -192,7 +192,7 @@ class EnvironmentMonitoringIntegrationTest {
   Instant sentAt=Instant.now().minusSeconds(1);
   String packet="""
     {"schemaVersion":2,"type":"TELEMETRY","robotId":"hsmibot","bootId":"%s","sequence":1,
-     "sentAt":"%s","pose":{"frameId":"map","x":1.4,"y":-0.5,"yaw":0,"ageMs":350},
+     "sentAt":"%s","pose":{"frameId":"map","x":1.4,"y":-0.5,"yaw":0,"ageMs":350,"source":"ODOMETRY"},
      "batteryMillivolts":null,"navigation":null,
      "localization":{"status":"READY","startPose":"CONFIGURED","amcl":"ACTIVE","ageMs":20,"covariance":null}}
     """.formatted(boot,sentAt);
@@ -204,6 +204,7 @@ class EnvironmentMonitoringIntegrationTest {
    assertThat(pose.at()).isEqualTo(captureAt);
    assertThat(pose.localizationReady()).isTrue();
    assertThat(pose.x()).isEqualTo(1.4);
+   assertThat(pose.source()).isEqualTo("ODOMETRY");
   });
   assertThat(poses.nearest(robot,captureAt.minusMillis(1))).isEmpty();
  }
@@ -234,7 +235,7 @@ class EnvironmentMonitoringIntegrationTest {
   var gapAt=at.plusMillis(1000);
   var gapPose=poses.nearest(robot,gapAt).orElseThrow();
   assertThat(new TransactionTemplate(manager).execute(tx->zoneResolver.resolve(house,robot,gapAt,gapPose))
-          .locationSource()).isEqualTo("POSE_OUTSIDE_ZONE");
+          .locationStatus()).isEqualTo("TRANSITION");
 
   roomPose(6,at.plusMillis(2500),1.10,"UNVERIFIED");
   assertThat(status.status(owner,robot).currentZone()).isNull();
@@ -262,6 +263,8 @@ class EnvironmentMonitoringIntegrationTest {
   zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.minusMillis(600), null, "test_rooms", 0.5, 0.5, 0, true, hash));
   zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.plusSeconds(1), null, "test_rooms", 1.5, 0.5, 0, true, hash));
   zoneResolver.track(robot, house, new PoseHistoryService.PoseSample(capture.plusSeconds(2), null, "test_rooms", 1.5, 0.5, 0, true, hash));
+  poses.record(robot, new PoseHistoryService.PoseSample(capture.minusMillis(600), null, "test_rooms", 0.5, 0.5, 0, true, hash, "ODOMETRY"));
+  poses.record(robot, new PoseHistoryService.PoseSample(capture.plusSeconds(2), null, "test_rooms", 1.5, 0.5, 0, true, hash));
   new TransactionTemplate(manager).executeWithoutResult(tx -> {
    var mission = missions.findById(missionId).orElseThrow();
    var completedAt = capture.plusSeconds(3);
@@ -288,6 +291,9 @@ class EnvironmentMonitoringIntegrationTest {
   assertThat(result.zoneNameSnapshot()).isEqualTo("KITCHEN");
   var alert = alerts.findById(result.alertId()).orElseThrow();
   assertThat(alert.getMapId()).isEqualTo(mapId);
+  assertThat(alert.getPositionX()).isEqualByComparingTo("0.5");
+  assertThat(alert.getPoseTimestamp()).isEqualTo(capture.minusMillis(600));
+  assertThat(alert.getLocationSource()).isEqualTo("ODOMETRY");
   assertThat(alert.getSeverity()).isEqualTo("CRITICAL");
   assertThat(alert.getMessage()).contains("KITCHEN", "Propane tương đương 2100 ppm", "CO₂ tương đương 600 ppm").doesNotContain("LIVING");
   assertThat(recipients.findByAlertAlertId(result.alertId())).singleElement().satisfies(recipient ->
@@ -308,7 +314,7 @@ class EnvironmentMonitoringIntegrationTest {
   });
   var missionAlert = alerts.findById(missionAlertId).orElseThrow();
   assertThat(missionAlert.getZoneNameSnapshot()).isEqualTo("KITCHEN");
-  assertThat(missionAlert.getPositionX()).isNull();
+  assertThat(missionAlert.getPositionX()).isEqualByComparingTo("0.5");
   assertThat(recipients.findByAlertAlertId(missionAlertId)).singleElement().satisfies(recipient ->
           assertThat(recipient.getLocationSnapshot().getZoneName()).isEqualTo("KITCHEN"));
  }

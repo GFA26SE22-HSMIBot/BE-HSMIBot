@@ -44,6 +44,7 @@ class ZoneResolverOverlapTest {
         map.setMapVersion("v1");
         map.setStatus("READY");
         map.setRobotMapKey("home");
+        map.setImageSha256("a".repeat(64));
         when(activeMaps.find(10L)).thenReturn(Optional.of(map));
 
         Zone large = zone(1L, "Phòng khách",
@@ -52,7 +53,7 @@ class ZoneResolverOverlapTest {
                 "[{\"x\":2,\"y\":2},{\"x\":4,\"y\":2},{\"x\":4,\"y\":4},{\"x\":2,\"y\":4}]");
         when(zones.findByMapMapIdOrderByZoneId(15L)).thenReturn(List.of(large, small));
 
-        var pose = new PoseHistoryService.PoseSample(Instant.now(), 15L, "home", 3.0, 3.0, 0, true);
+        var pose = new PoseHistoryService.PoseSample(Instant.now(), 15L, "home", 3.0, 3.0, 0, true, map.getImageSha256());
         resolver.warm(10L);
         LocationResolution hit = resolver.resolve(10L, 1L, Instant.now(), pose);
         assertThat(hit.locationStatus()).isEqualTo("RESOLVED");
@@ -92,6 +93,8 @@ class ZoneResolverOverlapTest {
         assertThat(resolver.resolve(10L, 1L, after.at(), after).zoneNameSnapshot()).isEqualTo("Living room");
         var outside = new PoseHistoryService.PoseSample(capture, null, "home", 5, 1, 0, true, map.getImageSha256());
         assertThat(resolver.resolve(10L, 1L, capture, outside).locationSource()).isEqualTo("POSE_OUTSIDE_ZONE");
+        var justOutside = new PoseHistoryService.PoseSample(capture, null, "home", -0.024, 1, 0, true, map.getImageSha256());
+        assertThat(resolver.resolve(10L, 1L, capture, justOutside).zoneNameSnapshot()).isEqualTo("Kitchen");
         var wrongHash = new PoseHistoryService.PoseSample(capture, null, "home", 1, 1, 0, true, "b".repeat(64));
         assertThat(resolver.resolve(10L, 1L, capture, wrongHash).zone()).isNull();
         var missingHash = new PoseHistoryService.PoseSample(capture, null, "home", 1, 1, 0, true);

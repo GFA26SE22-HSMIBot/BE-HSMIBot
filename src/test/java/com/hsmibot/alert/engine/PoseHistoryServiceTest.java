@@ -76,4 +76,17 @@ class PoseHistoryServiceTest {
         assertThat(history.nearest(1L, at.plusMillis(1500))).isEmpty();
         assertThat(history.nearest(1L, at.plusSeconds(3))).isPresent();
     }
+
+    @Test
+    void aFreshPoseFromBeforeTheMissionIsNotUsedForItsCapture() {
+        var history = new PoseHistoryService(new AlertEngineSettings(true, null, null, null, null, 2, 256, null));
+        Instant start = Instant.now().minusSeconds(2);
+        var before = new PoseHistoryService.PoseSample(start.minusMillis(400), 15L, "home", 1, 1, 0, true);
+        var during = new PoseHistoryService.PoseSample(start.plusMillis(500), 15L, "home", 2, 1, 0, true);
+        history.record(1L, before);
+        history.record(1L, during);
+
+        assertThat(history.nearest(1L, start.plusMillis(100), start)).isEmpty();
+        assertThat(history.nearest(1L, start.plusMillis(600), start)).contains(during);
+    }
 }

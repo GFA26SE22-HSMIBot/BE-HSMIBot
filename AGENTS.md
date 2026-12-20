@@ -13,10 +13,11 @@
 > serial/model, CPU, memory and uptime. Status APIs expose `host` only while the Robot is online. No migration.
 > Deploy Backend before Robot. See docs/integration/robot-host-telemetry-v1.md.
 >
-> Alerts use the pose at capture time during a Mission (2026-12-17, source). The 60 s pose history
-> accepts samples at or before capture within a 2 s gap. Route-derived zones are marked ESTIMATED.
-> An idle MQTT Robot matches a fresh LiDAR scan and checks stationary odometry before returning a zone.
-> The request covers a capture up to 20 s old and leaves the AMCL pose and navigation readiness intact.
+> Alerts prefer verified MQTT poses at capture time and fall back to the existing Mission zone history.
+> Samples must match the active map, the Mission map when available, and the capture window. An alert
+> can reuse a verified preparation pose or request a stationary LiDAR match from an idle Robot.
+> Both paths require the Robot's odometry to cover the capture. Pi telemetry can report optional
+> AMCL or ODOMETRY pose provenance. Deploy Backend before this Pi telemetry update.
 > Zone edits and map activation invalidate cached polygons after commit. Delivery proceeds immediately
 > and verified locations update the original alert and recipient snapshots.
 >
@@ -372,7 +373,7 @@ Có trường cron/status/threshold không đồng nghĩa có scheduler, state m
 - AppLayout: tab qua hash/localStorage, dữ liệu dashboard/telemetry/incidents mẫu;
   nhãn ROS/cloud connected không chứng minh kết nối thật.
 - Dashboard: dừng, về dock, dispatch chỉ cập nhật state/timer.
-- SLAM Studio/Navigation: bản đồ mẫu/localStorage, chỉnh layers/waypoints, path calculation
+- SLAM Studio/Navigation: bản đồ mẫu/localStorage, chỉnh lớp hiển thị và Endpoint, path calculation
   và robot icon tuần tra bằng timer; không gọi SLAM/Nav2 hoặc publish ROS.
 - Workflow service: template mặc định + custom CRUD localStorage, không gọi HTTP.
   createMission chỉ tạo object mô phỏng; orchestrator/simulation cập nhật bước bằng timer.

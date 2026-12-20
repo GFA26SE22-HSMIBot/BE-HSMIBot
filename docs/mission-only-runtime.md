@@ -12,6 +12,14 @@ One House owns one Map and multiple house-specific Workflows. A manual or schedu
 
 37 JPA tables remain active. Removed functionality: shared workflow library/version/binding, ownership transfer/recovery, browser push subscriptions/delivery, separate execution/status journals, reservation/dispatch tables, cleanup queues and schedule outbox. Historical records are retained outside the application search path, not deleted.
 
+## Mission Endpoint Tracking and Mission Zone History
+
+The frozen Mission Route Plan associates each navigation target with its MissionStep, Endpoint ID and assigned Zone ID. The route progress exposes the 1-based Mission step index and the Endpoint and Zone IDs for steps with one Endpoint. A multi-Endpoint patrol keeps its ordered targets in the plan.
+
+Mission Endpoint Tracking separates the current destination from the most recently completed Endpoint. A successful step result confirms the final Endpoint at the recorded completion time. Subsequent travel keeps the previous confirmed Zone, and consecutive confirmations in the same Zone appear as one entry in Mission Zone History. A completed destination without a Zone clears the confirmation. A patrol step has one result timestamp, so it confirms only the final Endpoint, including the first Endpoint if the step returned there.
+
+The Alert Location Resolver first uses a verified position from capture time. When no position or observed Zone is available, it can use the last confirmed Endpoint in the same Mission and on the same map. The completion must precede the observation and fall within the configured Zone history window. The alert stores the Endpoint's Zone as an estimate. The estimate does not supply robot coordinates.
+
 ## HTTP
 
 - POST `/api/houses/{houseId}/missions`: required `robotId`, `workflowId`, `name`, `type`; optional priority and MANUAL trigger. The Workflow determines effective mission type. Coordinate overrides are rejected. Existing Idempotency-Key is scoped to robot and account.
@@ -19,6 +27,7 @@ One House owns one Map and multiple house-specific Workflows. A manual or schedu
 - MOVE_TO_POINT additionally requires `MQTT_NAVIGATION_ENABLED=true` (else 409 NAVIGATION_DISABLED); there is no expiring authority deadline to renew. Backend resolves `endpointKey` on the House's READY Map (database, ACTIVE Endpoint; no Sync Now needed) into an absolute map pose `{x,y,yaw}` at start, requests `max_speed ≤ 0.2` (default 0.1) and `timeout_seconds` 1..120. The command is sent once inside the WORKFLOW message; the Robot ends it at its own timeout (`NAVIGATION_EXECUTION_TIMEOUT`) and renews only its local motor lease meanwhile.
 - POST `/api/houses/{houseId}/robots` (OWNER) registers a robot (OFFLINE, attached to the House's READY Map); GET `/api/houses/{houseId}/robots` lists them. GET `/api/robots/{id}/status` and `/api/houses/{houseId}/robots/status` return display-only online/pose/battery/navigation state from MQTT telemetry.
 - GET `/api/missions/{id}` and `/execution`: current Mission, task/step snapshots, outputs, errors and context. House HISTORY policy applies to reads.
+- GET `/api/missions/{id}/route-plan`: route, execution progress and `progress.endpointTracking`, including current step and Endpoint, last completed Endpoint, confirmed Zone timestamp and Zone history. House HISTORY policy applies to reads.
 - POST `/api/missions/{id}/cancel`: unsent work cancels locally. Sent work becomes CANCEL_REQUESTED and retains robot occupancy until genuine terminal evidence. After commit it publishes CANCEL for every sent, unfinished command of the Mission (every 500 ms for at most 10 s), so the running step stops and the queued ones never start. The Robot answers FAILED/`CANCELED_BY_BACKEND`, which becomes CANCELLED; any other failure stays FAILED. Successful final-step completion can win the cancellation race.
 - Pause/resume remain explicitly unsupported. Removed: workflow-runs, workflow-library/binding, ownership and Web Push routes, Mission `/history` and `/execution/history`. Completed Missions/steps and MissionEvents remain readable; historical audit tables are in the archive.
 

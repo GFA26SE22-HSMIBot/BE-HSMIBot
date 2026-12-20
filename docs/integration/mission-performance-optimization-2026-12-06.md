@@ -10,7 +10,7 @@ plans ten MOVE_TO_POINT steps alternating between two existing Endpoints on one 
 With Hibernate prepared-statement statistics on H2, the pre-change planner executed
 11 SQL statements (one Zone read and ten Endpoint reads). After the per-plan load, it
 executes 2 (one Zone read and one Endpoint read). This is a query-count result, not a
-production latency result. Existing route tests cover patrol waypoint order, Zone
+production latency result. Existing route tests cover patrol Endpoint order, Zone
 policies, warnings, preview, frozen plans and command output.
 
 The planner now loads the Map's Zones and, for a plan with navigable actions, its

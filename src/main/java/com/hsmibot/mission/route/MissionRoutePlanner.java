@@ -98,7 +98,7 @@ public class MissionRoutePlanner {
                 var r = resolved.get(i);
                 int seq = targets.size() + 1;
                 var applying = rules.stream().filter(rule -> distance(rule, r.x(), r.y()) <= settings.margin()).toList();
-                // Waypoints, docks and patrol stops may sit anywhere but KEEP_OUT. EXIT is refused in resolve().
+                // Endpoints may sit anywhere but KEEP_OUT. EXIT is refused in resolve().
                 for (var rule : applying) {
                     String type = rule.policy().ruleType();
                     boolean assigned = r.endpoint() != null && Objects.equals(r.endpoint().getZoneId(), rule.zone().getZoneId());

@@ -1,6 +1,7 @@
 package com.hsmibot.alert.api;
 
 import com.hsmibot.alert.entity.AlertRecipient;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -11,6 +12,7 @@ public record NotificationResponse(Long id, Long alertId, String type, String se
                                    AlertEventResponse event, String deliveryChannel, String deliveryStatus,
                                    LocalDateTime sentAt, LocalDateTime deliveredAt, LocalDateTime readAt,
                                    AlertLocationResponse location,
+                                   Long robotId, String locationStatus, String locationSource, Instant locationTimestamp,
                                    List<AlertEvidenceItem> evidence) {
 
     public static NotificationResponse from(AlertRecipient r) {
@@ -24,6 +26,7 @@ public record NotificationResponse(Long id, Long alertId, String type, String se
                 alert.getCreatedAt(), AlertEventResponse.from(alert), r.getDeliveryChannel(), r.getDeliveryStatus(),
                 r.getSentAt(), r.getDeliveredAt(), r.getReadAt(),
                 r.getLocationSnapshot() == null ? AlertLocationResponse.from(alert) : AlertLocationResponse.from(r.getLocationSnapshot()),
+                alert.getRobotId(), alert.getLocationStatus(), alert.getLocationSource(), alert.getPoseTimestamp(),
                 evidence == null ? List.of() : evidence);
     }
 }
