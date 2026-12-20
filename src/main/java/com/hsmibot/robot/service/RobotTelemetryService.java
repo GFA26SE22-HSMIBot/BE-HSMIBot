@@ -52,7 +52,8 @@ public class RobotTelemetryService {
             @Schema(description="Mét, frame map.",example="1.25") double x,
             @Schema(description="Mét, frame map.",example="-0.4") double y,
             @Schema(description="Radian, -pi..pi.",example="1.57") double yaw,
-            @Schema(description="Tuổi pose khi robot gửi (ms); null nếu lấy từ database.",example="120",nullable=true) Integer ageMs) {}
+            @Schema(description="Tuổi pose khi robot gửi (ms); null nếu lấy từ database.",example="120",nullable=true) Integer ageMs,
+            @Schema(description="Nguồn pose trong hệ tọa độ bản đồ.", allowableValues={"AMCL","ODOMETRY"}, nullable=true) String source) {}
     @Schema(name="RobotNavigationState") public record Navigation(
             @Schema(description="Cầu nối motor đang giữ lease thực thi.",example="false") boolean armed,
             @Schema(description="Cầu nối motor đã khóa lỗi; cần kiểm tra trước lần chạy tiếp.",example="false") boolean faulted,
@@ -245,15 +246,16 @@ public class RobotTelemetryService {
                 || (prior != null && (!localizationReady(prior) || !sameLocationSource(prior, snapshot)));
         long locationEpoch = resetLocation ? locationEpochs.merge(robotId, 1L, Long::sum)
                 : locationEpochs.getOrDefault(robotId, 0L);
+        Instant boundary = snapshot.sentAt().isBefore(snapshot.receivedAt())
+                ? snapshot.sentAt() : snapshot.receivedAt();
         if (resetLocation) {
-            Instant boundary = snapshot.sentAt().isBefore(snapshot.receivedAt())
-                    ? snapshot.sentAt() : snapshot.receivedAt();
             poseHistory.invalidate(robotId, boundary);
             zoneResolver.invalidateHistory(robotId, boundary);
             zonePositions.remove(robotId);
         }
         // Alert location reads this in-memory history even when the I/O worker is backlogged.
-        var pose = locationPose(snapshot);
+        var candidate = locationPose(snapshot);
+        var pose = resetLocation && candidate != null && candidate.at().isBefore(boundary) ? null : candidate;
         if (pose != null) poseHistory.record(robotId, pose);
         latest.put(robotId, snapshot);
         worker.execute(() -> {
@@ -393,7 +395,7 @@ public class RobotTelemetryService {
         if (s != null) return view(robot.getRobotId(), s, online(s));
         Pose pose = robot.getLastPositionX() == null || robot.getLastPositionY() == null ? null
                 : new Pose("map", robot.getLastPositionX().doubleValue(), robot.getLastPositionY().doubleValue(),
-                        robot.getLastOrientation() == null ? 0 : robot.getLastOrientation().doubleValue(), null);
+                        robot.getLastOrientation() == null ? 0 : robot.getLastOrientation().doubleValue(), null, null);
         Instant seen = robot.getLastSeenAt() == null ? null : robot.getLastSeenAt().atZone(ZoneOffset.UTC).toInstant();
         // Environment is in-memory latest state only; a database view never claims a sensor reading.
         return new Status(robot.getRobotId(), false, "DATABASE", seen, null, pose, null, robot.getBatteryVoltage(),
@@ -430,10 +432,13 @@ public class RobotTelemetryService {
         });
     }
 
-    private static boolean localizationReady(Snapshot snapshot) {
+    private boolean localizationReady(Snapshot snapshot) {
         return snapshot.localization() != null && "READY".equalsIgnoreCase(snapshot.localization().status())
+                && "ACTIVE".equals(snapshot.localization().amcl())
+                && snapshot.localization().ageMs() <= locationSettings.getPoseMaxAge().toMillis()
                 && (!snapshot.modeReported() || snapshot.mode() != null
-                && "NAVIGATION".equals(snapshot.mode().mode()) && "ACTIVE".equals(snapshot.mode().state()));
+                && "NAVIGATION".equals(snapshot.mode().mode()) && "ACTIVE".equals(snapshot.mode().state())
+                && snapshot.mode().ageMs() <= settings.getTelemetryOnlineSeconds() * 1000L);
     }
 
     private static boolean sameLocationSource(Snapshot first, Snapshot second) {
@@ -445,14 +450,15 @@ public class RobotTelemetryService {
     }
 
     private PoseSample locationPose(Snapshot s) {
-        if (s.pose() == null || !localizationReady(s)) return null;
+        if (s.pose() == null || !"map".equals(s.pose().frameId()) || !localizationReady(s)
+                || s.sentAt().isAfter(s.receivedAt().plus(locationSettings.getMaxPoseInterpolationGap()))) return null;
         Instant at = s.sentAt().minusMillis(s.pose().ageMs());
         if (at.isAfter(s.receivedAt())) at = s.receivedAt();
         if (!freshLocation(at)) return null;
         var mode = s.mode();
         return new PoseSample(at, null, mode == null ? null : mode.activeMap(),
                 s.pose().x(), s.pose().y(), s.pose().yaw(), true,
-                mode == null ? null : mode.activeMapSha256());
+                mode == null ? null : mode.activeMapSha256(), s.pose().source());
     }
 
     private boolean freshLocation(Instant at) {
@@ -649,7 +655,8 @@ public class RobotTelemetryService {
     private Snapshot snapshot(JsonNode n, Instant received) {
         var p = n.path("pose"); var nav = n.path("navigation"); var battery = n.path("batteryMillivolts");
         return new Snapshot(n.path("bootId").asText(), n.path("sequence").asLong(), Instant.parse(n.path("sentAt").asText()), received,
-                p.isNull() ? null : new Pose("map", p.path("x").asDouble(), p.path("y").asDouble(), p.path("yaw").asDouble(), p.path("ageMs").asInt()),
+                p.isNull() ? null : new Pose("map", p.path("x").asDouble(), p.path("y").asDouble(), p.path("yaw").asDouble(),
+                        p.path("ageMs").asInt(), text(p.path("source"))),
                 battery.isNull() ? null : battery.asInt(),
                 nav.isNull() ? null : new Navigation(nav.path("armed").asBoolean(), nav.path("faulted").asBoolean(), nav.path("graphReady").asBoolean()),
                 plan(n.path("plan")), n.has("environment"), sample(n.path("environment")),

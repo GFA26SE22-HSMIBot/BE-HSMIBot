@@ -14,7 +14,7 @@ public record LocationResolution(
         BigDecimal positionY,
         BigDecimal robotYaw,
         Instant poseTimestamp,
-        /** RESOLVED | UNNAMED | TRANSITION | UNKNOWN */
+        /** RESOLVED | ESTIMATED | UNNAMED | TRANSITION | UNKNOWN */
         String locationStatus,
         String locationSource,
         String correlationKey

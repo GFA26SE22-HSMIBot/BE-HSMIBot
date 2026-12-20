@@ -1,5 +1,7 @@
 package com.hsmibot.alert.engine;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.hsmibot.alert.entity.Alert;
 import com.hsmibot.alert.entity.AlertLocationSnapshot;
 import com.hsmibot.alert.repository.AlertRecipientRepository;
@@ -33,9 +35,11 @@ public class AlertLocationCoordinator {
     private static final Logger log = LoggerFactory.getLogger(AlertLocationCoordinator.class);
 
     private record ScanRequest(String id, Long houseId, Long mapId, String mapKey, String mapHash,
-                               Instant eventAt, Instant sentAt) {}
+                               Long missionId, boolean preparing, Instant eventAt, Instant sentAt) {}
 
     private final Map<Long, ScanRequest> scans = new HashMap<>();
+    private final Cache<Long, Boolean> scanAttempts = Caffeine.newBuilder()
+            .maximumSize(4096).expireAfterWrite(SCAN_WINDOW).build();
     private final AlertRepository alerts;
     private final AlertRecipientRepository recipients;
     private final ZoneResolverService zones;
@@ -68,13 +72,8 @@ public class AlertLocationCoordinator {
     public void enrichPendingAlerts() {
         var pending = alerts.findByLocationStatusOrderByObservationTimestampAscAlertIdAsc("PENDING", PageRequest.of(0, 256));
         var now = clock.instant();
-        var idleScans = pending.stream().filter(this::needsScan)
-                .collect(Collectors.groupingBy(Alert::getRobotId));
-        scans.keySet().retainAll(idleScans.keySet());
-        idleScans.forEach((robotId, robotAlerts) -> enrichFromScan(robotId, robotAlerts, now));
-
         for (Alert alert : pending) {
-            if (needsScan(alert) || !"PENDING".equals(alert.getLocationStatus())) continue;
+            if (!"PENDING".equals(alert.getLocationStatus())) continue;
             Instant at = alert.getObservationTimestamp();
             Long houseId = alert.getHouse().getHouseId();
             if (at == null || at.isBefore(now.minus(resolver.retention(alert.getLocationSource())))
@@ -83,14 +82,16 @@ public class AlertLocationCoordinator {
                 continue;
             }
             var location = resolver.retry(alert, houseId, at);
-            if (!"UNKNOWN".equals(location.locationStatus()) || CurrentZoneTracker.SOURCE.equals(location.locationSource())) {
+            if (!"UNKNOWN".equals(location.locationStatus())) {
                 update(alert, houseId, location);
             }
         }
-    }
-
-    private boolean needsScan(Alert alert) {
-        return AlertLocationResolver.IDLE_SCAN_PENDING.equals(alert.getLocationSource());
+        var candidates = pending.stream()
+                .filter(alert -> "PENDING".equals(alert.getLocationStatus()) && alert.getRobotId() != null
+                        && AlertLocationResolver.usesRobotOperation(alert))
+                .collect(Collectors.groupingBy(Alert::getRobotId));
+        scans.keySet().retainAll(candidates.keySet());
+        candidates.forEach((robotId, robotAlerts) -> enrichFromScan(robotId, robotAlerts, now));
     }
 
     private void enrichFromScan(Long robotId, List<Alert> pending, Instant now) {
@@ -105,45 +106,52 @@ public class AlertLocationCoordinator {
             if (data != null && outcome != null && "ACCEPTED".equals(outcome.status())
                     && observed != null && !observed.isBefore(request.sentAt().minusSeconds(1))
                     && !observed.isAfter(request.sentAt().plusSeconds(10))
-                    && sameMap(request, activeMap) && "SCAN_MATCHING".equals(data.path("source").asText())
+                    && sameMap(request, activeMap)
                     && request.mapKey().equals(data.path("mapKey").asText())
                     && request.mapHash().equals(data.path("mapSha256").asText())) {
                 Instant localizedAt = Instant.parse(data.path("localizedAt").asText());
-                if (!localizedAt.isBefore(request.eventAt()) && !localizedAt.isAfter(observed)) {
+                String source = data.path("source").asText();
+                boolean verifiedSource = "SCAN_MATCHING".equals(source) || request.preparing() && "AMCL".equals(source);
+                if (verifiedSource && !localizedAt.isBefore(request.eventAt()) && !localizedAt.isAfter(observed)) {
                     var location = zones.resolveOnMap(activeMap, request.houseId(), robotId,
                             data.path("x").asDouble(), data.path("y").asDouble(), data.path("yaw").asDouble(),
-                            localizedAt, "SCAN_MATCHING");
+                            localizedAt, source);
                     for (Alert alert : pending) {
-                        if (covered(alert, request, localizedAt) && !"UNKNOWN".equals(location.locationStatus())) {
+                        if (covered(alert, request, localizedAt)
+                                && Objects.equals(request.missionId(), resolver.captureMissionId(alert))
+                                && (request.missionId() == null || resolver.matchesCaptureMap(alert, activeMap))
+                                && !"UNKNOWN".equals(location.locationStatus())) {
                             update(alert, request.houseId(), location);
                         }
                     }
                 }
             }
-            // A failed or rejected request finishes the originating alert. A later capture can request a new scan.
-            pending.stream().filter(this::needsScan)
-                    .filter(alert -> covered(alert, request, request.eventAt())).forEach(this::expire);
         }
 
+        if (!telemetry.recentlyOnline(robotId)) return;
+        Long preparingMission = telemetry.localizingMissionId(robotId);
         for (Alert alert : pending) {
-            if (!needsScan(alert)) continue;
+            if (!"PENDING".equals(alert.getLocationStatus()) || scanAttempts.getIfPresent(alert.getAlertId()) != null) continue;
             Instant at = alert.getObservationTimestamp();
-            if (at == null || at.isBefore(now.minus(SCAN_WINDOW))
-                    || at.isAfter(now.plus(settings.getMaxPoseInterpolationGap()))) {
-                expire(alert);
-                continue;
-            }
-            if (at.isAfter(now) || !telemetry.recentlyOnline(robotId)) continue;
+            if (at.isBefore(now.minus(SCAN_WINDOW)) || at.isAfter(now)) continue;
+            Long missionId = resolver.captureMissionId(alert);
+            if (missionId == null && AlertLocationResolver.MISSION_ZONE_PENDING.equals(alert.getLocationSource())) continue;
+            boolean preparing = preparingMission != null && preparingMission > 0;
+            if (preparing && !preparingMission.equals(missionId)) continue;
+            // Allow the normal telemetry interval to arrive before requesting an independent scan.
+            if (!preparing && at.plus(settings.getMaxPoseInterpolationGap()).isAfter(now)) continue;
             Long houseId = alert.getHouse().getHouseId();
             var map = maps.find(houseId).orElse(null);
             if (map == null || !"READY".equals(map.getStatus()) || map.getRobotMapKey() == null
-                    || map.getImageSha256() == null) continue;
+                    || map.getImageSha256() == null || (missionId != null && !resolver.matchesCaptureMap(alert, map))) continue;
             try {
-                var operation = operations.locateAlert(houseId, robotId, at);
+                var operation = preparing ? operations.locateAlertDuringPreparation(houseId, robotId, at)
+                        : operations.locateAlert(houseId, robotId, at);
                 scans.put(robotId, new ScanRequest(operation.requestId(), houseId, map.getMapId(),
-                        map.getRobotMapKey(), map.getImageSha256(), at, operation.sentAt()));
+                        map.getRobotMapKey(), map.getImageSha256(), missionId, preparing, at, operation.sentAt()));
+                scanAttempts.put(alert.getAlertId(), true);
             } catch (ApiException e) {
-                log.debug("Idle alert location deferred robotId={} alertId={} reason={}", robotId,
+                log.debug("Alert location deferred robotId={} alertId={} reason={}", robotId,
                         alert.getAlertId(), e.code());
             }
             return;
@@ -169,11 +177,12 @@ public class AlertLocationCoordinator {
     }
 
     private void update(Alert alert, Long houseId, LocationResolution location) {
+        if (!"PENDING".equals(alert.getLocationStatus())) return;
         AlertLocationResolver.apply(alert, location);
         String unknownPrefix = AlertEngineService.zonePrefix("UNKNOWN", null);
         String message = alert.getMessage() == null ? "" : alert.getMessage();
         if (message.startsWith(unknownPrefix)) alert.setMessage(message.substring(unknownPrefix.length()));
-        if ("RESOLVED".equals(location.locationStatus())) {
+        if (location.zone() != null && location.zoneNameSnapshot() != null) {
             alert.setMessage(AlertEngineService.zonePrefix(location.locationStatus(), location.zoneNameSnapshot())
                     + (alert.getMessage() == null ? "" : alert.getMessage()));
             var snapshot = AlertLocationSnapshot.from(alert);

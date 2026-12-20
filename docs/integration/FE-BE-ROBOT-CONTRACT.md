@@ -39,7 +39,7 @@
 - [A. Tổng quan kiến trúc](#a-tổng-quan-kiến-trúc)
 - [B. Map và hệ tọa độ](#b-map-và-hệ-tọa-độ)
 - [C. Zone Management](#c-zone-management)
-- [D. Endpoint / Waypoint / Destination](#d-endpoint--waypoint--destination)
+- [D. Endpoint / Destination](#d-endpoint--destination)
 - [E. Workflow Definition & Execution](#e-workflow-definition--execution)
 - [F. World Model của Robot](#f-world-model-của-robot)
 - [G. Sync Now](#g-sync-now)
@@ -397,7 +397,7 @@ Ví dụ trong yêu cầu ban đầu (`zoneId`, `mapId`, `type: "PATROL"`) **kh�
 | Dùng vào việc gì? | Hiện **không có consumer**: từ Robot `main`, admission navigation chỉ dùng `target_permitted` (ô FREE trên map chính thức), không tra Zone. `AppliedConfiguration` không còn `ZoneManager`/`permits`. |
 | Ảnh hưởng Navigation safety? | **Không**. Không có Nav2 keepout/speed filter (`nav2_params.yaml` chỉ `static_layer`, `obstacle_layer`, `inflation_layer`). |
 | Zone không hợp lệ? | Robot từ chối **toàn bộ snapshot** (`ZONE_INVALID` → ACK `SYNC_FAILED`), giữ cấu hình cũ (LKG). |
-| Patrol cần polygon hay waypoint? | **Chỉ waypoint**: `PATROL_ZONE` gửi pose các Endpoint của Zone do BE resolve (E7); Robot không có planner coverage. Planner ZIGZAG/WALL_FOLLOWING cũ trong `robot_agent/steps/navigate.py` không thuộc FULL Gateway. |
+| Patrol cần polygon hay Endpoint? | **Chỉ Endpoint**. `PATROL_ZONE` gửi pose các Endpoint được gán vào Zone (E7). Planner ZIGZAG/WALL_FOLLOWING cũ trong `robot_agent/steps/navigate.py` không thuộc FULL Gateway. |
 
 ### C5. Zone nào ảnh hưởng gì
 
@@ -409,7 +409,7 @@ Ví dụ trong yêu cầu ban đầu (`zoneId`, `mapId`, `type: "PATROL"`) **kh�
 
 ---
 
-## D. Endpoint / Waypoint / Destination
+## D. Endpoint / Destination
 
 ### D1. Phân biệt thuật ngữ
 
@@ -417,7 +417,7 @@ Ví dụ trong yêu cầu ban đầu (`zoneId`, `mapId`, `type: "PATROL"`) **kh�
 |---|---|---|---|
 | REST API endpoint | URL HTTP | — | — |
 | **Endpoint (Map)** | Pose đặt tên, entity `endpoint` | PostgreSQL, snapshot Robot | OWNER qua FE hoặc import YAML |
-| `WAYPOINT` | `endpointType` cho điểm đi qua/đến | như trên | như trên |
+| Endpoint điều hướng | Giá trị tương thích `WAYPOINT` trong `endpointType` | như trên | như trên |
 | `CHARGER` | `endpointType` điểm sạc | như trên | Chỉ metadata; **không có docking** |
 | `PARK` | `endpointType` điểm đỗ/chờ | như trên | Chỉ metadata |
 | Navigation Destination | Pose `{x, y, yaw}` trong COMMAND `MOVE_TO_POINT` | MQTT payload, đóng băng trong GatewayCommand | BE resolve từ `endpointKey` trong DB |
@@ -781,7 +781,7 @@ Goal chỉ được dispatch khi **tất cả** đúng: graph FULL sẵn sàng, 
 | Zone polygons | ✔ | `zone.boundary_data` | snapshot → ZoneModel | JSON | polygon, convex, biên | idle | Không | IMPLEMENTED (metadata) |
 | Operating geofence | — | — | — | — | — | — | — | Không có |
 | Restricted zones | ✔ (dưới dạng `KEEP_OUT`) | `zone` | snapshot | JSON | như Zone | idle | Không | Không enforce |
-| Endpoints/Waypoints | ✔ | `endpoint` | snapshot → EndpointModel | JSON | FREE, biên, yaw | idle | Không | IMPLEMENTED |
+| Endpoints | ✔ | `endpoint` | snapshot → EndpointModel | JSON | FREE, biên, yaw | idle | Không | IMPLEMENTED |
 | START Pose | ✗ | — | `start-pose.json` | — | `start_pose.py` | bringup | Có (bringup) | Local |
 | Nav2 params | ✗ | — | `nav2_params.yaml` | — | — | bringup | Có | Local |
 | Workflow definitions | ✗ | `workflow*` | — | — | — | — | — | Không cần: Robot chỉ thực thi COMMAND |
@@ -842,7 +842,7 @@ IDs/tọa độ trong fixture là dữ liệu tổng hợp.
   "configuration": {
     "endpoints": [
       {"enabled": true, "frameId": "map", "id": 21, "key": "FIXTURE_WAYPOINT", "mapId": 3,
-       "name": "Synthetic waypoint", "type": "WAYPOINT", "x": -1.145, "y": 2.3550000000000004, "yaw": 0}
+       "name": "Synthetic Endpoint", "type": "WAYPOINT", "x": -1.145, "y": 2.3550000000000004, "yaw": 0}
     ],
     "map": {
       "frameId": "map", "height": 76, "imageSha256": "bf8663fc…f9eb8", "mapId": 3,

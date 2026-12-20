@@ -59,10 +59,12 @@ public class MissionRouteService {
                             @Schema(nullable = true, description = "Chỉ khi Mission đang chạy và Robot online.") Live live,
                             Trajectory observedTrajectory) {}
     @Schema(name = "MissionRouteProgress")
-    public record Progress(@Schema(nullable = true) Integer currentTargetSeq, List<StepProgress> steps, List<TargetProgress> targets) {}
+    public record Progress(@Schema(nullable = true) Integer currentTargetSeq, List<StepProgress> steps,
+                           List<TargetProgress> targets, MissionEndpointTracking.State endpointTracking) {}
     @Schema(name = "MissionRouteStepProgress")
     public record StepProgress(Long missionStepId, Long workflowStepId, String action, String status,
-                               @Schema(nullable = true) LocalDateTime startedAt, @Schema(nullable = true) LocalDateTime completedAt) {}
+                               @Schema(nullable = true) LocalDateTime startedAt, @Schema(nullable = true) LocalDateTime completedAt,
+                               Integer stepIndex, Long endpointId, Long endpointZoneId) {}
     @Schema(name = "MissionRouteTargetProgress")
     public record TargetProgress(int seq,
                                  @Schema(allowableValues = {"PENDING", "ACTIVE", "REACHED", "FAILED", "NOT_COMPLETED", "CANCELLED", "SKIPPED"}) String status,
@@ -88,7 +90,7 @@ public class MissionRouteService {
         boolean executing = MissionExecutionService.EXECUTING.contains(m.getStatus());
         var status = executing ? telemetry.liveStatus(m.getRobot().getRobotId()) : null;
         Live live = status == null || status.pose() == null ? null : live(plan, status);
-        return new RouteView(missionId, m.getStatus(), plan, plan == null ? null : progress(plan, ordered, status), live, trajectory(m));
+        return new RouteView(missionId, m.getStatus(), plan, plan == null ? null : progress(plan, ordered, status, executing), live, trajectory(m));
     }
 
     public Preview preview(Long accountId, Long houseId, Long workflowId) {
@@ -104,23 +106,35 @@ public class MissionRouteService {
         return new Preview(workflowId, result.valid(), result.plan(), result.issues());
     }
 
-    private Progress progress(RoutePlan plan, List<MissionStep> ordered, RobotTelemetryService.Status status) {
+    private Progress progress(RoutePlan plan, List<MissionStep> ordered, RobotTelemetryService.Status status, boolean executing) {
         var byId = new HashMap<Long, MissionStep>();
-        ordered.forEach(s -> byId.put(s.getMissionStepId(), s));
+        var indexes = new HashMap<Long, Integer>();
+        MissionStep currentStep = null;
+        for (int i = 0; i < ordered.size(); i++) {
+            var step = ordered.get(i);
+            byId.put(step.getMissionStepId(), step);
+            indexes.put(step.getMissionStepId(), i + 1);
+            if (executing && currentStep == null && !Set.of("COMPLETED", "FAILED", "CANCELLED", "SKIPPED").contains(step.getStatus())) {
+                currentStep = step;
+            }
+        }
+        var targetsByStep = MissionEndpointTracking.targetsByStep(plan);
         var stepProgress = new ArrayList<StepProgress>();
         var targets = new ArrayList<TargetProgress>();
         Integer current = null;
         for (var sp : plan.steps()) {
             var s = sp.missionStepId() == null ? null : byId.get(sp.missionStepId());
             String st = s == null ? "PENDING" : s.getStatus();
-            stepProgress.add(new StepProgress(sp.missionStepId(), sp.workflowStepId(), sp.action(), st,
-                s == null ? null : s.getStartedAt(), s == null ? null : s.getCompletedAt()));
             var own = plan.targets().stream().filter(t -> sp.targetSeqs().contains(t.seq())).toList();
+            var endpoint = own.size() == 1 ? own.getFirst() : null;
+            stepProgress.add(new StepProgress(sp.missionStepId(), sp.workflowStepId(), sp.action(), st,
+                s == null ? null : s.getStartedAt(), s == null ? null : s.getCompletedAt(), indexes.get(sp.missionStepId()),
+                endpoint == null ? null : endpoint.endpointId(), endpoint == null ? null : endpoint.zoneId()));
             switch (st) {
                 case "COMPLETED" -> own.forEach(t -> targets.add(new TargetProgress(t.seq(), "REACHED", "STEP_RESULT")));
                 case "SKIPPED" -> own.forEach(t -> targets.add(new TargetProgress(t.seq(), "SKIPPED", "STEP_STATUS")));
                 case "CANCELLED" -> own.forEach(t -> targets.add(new TargetProgress(t.seq(), "CANCELLED", "STEP_STATUS")));
-                // A failed multi-target step reports no per-target evidence: which waypoint it stopped at is unknown.
+                // A failed multi-target step reports no per-target evidence: which Endpoint it stopped at is unknown.
                 case "FAILED" -> own.forEach(t -> targets.add(new TargetProgress(t.seq(), own.size() == 1 ? "FAILED" : "NOT_COMPLETED", "STEP_STATUS")));
                 // The whole batch is DISPATCHED at once; only the first unfinished step is the one the Robot is executing.
                 case "DISPATCHED", "RUNNING", "RECONCILING" -> {
@@ -142,7 +156,22 @@ public class MissionRouteService {
             }
         }
         targets.sort(Comparator.comparingInt(TargetProgress::seq));
-        return new Progress(current, stepProgress, targets);
+        Long currentStepId = currentStep == null ? null : currentStep.getMissionStepId();
+        var tracking = MissionEndpointTracking.state(plan, ordered, indexes.get(currentStepId),
+                currentEndpoint(targetsByStep.getOrDefault(currentStepId, List.of()), status));
+        return new Progress(current, stepProgress, targets, tracking);
+    }
+
+    private static Long currentEndpoint(List<Target> targets, RobotTelemetryService.Status status) {
+        int index = activeIndex(targets, status);
+        if (index < 0) return null;
+        var target = targets.get(index);
+        if (targets.size() > 1) {
+            var goal = status.plan().points().getLast();
+            if (targets.stream().filter(candidate -> Math.hypot(candidate.x() - goal.x(),
+                    candidate.y() - goal.y()) <= GOAL_MATCH_METERS).count() != 1) return null;
+        }
+        return target.endpointId();
     }
 
     /** Index of the target the live Nav2 plan ends at (single-target steps: 0), or -1 without telemetry evidence. */

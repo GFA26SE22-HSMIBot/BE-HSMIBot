@@ -1,5 +1,11 @@
 package com.hsmibot.mission;
 
+import com.hsmibot.alert.engine.AlertCategory;
+import com.hsmibot.alert.engine.AlertEngineService;
+import com.hsmibot.alert.engine.AlertObservation;
+import com.hsmibot.alert.engine.AlertSourceType;
+import com.hsmibot.alert.repository.AlertRepository;
+import com.hsmibot.alert.repository.AlertRecipientRepository;
 import com.hsmibot.account.entity.*;
 import com.hsmibot.account.repository.AccountRepository;
 import com.hsmibot.common.api.ApiException;
@@ -51,6 +57,9 @@ class MissionRoutePlanIntegrationTest {
  @Autowired WorkflowRepository workflows; @Autowired WorkflowTaskRepository tasks; @Autowired TaskStepRepository definitions;
  @Autowired GatewayCommandRepository commands; @Autowired MissionRepository missionRows;
  @Autowired MissionService service; @Autowired MissionExecutionService execution; @Autowired MqttCommandService mqtt;
+ @Autowired AlertEngineService alertEngine;
+ @Autowired AlertRepository alerts;
+ @Autowired AlertRecipientRepository recipients;
  @Autowired MqttContract contract; @Autowired MqttSettings settings; @Autowired JsonMapper json;
  @Autowired MockMvc mvc; @Autowired PlatformTransactionManager manager;
  @Autowired org.springframework.jdbc.core.JdbcTemplate ledgerJdbc;
@@ -227,6 +236,47 @@ class MissionRoutePlanIntegrationTest {
   assertThat(json.readTree(dockStep.outputData()).toString()).isEqualTo("{\"action\":\"DOCK\",\"endpointKey\":\"DOCK1\",\"arrived\":true,\"charging_verified\":false}");
   view=routeView(id);
   view.path("progress").path("targets").forEach(t->assertThat(t.path("status").asText()).isEqualTo("REACHED"));
+ }
+
+ @Test void endpointCompletionChangesTheConfirmedZoneAndLateAlertsKeepTheirCaptureZone() throws Exception {
+  var id=started(move("A1"),move("A2"),move("B1"));
+  published(id);
+  var commandsForMission=commands.forMission(id);
+  var route=plan(id).path("targets");
+  var before=routeView(id).path("progress");
+  assertThat(before.path("steps").get(0).path("stepIndex").asInt()).isEqualTo(1);
+  assertThat(before.path("steps").get(0).path("endpointZoneId").asLong()).isEqualTo(route.get(0).path("zoneId").asLong());
+  assertThat(before.path("endpointTracking").path("currentEndpointId").asLong()).isEqualTo(route.get(0).path("endpointId").asLong());
+  assertThat(before.path("endpointTracking").path("currentZoneId").isNull()).isTrue();
+
+  var arrived=json.createObjectNode().put("action","MOVE_TO_POINT");
+  receive(id,commandsForMission.get(0),arrived,null);
+  receive(id,commandsForMission.get(1),arrived,null);
+  var travelling=routeView(id).path("progress").path("endpointTracking");
+  assertThat(travelling.path("currentStepIndex").asInt()).isEqualTo(3);
+  assertThat(travelling.path("currentEndpointId").asLong()).isEqualTo(route.get(2).path("endpointId").asLong());
+  assertThat(travelling.path("lastCompletedEndpointId").asLong()).isEqualTo(route.get(1).path("endpointId").asLong());
+  assertThat(travelling.path("currentZoneName").asText()).isEqualTo("ZONE_A");
+  assertThat(travelling.path("zoneHistory")).hasSize(1);
+  var capturedAt=Instant.now();
+  receive(id,commandsForMission.get(2),arrived,null);
+
+  var arrivedInB=routeView(id).path("progress").path("endpointTracking");
+  assertThat(arrivedInB.path("currentEndpointId").isNull()).isTrue();
+  assertThat(arrivedInB.path("currentZoneName").asText()).isEqualTo("ZONE_B");
+  assertThat(arrivedInB.path("zoneHistory")).hasSize(2);
+
+  var result=alertEngine.accept(new AlertObservation(AlertCategory.FIRE_SAFETY, AlertSourceType.AI_FIRE,
+          robot,house,UUID.randomUUID().toString(),capturedAt,"FIRE","Fire","Observation",0.99,
+          null,null,null,List.of(),null,null,null));
+  var alert=alerts.findById(result.alertId()).orElseThrow();
+  assertThat(alert.getLocationSource()).isEqualTo("MISSION_ENDPOINT");
+  assertThat(alert.getLocationStatus()).isEqualTo("ESTIMATED");
+  assertThat(alert.getZoneNameSnapshot()).isEqualTo("ZONE_A");
+  assertThat(alert.getPoseTimestamp()).isEqualTo(Instant.parse(travelling.path("confirmedAt").asText()));
+  assertThat(alert.getPositionX()).isNull();
+  assertThat(recipients.findByAlertAlertId(result.alertId())).singleElement()
+          .satisfies(row->assertThat(row.getLocationSnapshot().getZoneName()).isEqualTo("ZONE_A"));
  }
 
  @Test void returnToStartIsOptInAndCountedInTheBudget(){

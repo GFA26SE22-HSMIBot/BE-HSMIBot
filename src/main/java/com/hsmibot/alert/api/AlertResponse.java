@@ -20,6 +20,8 @@ public record AlertResponse(Long id, String type, String severity, String title,
                             BigDecimal positionX,
                             BigDecimal positionY,
                             BigDecimal robotYaw,
+                            Long robotId,
+                            Instant locationTimestamp,
                             Instant firstDetectedAt,
                             Instant lastDetectedAt,
                             List<AlertSeverityHistoryItem> severityHistory) {
@@ -42,6 +44,7 @@ public record AlertResponse(Long id, String type, String severity, String title,
                 location, AlertEventResponse.from(a), evidence == null ? List.of() : evidence,
                 a.getCategory(), a.getZoneNameSnapshot(), a.getLocationStatus(), a.getLocationSource(),
                 a.getPositionX(), a.getPositionY(), a.getRobotYaw(),
+                a.getRobotId(), a.getPoseTimestamp(),
                 a.getFirstDetectedAt(), a.getLastDetectedAt(),
                 severityHistory == null ? List.of() : severityHistory);
     }

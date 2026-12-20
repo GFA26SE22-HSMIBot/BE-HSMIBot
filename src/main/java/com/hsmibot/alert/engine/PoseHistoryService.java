@@ -18,7 +18,11 @@ public class PoseHistoryService {
     public record ZonePosition(Long mapId, Long zoneId, String zoneName, Instant at) {}
 
     public record PoseSample(Instant at, Long mapId, String mapKey, double x, double y, double yaw,
-                             boolean localizationReady, String mapHash) {
+                             boolean localizationReady, String mapHash, String source) {
+        public PoseSample(Instant at, Long mapId, String mapKey, double x, double y, double yaw,
+                          boolean localizationReady, String mapHash) {
+            this(at, mapId, mapKey, x, y, yaw, localizationReady, mapHash, null);
+        }
         public PoseSample(Instant at, Long mapId, String mapKey, double x, double y, double yaw,
                           boolean localizationReady) {
             this(at, mapId, mapKey, x, y, yaw, localizationReady, null);
@@ -49,6 +53,10 @@ public class PoseHistoryService {
     }
 
     public Optional<PoseSample> nearest(Long robotId, Instant observationAt) {
+        return nearest(robotId, observationAt, null);
+    }
+
+    Optional<PoseSample> nearest(Long robotId, Instant observationAt, Instant notBefore) {
         if (robotId == null || observationAt == null) return Optional.empty();
         var ring = rings.get(robotId);
         if (ring == null) return Optional.empty();
@@ -57,6 +65,7 @@ public class PoseHistoryService {
             prune(ring, now);
             var entry = ring.floorEntry(observationAt);
             if (entry == null || !entry.getValue().localizationReady()
+                    || (notBefore != null && entry.getKey().isBefore(notBefore))
                     || entry.getKey().plus(settings.getMaxPoseInterpolationGap()).isBefore(observationAt)) {
                 return Optional.empty();
             }
